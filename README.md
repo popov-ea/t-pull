@@ -34,7 +34,7 @@ node dist/cli.js --version
 2. **Sign in** asks for your phone number in international format, the login code Telegram sends, and your two-step verification password if the account uses one. The password is never stored.
 3. The reusable session is stored in `~/.config/telegram-export/session`. **It grants account access**, so protect it like a password. Use **Account → s** to sign out; the local session is deleted. If Telegram rejects the stored API credentials, press `c` on the sign-in screen while an error is shown to erase them and enter new values.
 
-Core app files live in `~/.config/telegram-export/`:
+All files live in `~/.config/telegram-export/`:
 
 | File | Contents |
 |---|---|
@@ -43,64 +43,6 @@ Core app files live in `~/.config/telegram-export/`:
 | `config.json` | Last output directory, selected metadata fields and format |
 
 The directory is created with mode `0700`, and the files with mode `0600`.
-
-An optional `proxy.json` can live in the project root (gitignored) or in `~/.config/telegram-export/`.
-
-## Proxy
-
-The app can connect through SOCKS4, SOCKS5, HTTP, HTTPS or MTProxy.
-
-Create a local `proxy.json` in the project root and edit it. `proxy.example.json` is the committed template:
-
-```bash
-cp proxy.example.json proxy.json
-```
-
-Examples:
-
-SOCKS5:
-
-```json
-{"type":"socks5","host":"127.0.0.1","port":1080,"username":"","password":""}
-```
-
-SOCKS4:
-
-```json
-{"type":"socks4","host":"127.0.0.1","port":1080}
-```
-
-HTTP:
-
-```json
-{"type":"http","host":"127.0.0.1","port":8080}
-```
-
-HTTPS proxy:
-
-```json
-{"type":"https","host":"proxy.example.com","port":8443,"username":"user","password":"pass"}
-```
-
-MTProxy:
-
-```json
-{"type":"mtproxy","host":"proxy.example.com","port":443,"secret":"0123456789abcdef0123456789abcdef"}
-```
-
-Disable the proxy:
-
-```json
-{"type":"none"}
-```
-
-Resolution order:
-
-1. `TELEGRAM_PROXY_FILE` — path to a JSON file
-2. `proxy.json` in the project root
-3. `~/.config/telegram-export/proxy.json`
-
-The project-root `proxy.json` is ignored by git. The file can contain proxy credentials, so keep it private (mode `0600`) and never commit it. The Account screen shows the active proxy. Restart the app after editing the file.
 
 ## Exporting
 
@@ -390,4 +332,4 @@ Only messages accessible to the signed-in account through Telegram's history API
 
 Exports can contain personal or confidential data. Secure the files, respect participant privacy, and consider your obligations before uploading them to an LLM provider. Large exports may exceed a model's context window; use token chunking to split them. Semantic summarization is outside this tool.
 
-Run `npm test` for the tokenizer, chunking and proxy tests. A live export requires your own Telegram account and credentials.
+Run `npm test` for the tokenizer and chunking tests. A live export requires your own Telegram account and credentials.

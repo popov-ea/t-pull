@@ -59,10 +59,6 @@ export function HelpScreen({ account, onBack }: HelpScreenProps) {
           Everything runs locally. The app talks only to Telegram and stores credentials, session
           and settings in your home directory with user-only permissions.
         </Text>
-        <Text dimColor>
-          Proxy: edit proxy.json in the project root (gitignored) or in
-          ~/.config/telegram-export/proxy.json.
-        </Text>
       </Box>
     </Layout>
   );
