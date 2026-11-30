@@ -1,17 +1,26 @@
 import { createReadStream } from "node:fs";
 import { open, readFile, rm, stat } from "node:fs/promises";
 import { resolve } from "node:path";
+import Database from "better-sqlite3";
 import { pathExists } from "./config.js";
+import { OUTPUT_SCHEMA_VERSION } from "./schema.js";
 import {
   hashSettings,
   StateStore,
   type ExportStateRecord,
 } from "./state.js";
+import type { ThreadSeed } from "./threading.js";
 import type { ExportSettings, OutputRecord } from "./types.js";
 
-// Resume is deliberately limited to the single-file JSONL output. Chunked,
-// compressed and SQLite outputs have different completion semantics and are
-// out of scope until they can be made crash-safe without rewriting content.
+// Resume is limited to single-file outputs whose writer can continue without
+// rewriting existing content: JSONL and SQLite. Chunked and compressed JSONL
+// exports have different completion semantics and remain out of scope.
+export function supportsResume(settings: ExportSettings): boolean {
+  if (settings.chunking.enabled) return false;
+  if (settings.format === "jsonl") return settings.compression === "none";
+  return settings.format === "sqlite";
+}
+
 export function supportsJsonlResume(settings: ExportSettings): boolean {
   return (
     settings.format === "jsonl" &&
@@ -20,7 +29,24 @@ export function supportsJsonlResume(settings: ExportSettings): boolean {
   );
 }
 
-export interface JsonlResumeBase {
+export function supportsSqliteResume(settings: ExportSettings): boolean {
+  return settings.format === "sqlite" && !settings.chunking.enabled;
+}
+
+/** Whether an existing plan can continue the export described by settings. */
+export function resumeMatchesSettings(
+  plan: ResumePlan,
+  settings: ExportSettings,
+): boolean {
+  if (plan.kind === "jsonl") return supportsJsonlResume(settings);
+  if (plan.kind === "sqlite") return supportsSqliteResume(settings);
+  return false;
+}
+
+export type ResumeKind = "jsonl" | "sqlite";
+
+export interface ResumeBase {
+  readonly kind: ResumeKind;
   readonly available: boolean;
   readonly state: ExportStateRecord;
   readonly exportId: string;
@@ -34,6 +60,10 @@ export interface JsonlResumeBase {
   /** Checkpointed token count. May be lower than the file suggests. */
   readonly tokens: number;
   readonly warnings: string[];
+}
+
+export interface JsonlResumeBase extends ResumeBase {
+  readonly kind: "jsonl";
 }
 
 export interface JsonlResumePlan extends JsonlResumeBase {
@@ -50,6 +80,33 @@ export interface JsonlResumeBlocked extends JsonlResumeBase {
 }
 
 export type JsonlResumeLookup = JsonlResumePlan | JsonlResumeBlocked;
+
+export interface SqliteResumeBase extends ResumeBase {
+  readonly kind: "sqlite";
+}
+
+export interface SqliteResumePlan extends SqliteResumeBase {
+  readonly available: true;
+  readonly status: "available";
+  /** First date stored in the partial database, when Date is selected. */
+  readonly firstDate?: string;
+}
+
+export interface SqliteResumeBlocked extends SqliteResumeBase {
+  readonly available: false;
+  readonly status: "unavailable" | "unsafe";
+  readonly reason: string;
+}
+
+export type SqliteResumeLookup = SqliteResumePlan | SqliteResumeBlocked;
+
+/** A resumable plan. Blocked lookups are deliberately excluded. */
+export type ResumePlan = JsonlResumePlan | SqliteResumePlan;
+export type ResumeLookup = JsonlResumeLookup | SqliteResumeLookup;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 interface ScanResult {
   readonly size: number;
@@ -171,10 +228,12 @@ async function truncatePartial(path: string, length: number): Promise<void> {
   }
 }
 
+type JsonlResumeSeed = Omit<JsonlResumeBase, "warnings" | "available">;
+
 function blocked(
   status: JsonlResumeBlocked["status"],
   reason: string,
-  base: Omit<JsonlResumeBase, "warnings" | "available">,
+  base: JsonlResumeSeed,
   warnings: string[] = [],
 ): JsonlResumeBlocked {
   return { ...base, available: false, status, reason, warnings };
@@ -184,8 +243,9 @@ function stateBase(
   state: ExportStateRecord,
   partialPath: string,
   outputPath: string,
-): Omit<JsonlResumeBase, "warnings" | "available"> {
+): JsonlResumeSeed {
   return {
+    kind: "jsonl",
     state,
     exportId: state.exportId,
     outputPath,
@@ -420,12 +480,559 @@ export async function findJsonlResumePlan(
   }
 }
 
+type SqliteResumeSeed = Omit<SqliteResumeBase, "warnings" | "available">;
+
+function blockedSqlite(
+  status: SqliteResumeBlocked["status"],
+  reason: string,
+  base: SqliteResumeSeed,
+  warnings: string[] = [],
+): SqliteResumeBlocked {
+  return { ...base, available: false, status, reason, warnings };
+}
+
+function sqliteStateBase(
+  state: ExportStateRecord,
+  partialPath: string,
+  outputPath: string,
+): SqliteResumeSeed {
+  return {
+    kind: "sqlite",
+    state,
+    exportId: state.exportId,
+    outputPath,
+    partialPath,
+    lastMessageId: state.lastMessageId,
+    lastMessageDate: state.lastMessageDate,
+    messageCount: state.messageCount,
+    bytes: state.bytes,
+    tokens: state.tokens,
+  };
+}
+
+function parseMetaInteger(value: string | undefined): number | null {
+  if (value === undefined || !/^\d+$/.test(value)) return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+function isReadonlyRecoveryError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === "SQLITE_READONLY" || code === "SQLITE_READONLY_RECOVERY";
+}
+
 /**
- * Abandons the running state row and removes the single-file JSONL leftovers
- * for the same output path. The final output file is never deleted.
+ * Opens the partial database read-only. A process killed in the middle of a
+ * SQLite transaction can leave a hot rollback journal; SQLite needs one
+ * writable connection to roll the incomplete transaction back before the
+ * database can be inspected. That recovery does not add or remove exported
+ * messages.
  */
-export async function discardJsonlResume(
-  plan: JsonlResumeLookup,
+function openSqlitePartial(path: string): Database.Database {
+  return new Database(path, { readonly: true, fileMustExist: true });
+}
+
+function recoverSqlitePartial(path: string): void {
+  const recovery = new Database(path, { fileMustExist: true });
+  try {
+    // Reading forces SQLite to roll back a hot journal before the connection
+    // is closed.
+    recovery.prepare("SELECT COUNT(*) FROM sqlite_master").get();
+  } finally {
+    recovery.close();
+  }
+}
+
+interface SqliteInspection {
+  readonly messageCount: number;
+  readonly lastMessageId: number | null;
+  readonly lastMessageDate: string | null;
+  readonly firstDate?: string;
+  readonly tokens: number;
+  readonly warnings: string[];
+}
+
+type SqliteInspectionResult =
+  | { readonly ok: true; readonly data: SqliteInspection }
+  | {
+      readonly ok: false;
+      readonly status: "unavailable" | "unsafe";
+      readonly reason: string;
+    };
+
+/**
+ * Reads the partial SQLite database itself. The database is the source of
+ * truth for the row count and the last exported message id; the state row only
+ * supplies the checkpoint totals and detects a database that fell behind.
+ */
+function inspectSqlitePartial(
+  partialPath: string,
+  settings: ExportSettings,
+  state: ExportStateRecord,
+  mayRecover = true,
+): SqliteInspectionResult {
+  let db: Database.Database | undefined;
+  try {
+    db = openSqlitePartial(partialPath);
+
+    const integrityRows = db.pragma("quick_check") as Array<Record<string, unknown>>;
+    const integrity = integrityRows.map((row) =>
+      String(Object.values(row)[0] ?? ""),
+    );
+    if (integrity.length !== 1 || integrity[0] !== "ok") {
+      return {
+        ok: false,
+        status: "unavailable",
+        reason:
+          `The partial SQLite database failed its integrity check: ` +
+          `${integrity.slice(0, 3).join("; ") || "no result"}.`,
+      };
+    }
+
+    const version = db.pragma("user_version", { simple: true }) as number;
+    if (version > OUTPUT_SCHEMA_VERSION) {
+      return {
+        ok: false,
+        status: "unavailable",
+        reason:
+          `The partial SQLite database schema version ${version} is newer than ` +
+          `supported version ${OUTPUT_SCHEMA_VERSION}.`,
+      };
+    }
+
+    const objects = new Set(
+      (
+        db
+          .prepare(
+            `SELECT name FROM sqlite_master
+             WHERE type IN ('table', 'view')`,
+          )
+          .all() as Array<{ name: string }>
+      ).map((row) => row.name),
+    );
+    for (const required of ["messages", "export_meta", "messages_fts"]) {
+      if (!objects.has(required)) {
+        return {
+          ok: false,
+          status: "unavailable",
+          reason:
+            `The partial SQLite database is missing the ${required} ` +
+            `${required === "messages_fts" ? "index" : "table"}.`,
+        };
+      }
+    }
+
+    const messageColumns = new Set(
+      (
+        db.prepare("PRAGMA table_info(messages)").all() as Array<{
+          name: string;
+        }>
+      ).map((row) => row.name),
+    );
+    const missingColumns = [
+      "id",
+      "date",
+      "sender_id",
+      "sender_name",
+      "reply_to_id",
+      "reply_to_exported",
+      "thread_root_id",
+      "edited_at",
+      "text",
+    ].filter((column) => !messageColumns.has(column));
+    if (missingColumns.length > 0) {
+      return {
+        ok: false,
+        status: "unavailable",
+        reason:
+          `The partial SQLite database is missing the messages column(s): ` +
+          `${missingColumns.join(", ")}.`,
+      };
+    }
+
+    const metaColumns = new Set(
+      (
+        db.prepare("PRAGMA table_info(export_meta)").all() as Array<{
+          name: string;
+        }>
+      ).map((row) => row.name),
+    );
+    if (!metaColumns.has("key") || !metaColumns.has("value")) {
+      return {
+        ok: false,
+        status: "unavailable",
+        reason: "The partial SQLite database has an invalid export_meta table.",
+      };
+    }
+
+    const ftsColumns = new Set(
+      (
+        db.prepare("PRAGMA table_info(messages_fts)").all() as Array<{
+          name: string;
+        }>
+      ).map((row) => row.name),
+    );
+    if (!ftsColumns.has("text") || !ftsColumns.has("sender_name")) {
+      return {
+        ok: false,
+        status: "unavailable",
+        reason:
+          "The partial SQLite database has an invalid messages_fts index.",
+      };
+    }
+
+    const duplicate = db
+      .prepare(
+        `SELECT id, COUNT(*) AS count FROM messages
+         WHERE id IS NOT NULL
+         GROUP BY id HAVING COUNT(*) > 1
+         LIMIT 1`,
+      )
+      .get() as { id: number; count: number } | undefined;
+    if (duplicate) {
+      return {
+        ok: false,
+        status: "unsafe",
+        reason:
+          `The partial SQLite database contains ${duplicate.count} rows for ` +
+          `message #${duplicate.id}. Resuming would leave duplicate messages.`,
+      };
+    }
+
+    const stats = db
+      .prepare("SELECT COUNT(*) AS count, MAX(id) AS maxId FROM messages")
+      .get() as { count: number; maxId: number | null };
+    const messageCount = Number(stats.count);
+    const lastMessageId =
+      stats.maxId === null || stats.maxId === undefined
+        ? null
+        : Number(stats.maxId);
+    if (!Number.isSafeInteger(messageCount) || messageCount < 0) {
+      return {
+        ok: false,
+        status: "unavailable",
+        reason: "The partial SQLite database has an invalid message count.",
+      };
+    }
+    if (
+      lastMessageId !== null &&
+      (!Number.isSafeInteger(lastMessageId) || lastMessageId < 0)
+    ) {
+      return {
+        ok: false,
+        status: "unavailable",
+        reason: "The partial SQLite database has an invalid last message id.",
+      };
+    }
+
+    const idSelected = settings.fields.includes("id");
+    const dateSelected = settings.fields.includes("date");
+
+    if (state.messageCount > messageCount) {
+      return {
+        ok: false,
+        status: "unsafe",
+        reason:
+          `The state database is ahead of the partial SQLite database: it ` +
+          `recorded ${state.messageCount} messages, but the database has ` +
+          `${messageCount}. Resuming would skip messages.`,
+      };
+    }
+    if (state.lastMessageId !== null && messageCount === 0) {
+      return {
+        ok: false,
+        status: "unsafe",
+        reason:
+          `The state database recorded message #${state.lastMessageId}, but the ` +
+          `partial SQLite database is empty. Resuming would skip messages.`,
+      };
+    }
+
+    let resumeAfterId: number | null;
+    if (idSelected) {
+      if (messageCount > 0 && lastMessageId === null) {
+        return {
+          ok: false,
+          status: "unsafe",
+          reason:
+            "The partial SQLite database contains messages without ids, so the " +
+            "resume point cannot be determined safely.",
+        };
+      }
+      if (
+        state.lastMessageId !== null &&
+        lastMessageId !== null &&
+        lastMessageId < state.lastMessageId
+      ) {
+        return {
+          ok: false,
+          status: "unsafe",
+          reason:
+            `The state database is ahead of the partial SQLite database: it ` +
+            `recorded message #${state.lastMessageId}, but the database ends at ` +
+            `#${lastMessageId}. Resuming would skip messages.`,
+        };
+      }
+      resumeAfterId = lastMessageId;
+    } else {
+      if (messageCount > 0 && state.lastMessageId === null) {
+        return {
+          ok: false,
+          status: "unsafe",
+          reason:
+            "Message ID is not selected and the state database has no last " +
+            "message id. Resuming would duplicate messages.",
+        };
+      }
+      if (messageCount > state.messageCount) {
+        return {
+          ok: false,
+          status: "unsafe",
+          reason:
+            `Message ID is not selected and the partial SQLite database has ` +
+            `${messageCount} messages while the state checkpoint recorded ` +
+            `${state.messageCount}. The last exported id is unknown, so ` +
+            `resuming would duplicate messages.`,
+        };
+      }
+      resumeAfterId = state.lastMessageId;
+    }
+
+    let lastMessageDate: string | null = null;
+    if (dateSelected && messageCount > 0) {
+      let row: { date: string | null } | undefined;
+      if (idSelected && resumeAfterId !== null) {
+        row = db
+          .prepare("SELECT date FROM messages WHERE id = ?")
+          .get(resumeAfterId) as { date: string | null } | undefined;
+      } else {
+        row = db
+          .prepare("SELECT date FROM messages ORDER BY rowid DESC LIMIT 1")
+          .get() as { date: string | null } | undefined;
+      }
+      if (typeof row?.date === "string" && row.date) lastMessageDate = row.date;
+    }
+    if (
+      lastMessageDate === null &&
+      state.lastMessageId !== null &&
+      state.lastMessageId === resumeAfterId
+    ) {
+      lastMessageDate = state.lastMessageDate;
+    }
+
+    const firstRow = db
+      .prepare("SELECT MIN(date) AS firstDate FROM messages")
+      .get() as { firstDate: string | null };
+    const firstDate =
+      typeof firstRow.firstDate === "string" && firstRow.firstDate
+        ? firstRow.firstDate
+        : undefined;
+
+    const meta = new Map(
+      (
+        db.prepare("SELECT key, value FROM export_meta").all() as Array<{
+          key: string;
+          value: string;
+        }>
+      ).map((row) => [row.key, row.value]),
+    );
+    // A checkpoint writes coherent totals into export_meta. Prefer them over
+    // the state row when they describe exactly the rows still in the database;
+    // otherwise fall back to the last state checkpoint, which may undercount.
+    let tokens = state.tokens;
+    const metaCount = parseMetaInteger(meta.get("message_count"));
+    const metaTokens = parseMetaInteger(meta.get("total_tokens"));
+    if (metaCount === messageCount && metaTokens !== null) tokens = metaTokens;
+
+    const warnings: string[] = [];
+    if (messageCount > state.messageCount) {
+      warnings.push(
+        `The partial SQLite database contains ${messageCount} messages while ` +
+          `the state checkpoint recorded ${state.messageCount}. The database is ` +
+          `used as the source of truth; token totals may be undercounted until ` +
+          `the next run.`,
+      );
+    }
+    if (!dateSelected && lastMessageDate === null) {
+      warnings.push("The last message date is unknown because Date is not selected.");
+    }
+    if (!idSelected && (settings.threading ?? "flat") !== "flat") {
+      warnings.push(
+        "Message ID is not selected, so thread state cannot be reconstructed " +
+          "from the partial SQLite database; thread columns for new messages may " +
+          "differ from a clean run.",
+      );
+    }
+
+    return {
+      ok: true,
+      data: {
+        messageCount,
+        lastMessageId: resumeAfterId,
+        lastMessageDate,
+        firstDate,
+        tokens,
+        warnings,
+      },
+    };
+  } catch (error) {
+    if (mayRecover && isReadonlyRecoveryError(error)) {
+      try {
+        recoverSqlitePartial(partialPath);
+        return inspectSqlitePartial(partialPath, settings, state, false);
+      } catch {
+        // Fall through to the unavailable result below.
+      }
+    }
+    return {
+      ok: false,
+      status: "unavailable",
+      reason:
+        `The partial SQLite database cannot be read: ${errorMessage(error)}.`,
+    };
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Closing an inspection handle never invalidates the plan.
+    }
+  }
+}
+
+/**
+ * Finds a resumable single-file SQLite export. The partial database is the
+ * source of truth for the row count and last exported message id; the state
+ * database detects a partial that fell behind its checkpoint.
+ */
+export async function findSqliteResumePlan(
+  settings: ExportSettings,
+  outputPath: string,
+  store?: StateStore,
+): Promise<SqliteResumeLookup | null> {
+  if (!supportsSqliteResume(settings)) return null;
+
+  const output = resolve(outputPath);
+  const partialPath = `${output}.partial`;
+  const ownStore = store ? undefined : new StateStore();
+  const activeStore = store ?? ownStore!;
+
+  try {
+    const state = activeStore.getIncompleteExport({
+      chatId: settings.group.id,
+      outputPath: output,
+      settingsHash: hashSettings(settings),
+    });
+    if (!state) return null;
+    if (
+      state.format !== "sqlite" ||
+      state.chunkingEnabled ||
+      state.topicId !== settings.topicId
+    ) {
+      return null;
+    }
+
+    const base = sqliteStateBase(state, partialPath, output);
+    const outputExists = await pathExists(output);
+    const partialExists = await pathExists(partialPath);
+
+    if (outputExists && !partialExists) {
+      // The database was renamed into place but the process died before the
+      // state row was completed. There is nothing left to append to.
+      return null;
+    }
+    if (!partialExists) {
+      return blockedSqlite(
+        "unavailable",
+        `The partial SQLite database is missing: ${partialPath}`,
+        base,
+      );
+    }
+    const partialStat = await stat(partialPath);
+    if (!partialStat.isFile()) {
+      return blockedSqlite(
+        "unavailable",
+        `The partial SQLite path is not a file: ${partialPath}`,
+        base,
+      );
+    }
+    if (outputExists) {
+      return blockedSqlite(
+        "unavailable",
+        `The final output already exists alongside the partial database: ${output}`,
+        base,
+      );
+    }
+
+    const inspected = inspectSqlitePartial(partialPath, settings, state);
+    if (!inspected.ok) {
+      return blockedSqlite(inspected.status, inspected.reason, base);
+    }
+
+    const bytes = (await stat(partialPath)).size;
+    return {
+      ...base,
+      available: true,
+      status: "available",
+      messageCount: inspected.data.messageCount,
+      lastMessageId: inspected.data.lastMessageId,
+      lastMessageDate: inspected.data.lastMessageDate,
+      bytes,
+      tokens: inspected.data.tokens,
+      firstDate: inspected.data.firstDate,
+      warnings: inspected.data.warnings,
+    };
+  } finally {
+    ownStore?.close();
+  }
+}
+
+/**
+ * Reads the ids and thread roots already present in a resumable SQLite
+ * database. Nested and both threading modes need them to classify replies that
+ * cross the resume boundary exactly like a clean run.
+ */
+export function loadSqliteThreadSeeds(plan: SqliteResumePlan): ThreadSeed[] {
+  const db = new Database(plan.partialPath, {
+    readonly: true,
+    fileMustExist: true,
+  });
+  try {
+    const rows = db
+      .prepare(
+        `SELECT id, thread_root_id AS threadRootId FROM messages
+         WHERE id IS NOT NULL
+         ORDER BY rowid`,
+      )
+      .all() as Array<{ id: number; threadRootId: number | null }>;
+    return rows
+      .filter((row) => Number.isSafeInteger(row.id))
+      .map((row) => ({ id: row.id, threadRootId: row.threadRootId }));
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Finds a resumable export for the given settings. Dispatch is based on the
+ * output format; formats without a crash-safe append path return null.
+ */
+export async function findResumePlan(
+  settings: ExportSettings,
+  outputPath: string,
+  store?: StateStore,
+): Promise<ResumeLookup | null> {
+  if (!supportsResume(settings)) return null;
+  return settings.format === "sqlite"
+    ? findSqliteResumePlan(settings, outputPath, store)
+    : findJsonlResumePlan(settings, outputPath, store);
+}
+
+/**
+ * Abandons the running state row and removes the single-file leftovers for the
+ * same output path. The final output file is never deleted.
+ */
+export async function discardResume(
+  plan: ResumeLookup,
   store?: StateStore,
 ): Promise<void> {
   const ownStore = store ? undefined : new StateStore();
@@ -449,6 +1056,11 @@ export async function discardJsonlResume(
     plan.partialPath,
     `${plan.partialPath}.raw`,
     `${plan.partialPath}.rows`,
+    // A SQLite database killed mid-transaction can leave a rollback journal or
+    // WAL side files. They are not part of the export and must go with it.
+    `${plan.partialPath}-journal`,
+    `${plan.partialPath}-wal`,
+    `${plan.partialPath}-shm`,
   ]) {
     await rm(path, { force: true, recursive: true });
   }
@@ -466,4 +1078,20 @@ export async function discardJsonlResume(
     // Missing or unreadable sidecars are leftovers and can be removed.
   }
   await rm(metaPath, { force: true });
+}
+
+/** @deprecated Use discardResume. */
+export async function discardJsonlResume(
+  plan: JsonlResumeLookup,
+  store?: StateStore,
+): Promise<void> {
+  await discardResume(plan, store);
+}
+
+/** @deprecated Use discardResume. */
+export async function discardSqliteResume(
+  plan: SqliteResumeLookup,
+  store?: StateStore,
+): Promise<void> {
+  await discardResume(plan, store);
 }

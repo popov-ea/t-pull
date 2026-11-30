@@ -112,6 +112,12 @@
     ],
     "indexes": [
       {
+        "name": "messages_id_unique_idx",
+        "unique": 1,
+        "origin": "c",
+        "partial": 0
+      },
+      {
         "name": "messages_reply_to_id_idx",
         "unique": 0,
         "origin": "c",

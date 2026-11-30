@@ -2,7 +2,7 @@ import { Box, Text, useInput } from "ink";
 import { useEffect, useRef, useState } from "react";
 import { describeError } from "../../core/errors.js";
 import { ExportFailure, runExport } from "../../core/export.js";
-import type { JsonlResumePlan } from "../../core/resume.js";
+import type { ResumePlan } from "../../core/resume.js";
 import {
   formatBytes,
   formatDateOnly,
@@ -29,7 +29,7 @@ interface RunningScreenProps {
   service: TelegramService;
   account: Account;
   settings: ExportSettings;
-  resume?: JsonlResumePlan;
+  resume?: ResumePlan;
   onDone: (outcome: ExportOutcome) => void;
 }
 
@@ -156,8 +156,9 @@ export function RunningScreen({
       </Text>
       {resume ? (
         <Text color={theme.warning} wrap="truncate">
-          Resuming after message #{resume.lastMessageId ?? "?"} ·{" "}
-          {resume.messageCount} messages already written
+          Resuming {resume.kind === "sqlite" ? "SQLite database" : "JSONL file"} after
+          message #{resume.lastMessageId ?? "?"} · {resume.messageCount} messages
+          already written
         </Text>
       ) : null}
 

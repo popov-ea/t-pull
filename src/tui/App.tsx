@@ -18,11 +18,11 @@ import {
 } from "../core/config.js";
 import { describeError } from "../core/errors.js";
 import {
-  discardJsonlResume,
-  findJsonlResumePlan,
-  supportsJsonlResume,
-  type JsonlResumeLookup,
-  type JsonlResumePlan,
+  discardResume,
+  findResumePlan,
+  supportsResume,
+  type ResumeLookup,
+  type ResumePlan,
 } from "../core/resume.js";
 import { TelegramService } from "../core/telegram.js";
 import type {
@@ -124,11 +124,11 @@ export function App() {
   const [overwrite, setOverwrite] = useState(false);
   const [outcome, setOutcome] = useState<ExportOutcome | null>(null);
 
-  const [resumePlan, setResumePlan] = useState<JsonlResumeLookup | null>(null);
+  const [resumePlan, setResumePlan] = useState<ResumeLookup | null>(null);
   const [resumeChecking, setResumeChecking] = useState(false);
   const [resumeBusy, setResumeBusy] = useState(false);
   const [resumeError, setResumeError] = useState<string | null>(null);
-  const [runResume, setRunResume] = useState<JsonlResumePlan | null>(null);
+  const [runResume, setRunResume] = useState<ResumePlan | null>(null);
   const resumeCheckToken = useRef(0);
   const resumeCheckInFlight = useRef(false);
   const resumeActionInFlight = useRef(false);
@@ -459,7 +459,7 @@ export function App() {
     if (!settings || resumeCheckInFlight.current) return;
 
     setResumeError(null);
-    if (!supportsJsonlResume(settings)) {
+    if (!supportsResume(settings)) {
       setResumePlan(null);
       setRunResume(null);
       setStage("running");
@@ -473,7 +473,7 @@ export function App() {
 
     void (async () => {
       try {
-        const plan = await findJsonlResumePlan(settings, settings.output);
+        const plan = await findResumePlan(settings, settings.output);
         if (resumeCheckToken.current !== token) return;
         if (plan) {
           setResumePlan(plan);
@@ -513,7 +513,7 @@ export function App() {
 
     void (async () => {
       try {
-        await discardJsonlResume(plan);
+        await discardResume(plan);
         setRunResume(null);
         setResumePlan(null);
         setStage("running");

@@ -38,11 +38,14 @@ export interface FormatterContext {
   readonly counter: TokenCounter;
   readonly exportId?: string;
   /**
-   * Appends to an existing partial output instead of creating it. Only the
-   * single-file JSONL formatter supports this; other formatters must create
-   * their output from scratch.
+   * Appends to an existing partial output instead of creating it. The
+   * single-file JSONL and SQLite formatters support this; other formatters
+   * must create their output from scratch.
    */
   readonly resume?: boolean;
+  /** Totals already present in a resumed output, used for export_meta. */
+  readonly baseTokens?: number;
+  readonly baseMessageCount?: number;
 }
 
 export interface FormatterMessage {
@@ -382,6 +385,9 @@ class SqliteFormatter implements Formatter {
   private settings!: ExportSettings;
   private counter!: TokenCounter;
   private exportId: string | undefined;
+  private baseTokens = 0;
+  private baseMessageCount = 0;
+  private resumed = false;
 
   get bytes(): number {
     return this.bytesWritten;
@@ -395,8 +401,13 @@ class SqliteFormatter implements Formatter {
     this.settings = context.settings;
     this.counter = context.counter;
     this.exportId = context.exportId;
+    this.resumed = context.resume === true;
+    this.baseTokens = context.baseTokens ?? 0;
+    this.baseMessageCount = context.baseMessageCount ?? 0;
 
-    const db = new Database(context.outputPath);
+    const db = this.resumed
+      ? new Database(context.outputPath, { fileMustExist: true })
+      : new Database(context.outputPath);
     this.db = db;
     db.pragma("journal_mode = DELETE");
     db.pragma("synchronous = NORMAL");
@@ -410,11 +421,11 @@ class SqliteFormatter implements Formatter {
       );
     }
     db.exec(`
-      CREATE TABLE export_meta (
+      CREATE TABLE IF NOT EXISTS export_meta (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
-      CREATE TABLE messages (
+      CREATE TABLE IF NOT EXISTS messages (
         id INTEGER,
         date TEXT,
         sender_id TEXT,
@@ -425,9 +436,10 @@ class SqliteFormatter implements Formatter {
         edited_at TEXT,
         text TEXT NOT NULL
       );
-      CREATE INDEX messages_reply_to_id_idx ON messages(reply_to_id);
-      CREATE INDEX messages_thread_root_id_idx ON messages(thread_root_id);
-      CREATE VIEW threads AS
+      CREATE INDEX IF NOT EXISTS messages_reply_to_id_idx ON messages(reply_to_id);
+      CREATE INDEX IF NOT EXISTS messages_thread_root_id_idx ON messages(thread_root_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS messages_id_unique_idx ON messages(id);
+      CREATE VIEW IF NOT EXISTS threads AS
       SELECT
         m.thread_root_id AS root_id,
         COUNT(*) AS message_count,
@@ -438,14 +450,14 @@ class SqliteFormatter implements Formatter {
       FROM messages m
       WHERE m.thread_root_id IS NOT NULL
       GROUP BY m.thread_root_id;
-      CREATE VIRTUAL TABLE messages_fts USING fts5(text, sender_name);
+      CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(text, sender_name);
     `);
     if (existingVersion === 0) {
       db.pragma(`user_version = ${OUTPUT_SCHEMA_VERSION}`);
     }
 
     this.insertMessage = db.prepare(`
-      INSERT INTO messages (
+      INSERT OR IGNORE INTO messages (
         id, date, sender_id, sender_name, reply_to_id, reply_to_exported,
         thread_root_id, edited_at, text
       )
@@ -473,7 +485,11 @@ class SqliteFormatter implements Formatter {
           row.edited_at,
           row.text,
         );
-        insertFts.run(info.lastInsertRowid, row.text, row.sender_name);
+        // The unique index on messages(id) is the last line of defence against
+        // duplicates. Do not create an FTS row for an ignored insert.
+        if (info.changes > 0) {
+          insertFts.run(info.lastInsertRowid, row.text, row.sender_name);
+        }
       }
     });
 
@@ -482,12 +498,22 @@ class SqliteFormatter implements Formatter {
 
   private async writeHeader(): Promise<void> {
     if (!this.db || !this.insertMeta) throw new Error("SQLite writer is not open.");
+    let exportedAt = new Date().toISOString();
+    if (this.resumed) {
+      // A resumed database keeps the timestamp of the original export run.
+      const existing = this.db
+        .prepare("SELECT value FROM export_meta WHERE key = 'exported_at'")
+        .get() as { value: string } | undefined;
+      if (typeof existing?.value === "string" && existing.value) {
+        exportedAt = existing.value;
+      }
+    }
     const meta: Record<string, string> = {
       group: this.settings.group.title,
       group_id: this.settings.group.id,
       scope: topicLabel(this.settings),
       topic_id: this.settings.topicId === null ? "" : String(this.settings.topicId),
-      exported_at: new Date().toISOString(),
+      exported_at: exportedAt,
       schema_version: String(OUTPUT_SCHEMA_VERSION),
       format_version: "1",
       fields: JSON.stringify(this.settings.fields),
@@ -512,6 +538,7 @@ class SqliteFormatter implements Formatter {
 
   async checkpoint(): Promise<void> {
     this.flush();
+    this.writeTotals();
   }
 
   private appendMessage(
@@ -557,8 +584,10 @@ class SqliteFormatter implements Formatter {
   private writeTotals(): void {
     if (!this.db || !this.insertMeta) return;
     const write = this.db.transaction(() => {
-      this.insertMeta!.run("total_tokens", String(this.tokensWritten));
-      this.insertMeta!.run("message_count", String(this.count));
+      // export_meta covers the whole database, including rows retained from a
+      // resumed partial, so the plan totals must be added to this run's deltas.
+      this.insertMeta!.run("total_tokens", String(this.baseTokens + this.tokensWritten));
+      this.insertMeta!.run("message_count", String(this.baseMessageCount + this.count));
     });
     write();
   }

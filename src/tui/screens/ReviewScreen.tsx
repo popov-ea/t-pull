@@ -128,7 +128,7 @@ export function ReviewScreen({
       <Text dimColor>
         {busy
           ? "Checking the state database and the partial output before starting."
-          : "Nothing has been written yet. Starting creates the output or resumes an unfinished single-file JSONL export."}
+          : "Nothing has been written yet. Starting creates the output or resumes an unfinished single-file JSONL or SQLite export."}
       </Text>
 
       <Box

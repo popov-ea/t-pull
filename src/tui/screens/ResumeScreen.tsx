@@ -1,7 +1,7 @@
 import { Box, Text, useInput } from "ink";
 import { useState } from "react";
 import { formatBytes } from "../../core/format.js";
-import type { JsonlResumeLookup } from "../../core/resume.js";
+import type { ResumeLookup } from "../../core/resume.js";
 import type { Account } from "../../core/types.js";
 import { Layout } from "../components/Layout.js";
 import { Loading } from "../components/Spinner.js";
@@ -10,7 +10,7 @@ import { theme } from "../theme.js";
 
 interface ResumeScreenProps {
   account: Account;
-  plan: JsonlResumeLookup;
+  plan: ResumeLookup;
   busy?: boolean;
   error?: string | null;
   onResume: () => void;
@@ -38,20 +38,21 @@ export function ResumeScreen({
   const [cursor, setCursor] = useState(0);
   const { columns } = useTerminalSize();
   const canResume = plan.status === "available";
+  const formatLabel = plan.kind === "sqlite" ? "SQLite database" : "JSONL file";
   const options: ResumeOption[] = [
     ...(canResume
       ? [
           {
             key: "resume" as const,
             label: "Resume",
-            hint: "Continue after the last exported message and finish the file.",
+            hint: "Continue after the last exported message and finish the output.",
           },
         ]
       : []),
     {
       key: "startOver",
       label: "Start over",
-      hint: "Abandon this export, delete the partial file and start from scratch.",
+      hint: "Abandon this export, delete the partial output and start from scratch.",
     },
     {
       key: "back",
@@ -115,11 +116,13 @@ export function ResumeScreen({
       }
     >
       <Text bold color={canResume ? theme.warning : theme.danger}>
-        {canResume ? "Unfinished export found" : "Unfinished export cannot be resumed"}
+        {canResume
+          ? `Unfinished ${formatLabel} export found`
+          : "Unfinished export cannot be resumed"}
       </Text>
       <Text dimColor wrap="truncate">
         {canResume
-          ? "An earlier JSONL export stopped early. It can continue without rewriting written messages."
+          ? `An earlier ${formatLabel} export stopped early. It can continue without rewriting written messages.`
           : "An earlier export is recorded as running, but it cannot be continued safely."}
       </Text>
 

@@ -20,7 +20,11 @@ import {
   type Formatter,
   type FormatterContext,
 } from "./formatters.js";
-import type { JsonlResumePlan } from "./resume.js";
+import {
+  loadSqliteThreadSeeds,
+  resumeMatchesSettings,
+  type ResumePlan,
+} from "./resume.js";
 import { OUTPUT_SCHEMA_VERSION } from "./schema.js";
 import {
   contentHashForMessage,
@@ -64,8 +68,8 @@ export class ExportFailure extends Error {
 const STATE_CHECKPOINT_INTERVAL = 100;
 
 export interface ExportRuntime {
-  /** Continue an unfinished single-file JSONL export instead of starting one. */
-  resume?: JsonlResumePlan;
+  /** Continue an unfinished single-file JSONL or SQLite export. */
+  resume?: ResumePlan;
 }
 
 interface ExportSidecar {
@@ -131,13 +135,13 @@ export async function runExport(
   const resume = runtime?.resume;
   if (
     resume &&
-    (settings.format !== "jsonl" ||
-      settings.compression !== "none" ||
+    (!resumeMatchesSettings(resume, settings) ||
       chunked ||
       resume.status !== "available")
   ) {
     throw new ExportFailure(
-      "Only an unfinished single-file JSONL export can be resumed.",
+      "Only an unfinished single-file JSONL or SQLite export can be resumed " +
+        "with these settings.",
     );
   }
   if (
@@ -424,6 +428,8 @@ export async function runExport(
       counter,
       exportId: stateRecord.exportId,
       resume: resuming,
+      baseTokens: resume?.tokens ?? 0,
+      baseMessageCount: resume?.messageCount ?? 0,
     };
 
     await writer.init(context);
@@ -434,6 +440,9 @@ export async function runExport(
       threading === "flat"
         ? undefined
         : new ThreadIndex({ previews: settings.format === "markdown" });
+    if (threads && resume?.kind === "sqlite") {
+      threads.seed(loadSqliteThreadSeeds(resume));
+    }
     const since = settings.since ? Date.parse(`${settings.since}T00:00:00Z`) / 1000 : undefined;
     const until = settings.until ? Date.parse(`${settings.until}T23:59:59Z`) / 1000 : undefined;
     const replyTo = settings.topicId === 1 ? undefined : (settings.topicId ?? undefined);

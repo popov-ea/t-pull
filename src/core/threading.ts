@@ -6,6 +6,11 @@ export interface ThreadIndexOptions {
   previews?: boolean;
 }
 
+export interface ThreadSeed {
+  id: number;
+  threadRootId: number | null;
+}
+
 /**
  * Streaming union-find over exported message IDs.
  *
@@ -21,6 +26,18 @@ export class ThreadIndex {
 
   constructor(options: ThreadIndexOptions = {}) {
     this.keepPreviews = options.previews ?? false;
+  }
+
+  /**
+   * Restores the ids and thread roots of rows that are already in a resumed
+   * output. Call before resolving new messages so replies across the resume
+   * boundary keep the same thread columns as a clean run.
+   */
+  seed(records: readonly ThreadSeed[]): void {
+    for (const record of records) {
+      this.exported.add(record.id);
+      this.parents.set(record.id, record.threadRootId ?? record.id);
+    }
   }
 
   resolve(message: Api.Message): ThreadInfo {
