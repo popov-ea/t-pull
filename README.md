@@ -223,7 +223,7 @@ Single-file JSONL exports without compression and SQLite exports can be resumed.
 - A no-op run writes nothing and reports `Nothing new; output unchanged.`
 - Edited messages (same id, different content hash) are skipped with a warning until edit history is exported. Old rows and versions are not changed.
 - Chunked and zstd-compressed outputs cannot be extended: the CLI exits 2 before connecting. `--incremental` cannot be combined with `--overwrite`, `--resume` or `--restart`.
-- Markdown has no machine-readable message ids, so its verification is limited to the state checkpoint and the existence of the file.
+- Markdown has no machine-readable message ids, so its verification is limited to the state checkpoint and the existence of the file. It also cannot recover parent text or ids from an earlier run, so a new reply to an older message is shown without a parent quote and may be marked as not exported. Use JSONL, TOON or SQLite when exact reply metadata matters.
 
 The sidecar `<output>.meta.json` is updated only when a run actually adds messages. It keeps `schema_version: 1` and adds `mode` (`full` or `incremental`), `first_date`, `added` and `profile` (`{name, hash}` or `null`); existing readers can ignore the extra fields. `mode` and `first_message_date` are stored on every state row in schema version 3, together with nullable `profile_name` and `profile_hash`.
 
