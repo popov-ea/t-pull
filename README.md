@@ -46,9 +46,9 @@ All files live in `~/.config/telegram-export/`:
 | `session` | Telegram session string |
 | `config.json` | Last output directory, selected metadata fields, format and threading mode |
 | `profiles.json` | Optional named export defaults shared by the TUI and CLI |
-| `state.sqlite` | Central export history and exported-message state (schema version 3) |
+| `state.sqlite` | Central export history and exported-message state (schema version 4) |
 
-The directory is created with mode `0700`, and the files with mode `0600`. Set `TELEGRAM_EXPORT_STATE_DB` to use a different path for the state database. Existing state databases are migrated in place when opened: schema version 1 adds the incremental columns as version 2, then adds profile provenance as version 3. Existing rows are preserved.
+The directory is created with mode `0700`, and the files with mode `0600`. Set `TELEGRAM_EXPORT_STATE_DB` to use a different path for the state database. Existing state databases are migrated in place when opened: schema version 1 adds the incremental columns as version 2, profile provenance as version 3, and redaction provenance as version 4. Existing rows are preserved. A redaction map is also stored here by default and contains original values, so it is always written with mode `0600`.
 
 ## Exporting
 
@@ -98,7 +98,7 @@ npm run cli -- list-chats --json
 
 `list-chats --json` prints the array on stdout. Without `--json`, the human-readable table goes to stderr, keeping stdout reserved for machine-readable output.
 
-`list-profiles --json` prints `[{name, chat, output, format, mode, hash}]` on stdout; `mode` is `full`, `incremental` or `resume`. Without `--json`, the table goes to stderr. A missing profiles file is an empty list with exit code 0; a malformed file exits 2.
+`list-profiles --json` prints `[{name, chat, output, format, mode, redaction, redact_ids, hash}]` on stdout; `mode` is `full`, `incremental` or `resume`, and `redaction` is `none`, `basic` or `strict`. Without `--json`, the table goes to stderr. A missing profiles file is an empty list with exit code 0; a malformed file exits 2.
 
 ### Export options
 
@@ -125,6 +125,9 @@ npm run cli -- list-chats --json
 | `--incremental` | Append new messages to an existing completed single-file output. Requires the same chat, settings and output path. Not available for chunked or zstd-compressed exports. |
 | `--json-logs` | Machine-readable progress on stderr and a final summary object on stdout. |
 | `--quiet` | Suppress human progress; errors are always printed. |
+| `--redact <mode>` | `none`, `basic` or `strict`. Best-effort text redaction. `strict` also replaces names and usernames of senders seen during the run. |
+| `--redact-ids <mode>` | `none`, `hash` or `placeholder`. Applies to `sender_id` only. Message ids, `reply_to_id` and `thread_root_id` stay numeric so resume, incremental exports and threading keep working. |
+| `--redactions <path>` | Redaction map path. Auto-created with mode `0600`. Defaults to `TELEGRAM_EXPORT_REDACTIONS` or `~/.config/telegram-export/redactions.json`. Allowed without a redaction mode, but then unused. |
 | `--profile <name>` | Apply defaults from a named profile. Flags and environment variables override profile values. |
 | `--profiles <path>` | Profiles file path. Requires `--profile` for `export`. Defaults to `TELEGRAM_EXPORT_PROFILES` or `~/.config/telegram-export/profiles.json`. |
 
@@ -151,7 +154,10 @@ Profiles are reusable JSON defaults, useful for cron jobs and RAG pipelines. The
       "incremental": true,
       "resume": false,
       "quiet": true,
-      "json_logs": false
+      "json_logs": false,
+      "redact": "strict",
+      "redact_ids": "hash",
+      "redactions": "~/.config/telegram-export/redactions.json"
     }
   }
 }
@@ -163,13 +169,14 @@ telegram-export-cli export --profile weekly-rag --format markdown --overwrite
 telegram-export-cli list-profiles --json
 ```
 
-Profiles saved from Review use the same JSON format. They include the selected group id as `chat`, the resolved output path, format, fields, compression, threading, the forum `topic` when one is selected, range values, chunking and tokenizer settings, and `incremental` when the run mode is Incremental append. `overwrite` is written only for full exports. The TUI applies the settings and uses the profile chat as the initial group filter; the profile output and forum topic are used only after you select a group that matches the chat by id, `@username` (case-insensitive, leading `@` optional) or title (case-insensitive).
+Profiles saved from Review use the same JSON format. They include the selected group id as `chat`, the resolved output path, format, fields, compression, threading, the forum `topic` when one is selected, range values, chunking and tokenizer settings, `incremental` when the run mode is Incremental append, and `redact`/`redact_ids`/`redactions` when redaction is enabled. `overwrite` is written only for full exports. The TUI applies the settings and uses the profile chat as the initial group filter; the profile output and forum topic are used only after you select a group that matches the chat by id, `@username` (case-insensitive, leading `@` optional) or title (case-insensitive).
 
 - `chat` and `output` are optional. `output` follows the same rules as `--output`: relative paths resolve against the current directory and `~` expands to your home directory. `--chat` is still required when neither the profile nor the flag provides one.
 - `fields` accepts `"all"` or a duplicate-free array of the six metadata fields. Export resolution applies the canonical field order.
 - `max_tokens` must be at least 128 and implies chunking. `chunking: true` without `max_tokens` uses the configured budget; `chunking: false` with `max_tokens` is rejected. `--no-chunk` disables chunking even when the profile enables it.
 - `incremental` and `resume` are mutually exclusive. With no explicit `--incremental`, `--resume` or `--restart` flag, the profile selects the run mode. `--restart` starts a full export and overrides either profile mode.
 - `quiet`, `json_logs`, `overwrite` and `chunking` are defaults; the matching flags can still enable them.
+- `redact`, `redact_ids` and `redactions` mirror the flags. A profile that enables redaction creates or validates its map before connecting to Telegram. `redact_ids` may be set without `redact` for ids-only profiles. The redaction values are part of the profile hash, so changing them changes the profile provenance.
 - Unknown keys, wrong types, unsupported `schema_version` values and invalid enums, dates or ranges fail with exit code 2 before connecting to Telegram. Errors name the exact field, for example `profiles.weekly-rag.format`.
 - The profile is resolved before the config file: flags override environment variables, environment variables override the profile, the profile overrides `config.json`, then built-in defaults apply.
 - A profile is provenance, not export identity. `hashSettings()` and resume/incremental matching are unchanged, so a profile and the equivalent flags produce the same data. The SHA-256 profile hash is stored in the state database, the `.meta.json` sidecar, SQLite `export_meta` and the chunk manifest, never in data rows. It covers the canonical profile object and its name, ignores `$schema` and the file path, is stable across object key order, and keeps array order as written.
@@ -187,8 +194,47 @@ Profiles saved from Review use the same JSON format. They include the selected g
 | `TELEGRAM_EXPORT_FIELDS` | `all`, or a comma-separated field list. |
 | `TELEGRAM_EXPORT_TOKENIZER` | `o200k`, `cl100k`, `claude`, `gemini` or `generic`. |
 | `TELEGRAM_EXPORT_OUTPUT_DIR` | Default output directory. |
+| `TELEGRAM_EXPORT_REDACT` | `none`, `basic` or `strict`. |
+| `TELEGRAM_EXPORT_REDACT_IDS` | `none`, `hash` or `placeholder`. |
+| `TELEGRAM_EXPORT_REDACTIONS` | Redaction map path. `--redactions` overrides it. |
 
 Invalid environment values are configuration errors and name the variable in the message.
+
+### Redaction
+
+Redaction is best-effort and always prints a warning: `Redaction is best-effort and may miss PII.` It is not a substitute for reviewing an export before sharing it. Two independent settings control it:
+
+- `--redact none|basic|strict` cleans message text. `basic` replaces structured PII; `strict` also replaces sender names and usernames. The default is `none`.
+- `--redact-ids none|hash|placeholder` changes only `sender_id`. `hash` uses a salted SHA-256 and writes `u_<16 hex>`; `placeholder` writes `<USER_n>`. Message ids, `reply_to_id`, `thread_root_id` and every resume or incremental checkpoint remain numeric and unchanged, so resume, incremental exports and threading are unaffected. The default is `none`.
+
+`--redact-ids hash --redact none` redacts ids only. A redaction map is still created because it stores the id salt.
+
+`basic` recognises:
+
+- Email addresses (`<EMAIL_n>`).
+- Phone numbers in E.164 form and locale-loose groups totalling 7–15 digits (`<PHONE_n>`). Dates such as `2026-01-15` and years are not treated as phones.
+- IBANs with a valid mod-97 check (`<IBAN_n>`).
+- Payment card numbers with 13–19 digits and a valid Luhn check (`<CARD_n>`).
+- `http(s)` URLs containing token-like query parameters, userinfo, or (in `strict` mode only) `t.me` links (`<URL_n>`).
+
+`strict` additionally replaces participant display names and usernames (`<PERSON_n>`). Names are collected from the messages being exported and from explicit map entries; the exporter does **not** fetch the full member list. A name first seen in a later message cannot retroactively redact text that was already written, and a mention of a person who never posts is not known. Treat strict mode as best-effort, not complete.
+
+The map is a JSON file created and updated automatically. It contains the original values, which are PII, so it is written with mode `0600`; a newly created parent directory gets mode `0700`. The map is never logged, included in progress events, written to the state database or copied into an output. Protect or delete it like the export itself.
+
+```json
+{
+  "schema_version": 1,
+  "id_salt": "32 random hex characters when sender ids are hashed",
+  "replacements": {
+    "Alice Johnson": "<PERSON_1>",
+    "alice@example.com": "<EMAIL_1>"
+  }
+}
+```
+
+Replacement keys are sorted for stable review. Placeholders are assigned in first-occurrence order and reused across runs, so a second export of the same chat keeps the same `<EMAIL_1>`, `<USER_2>` and so on. Keep the map together with the output: deleting it loses the assignments, and a later run may give the same placeholder to a different value. A flat top-level object without `schema_version`/`replacements` is also accepted as the replacement map. An invalid map, an unusable path or an unknown mode exits 2 before connecting to Telegram.
+
+Redaction mode and id mode are part of the export settings identity: changing them makes an existing output a different export, so resume and incremental matching require the same values. A non-redacted export keeps its previous settings hash. The state database, `.meta.json` sidecar, SQLite `export_meta` and chunk manifest record the redaction mode, id mode and the hash of the map as loaded at the start of the run. The map may grow during the run; later additions are not covered by that recorded hash. None of those metadata stores contain raw replacement values. With `--json-logs`, the final summary includes `redaction: {mode, ids, map_hash}` when redaction is enabled.
 
 ### Progress, logs and stdout
 
@@ -225,14 +271,14 @@ Single-file JSONL exports without compression and SQLite exports can be resumed.
 - Chunked and zstd-compressed outputs cannot be extended: the CLI exits 2 before connecting. `--incremental` cannot be combined with `--overwrite`, `--resume` or `--restart`.
 - Markdown has no machine-readable message ids, so its verification is limited to the state checkpoint and the existence of the file. It also cannot recover parent text or ids from an earlier run, so a new reply to an older message is shown without a parent quote and may be marked as not exported. Use JSONL, TOON or SQLite when exact reply metadata matters.
 
-The sidecar `<output>.meta.json` is updated only when a run actually adds messages. It keeps `schema_version: 1` and adds `mode` (`full` or `incremental`), `first_date`, `added` and `profile` (`{name, hash}` or `null`); existing readers can ignore the extra fields. `mode` and `first_message_date` are stored on every state row in schema version 3, together with nullable `profile_name` and `profile_hash`.
+The sidecar `<output>.meta.json` is updated only when a run actually adds messages. It keeps `schema_version: 1` and adds `mode` (`full` or `incremental`), `first_date`, `added`, `profile` (`{name, hash}` or `null`) and `redaction` (`{mode, ids, map_hash}` or `null`); existing readers can ignore the extra fields. `mode`, `first_message_date`, nullable `profile_name`/`profile_hash` and redaction provenance (`redaction`, `redact_ids`, `redactions_hash`) are stored on every state row in schema version 4.
 
 ### Exit codes
 
 | Code | Meaning |
 |---:|---|
 | 0 | Success, `list-chats` finished, `--resume` found nothing to resume, or an incremental run found nothing new. |
-| 2 | Configuration or usage error: bad flags, environment, profile, date, fields or topic; missing credentials; unknown or ambiguous chat; output or partial conflict; missing or unverifiable incremental base. |
+| 2 | Configuration or usage error: bad flags, environment, profile, date, fields or topic; invalid or unwritable redaction map; missing credentials; unknown or ambiguous chat; output or partial conflict; missing or unverifiable incremental base. |
 | 3 | Authentication error: not signed in, or a fatal session error. Sign in once with `telegram-export`. |
 | 4 | Flood wait exhausted: Telegram asked the client to wait longer than it waits automatically. The partial output is kept. |
 | 5 | The export failed or was cancelled after it started. The partial output is kept. |
@@ -263,7 +309,7 @@ The Format screen explains what each format is best for:
 | **Markdown** | Reading and sharing | Readable transcript with bold senders, dates, message blocks and optional parent quotes. |
 | **SQLite** | Search, RAG and analysis | Single database with `messages`, a `messages_fts` full-text index and a `threads` view. |
 
-Single-file JSONL, TOON and Markdown exports also write `<output>.meta.json` next to the output with `schema_version` and export metadata. The sidecar also records `mode`, `first_date`, `added` and `profile`; an incremental run that adds nothing leaves the sidecar untouched. Chunked exports record the schema version and export ID in `manifest.json`, plus `profile_name`/`profile_hash` when a profile supplied defaults. SQLite stores profile provenance in `export_meta` only when a profile is used.
+Single-file JSONL, TOON and Markdown exports also write `<output>.meta.json` next to the output with `schema_version` and export metadata. The sidecar also records `mode`, `first_date`, `added`, `profile` and `redaction`; an incremental run that adds nothing leaves the sidecar untouched. Chunked exports record the schema version and export ID in `manifest.json`, plus `profile_name`/`profile_hash` when a profile supplied defaults and a `redaction` object when redaction is enabled. SQLite stores profile and redaction provenance in `export_meta` only when the corresponding feature is used; a non-redacted export adds no extra metadata keys.
 
 Text formats can be compressed with **Zstandard**. Compression is not applied to SQLite. Unpack with:
 
@@ -573,5 +619,7 @@ Telegram rate limits up to five minutes are waited out automatically. Longer wai
 Only messages accessible to the signed-in account through Telegram's history API can be exported. Deleted or inaccessible messages cannot be recovered, and history visibility, group migrations, and Telegram API behavior can limit completeness.
 
 Exports can contain personal or confidential data. Secure the files, respect participant privacy, and consider your obligations before uploading them to an LLM provider. Large exports may exceed a model's context window; use token chunking to split them. Semantic summarization is outside this tool.
+
+`--redact` is best-effort and may miss PII. It recognises common patterns and names of senders seen during the run; it cannot find every name, mention or unusual identifier. The redaction map contains the original values and must be protected like the export itself. Review a redacted export before sharing it, especially in strict mode.
 
 Run `npm test` for the tokenizer, chunking, threading, resume, TUI and headless CLI tests. The CLI tests use a mocked Telegram client and temporary state databases; they do not open network connections. A live export requires your own Telegram account and credentials.

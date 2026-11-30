@@ -15,6 +15,7 @@ import {
   type FormatterContext,
   type FormatterMessage,
 } from "./formatters.js";
+import type { RedactionProvenance } from "./redaction.js";
 import { topicLabel } from "./render.js";
 import { OUTPUT_SCHEMA_VERSION } from "./schema.js";
 import type { TokenCounter } from "./tokenizer.js";
@@ -70,6 +71,7 @@ export class ChunkedWriter implements Formatter {
   private totalOverlapMessages = 0;
   private exportId: string | undefined;
   private profile: { readonly name: string; readonly hash: string } | undefined;
+  private redaction: RedactionProvenance | undefined;
 
   constructor(
     private readonly settings: ExportSettings,
@@ -99,6 +101,7 @@ export class ChunkedWriter implements Formatter {
     // output directory and remembers the export identity for the manifest.
     this.exportId = context.exportId;
     this.profile = context.profile;
+    this.redaction = context.redaction;
     await mkdir(this.partialDir);
   }
 
@@ -279,6 +282,16 @@ export class ChunkedWriter implements Formatter {
         ? {
             profile_name: this.profile.name,
             profile_hash: this.profile.hash,
+          }
+        : {}),
+      ...(this.redaction &&
+      (this.redaction.mode !== "none" || this.redaction.ids !== "none")
+        ? {
+            redaction: {
+              mode: this.redaction.mode,
+              ids: this.redaction.ids,
+              map_hash: this.redaction.mapHash,
+            },
           }
         : {}),
       status,

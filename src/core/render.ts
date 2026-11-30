@@ -61,10 +61,18 @@ export function markdownBlock(
   fields: Field[],
   thread?: ThreadInfo,
   threading: ThreadingMode = "flat",
+  record?: OutputRecord,
 ): string {
   const showReply = fields.includes("reply_to_id");
   const iso = formatIsoDate(message.date);
-  const header = markdownHeaderLine(fields, senderDisplayName(message), iso);
+  // The formatter writes the (possibly redacted) record. Fall back to the
+  // message only for callers that do not pass one; formatMessage always sets
+  // text, so non-redacted output is unchanged.
+  const senderName =
+    typeof record?.sender_name === "string"
+      ? record.sender_name
+      : senderDisplayName(message);
+  const header = markdownHeaderLine(fields, senderName, iso);
 
   let reply = "";
   if (threading === "flat") {
@@ -84,7 +92,8 @@ export function markdownBlock(
     }
   }
 
-  const text = message.message.replace(/\s+$/u, "");
+  const body = typeof record?.text === "string" ? record.text : message.message;
+  const text = body.replace(/\s+$/u, "");
   return `${header ? `${header}\n` : ""}${reply}${quote}${text}\n\n`;
 }
 

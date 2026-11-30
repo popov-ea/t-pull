@@ -1,4 +1,16 @@
 import type { Dialog } from "teleproto/tl/custom/dialog";
+import type {
+  RedactionIdMode,
+  RedactionMode,
+  RedactionSettings,
+} from "./redaction.js";
+
+export type {
+  RedactionIdMode,
+  RedactionMode,
+  RedactionProvenance,
+  RedactionSettings,
+} from "./redaction.js";
 
 export type OutputRecord = Record<
   string,
@@ -339,6 +351,7 @@ export interface ExportSettings {
   chunking: ChunkingSettings;
   chunkIndex?: number;
   estimatedTotal?: number;
+  redaction?: RedactionSettings;
 }
 
 export type ExportPhase = "preparing" | "exporting" | "finalizing";
@@ -408,6 +421,11 @@ export interface ExportManifest {
   export_id?: string;
   profile_name?: string;
   profile_hash?: string;
+  redaction?: {
+    mode: RedactionMode;
+    ids: RedactionIdMode;
+    map_hash: string | null;
+  };
   status: ExportManifestStatus;
   export: {
     group_id: string;

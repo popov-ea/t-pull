@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import type { Api } from "teleproto";
 import { CONFIG_DIR } from "./config.js";
+import type { RedactionIdMode, RedactionMode } from "./redaction.js";
 import { OUTPUT_SCHEMA_VERSION, STATE_SCHEMA_VERSION } from "./schema.js";
 import {
   DEFAULT_THREADING,
@@ -46,6 +47,10 @@ export interface CreateExportInput {
   /** Provenance of the profile used to produce this export, when any. */
   profileName?: string | null;
   profileHash?: string | null;
+  redaction?: RedactionMode;
+  redactIds?: RedactionIdMode;
+  /** Hash of the redaction map as loaded, before the run adds more values. */
+  redactionsHash?: string | null;
   schemaVersion?: number;
   startedAt?: string;
 }
@@ -66,6 +71,9 @@ export interface ExportStateRecord {
   readonly mode: ExportMode;
   readonly profileName: string | null;
   readonly profileHash: string | null;
+  readonly redaction: RedactionMode;
+  readonly redactIds: RedactionIdMode;
+  readonly redactionsHash: string | null;
   readonly schemaVersion: number;
   readonly status: StateExportStatus;
   readonly startedAt: string;
@@ -134,6 +142,7 @@ export interface SettingsHashInput {
   since?: string | null;
   until?: string | null;
   limit?: number | null;
+  redaction?: { mode: string; ids: string } | null;
 }
 
 export interface ContentHashInput {
@@ -161,6 +170,9 @@ interface ExportRow {
   mode: string;
   profile_name: string | null;
   profile_hash: string | null;
+  redaction: string;
+  redact_ids: string;
+  redactions_hash: string | null;
   schema_version: number;
   status: string;
   started_at: string;
@@ -187,7 +199,7 @@ export function hashFieldSet(fields: readonly string[]): string {
 // Canonical hash of the settings that determine the exported content. The
 // output path and chat identify an export but are not part of this hash.
 export function hashSettings(settings: SettingsHashInput): string {
-  const canonical = {
+  const canonical: Record<string, unknown> = {
     fields: [...new Set(settings.fields)].sort(),
     format: settings.format,
     threading: settings.threading ?? DEFAULT_THREADING,
@@ -205,6 +217,19 @@ export function hashSettings(settings: SettingsHashInput): string {
       limit: settings.limit ?? null,
     },
   };
+  // Redaction changes the output bytes, so it is part of the export identity
+  // only when it is enabled. A non-redacted export keeps its historical hash
+  // and stays compatible with existing state rows and resume plans.
+  if (
+    settings.redaction &&
+    (settings.redaction.mode !== "none" ||
+      settings.redaction.ids !== "none")
+  ) {
+    canonical.redaction = {
+      mode: settings.redaction.mode,
+      ids: settings.redaction.ids,
+    };
+  }
   return sha256(JSON.stringify(canonical));
 }
 
@@ -306,6 +331,9 @@ export class StateStore {
           mode TEXT NOT NULL DEFAULT 'full',
           profile_name TEXT,
           profile_hash TEXT,
+          redaction TEXT NOT NULL DEFAULT 'none',
+          redact_ids TEXT NOT NULL DEFAULT 'none',
+          redactions_hash TEXT,
           schema_version INTEGER NOT NULL,
           status TEXT NOT NULL CHECK (
             status IN ('running', 'complete', 'cancelled', 'failed', 'abandoned')
@@ -352,13 +380,13 @@ export class StateStore {
   }
 
   /**
-   * v1 -> v2 adds the incremental-export bookkeeping columns; v2 -> v3 adds
-   * optional profile provenance. A v1 database takes both steps in one
-   * transaction. Existing rows are preserved; legacy rows get mode 'full',
-   * an unknown first date and no profile.
+   * v1 -> v2 adds incremental-export bookkeeping; v2 -> v3 adds profile
+   * provenance; v3 -> v4 adds redaction provenance. Older databases take all
+   * steps in one transaction. Existing rows are preserved; legacy rows get
+   * mode 'full', an unknown first date, no profile and redaction none.
    */
   private migrateSchema(fromVersion: number): void {
-    if (fromVersion !== 1 && fromVersion !== 2) {
+    if (fromVersion < 1 || fromVersion > 3) {
       throw new Error(
         `State database schema version ${fromVersion} cannot be migrated to ` +
           `${STATE_SCHEMA_VERSION}: ${this.path}`,
@@ -397,6 +425,9 @@ export class StateStore {
       addColumn("first_message_date", "first_message_date TEXT");
       addColumn("profile_name", "profile_name TEXT");
       addColumn("profile_hash", "profile_hash TEXT");
+      addColumn("redaction", "redaction TEXT NOT NULL DEFAULT 'none'");
+      addColumn("redact_ids", "redact_ids TEXT NOT NULL DEFAULT 'none'");
+      addColumn("redactions_hash", "redactions_hash TEXT");
 
       this.db.pragma(`user_version = ${STATE_SCHEMA_VERSION}`);
     });
@@ -411,11 +442,13 @@ export class StateStore {
       INSERT INTO exports (
         export_id, chat_id, chat_title, topic_id, output_path, format, threading,
         compression, chunking_enabled, field_set_hash, settings_hash, mode,
-        profile_name, profile_hash, schema_version, status, started_at, updated_at
+        profile_name, profile_hash, redaction, redact_ids, redactions_hash,
+        schema_version, status, started_at, updated_at
       ) VALUES (
         @exportId, @chatId, @chatTitle, @topicId, @outputPath, @format, @threading,
         @compression, @chunkingEnabled, @fieldSetHash, @settingsHash, @mode,
-        @profileName, @profileHash, @schemaVersion, 'running', @startedAt, @startedAt
+        @profileName, @profileHash, @redaction, @redactIds, @redactionsHash,
+        @schemaVersion, 'running', @startedAt, @startedAt
       )
     `);
 
@@ -434,6 +467,9 @@ export class StateStore {
       mode: input.mode ?? "full",
       profileName: input.profileName ?? null,
       profileHash: input.profileHash ?? null,
+      redaction: input.redaction ?? "none",
+      redactIds: input.redactIds ?? "none",
+      redactionsHash: input.redactionsHash ?? null,
       schemaVersion,
       startedAt,
     });
@@ -752,6 +788,9 @@ export class StateStore {
       mode: (row.mode as ExportMode | undefined) ?? "full",
       profileName: row.profile_name ?? null,
       profileHash: row.profile_hash ?? null,
+      redaction: (row.redaction as RedactionMode | undefined) ?? "none",
+      redactIds: (row.redact_ids as RedactionIdMode | undefined) ?? "none",
+      redactionsHash: row.redactions_hash ?? null,
       schemaVersion: row.schema_version,
       status: row.status as StateExportStatus,
       startedAt: row.started_at,

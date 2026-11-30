@@ -41,6 +41,7 @@ import {
   type ResumeLookup,
   type ResumePlan,
 } from "../core/resume.js";
+import type { RedactionSettings } from "../core/redaction.js";
 import { TelegramService } from "../core/telegram.js";
 import type {
   Account,
@@ -163,6 +164,10 @@ export function App() {
   const [compression, setCompression] = useState<Compression>("none");
   const [threading, setThreading] = useState<ThreadingMode>(DEFAULT_THREADING);
   const [chunking, setChunking] = useState<ChunkingSettings>(DEFAULT_CHUNKING);
+  const [redaction, setRedaction] = useState<RedactionSettings>({
+    mode: "none",
+    ids: "none",
+  });
   const [range, setRange] = useState<ExportRange>({});
   const [output, setOutput] = useState("");
   const [overwrite, setOverwrite] = useState(false);
@@ -341,6 +346,7 @@ export function App() {
     setRange({});
     setOutput("");
     setOverwrite(false);
+    setRedaction({ mode: "none", ids: "none" });
     setAppliedProfile(null);
     setRunProfile(null);
     setProfileOutput(null);
@@ -364,6 +370,13 @@ export function App() {
         setCompression(profile.compression);
       }
       if (profile.threading !== undefined) setThreading(profile.threading);
+      setRedaction({
+        mode: profile.redact ?? "none",
+        ids: profile.redactIds ?? "none",
+        ...(profile.redactions !== undefined
+          ? { mapPath: expandPath(profile.redactions, process.cwd()) }
+          : {}),
+      });
 
       setChunking((current) => {
         const enabled =
@@ -476,6 +489,12 @@ export function App() {
         tokenizer: chunking.tokenProfile,
         safetyMargin: chunking.safetyMargin,
         chunkOverlap: chunking.overlapMessages,
+        ...(redaction.mode !== "none" ? { redact: redaction.mode } : {}),
+        ...(redaction.ids !== "none" ? { redactIds: redaction.ids } : {}),
+        ...(redaction.mapPath !== undefined &&
+        (redaction.mode !== "none" || redaction.ids !== "none")
+          ? { redactions: redaction.mapPath }
+          : {}),
         ...(mode === "incremental" ? { incremental: true } : {}),
       };
 
@@ -505,6 +524,7 @@ export function App() {
       overwrite,
       mode,
       chunking,
+      redaction,
       range,
       profilesPath,
     ],
@@ -691,6 +711,7 @@ export function App() {
       compression,
       threading,
       chunking,
+      redaction,
     };
   }, [
     group,
@@ -704,6 +725,7 @@ export function App() {
     compression,
     threading,
     chunking,
+    redaction,
   ]);
 
   const handleReviewStart = useCallback(() => {
@@ -1005,6 +1027,7 @@ export function App() {
             compression={compression}
             threading={threading}
             chunking={chunking}
+            redaction={redaction}
             chunked={chunked}
             mode={mode}
             busy={resumeChecking || incrementalChecking}

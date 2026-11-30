@@ -126,6 +126,19 @@
         },
         "json_logs": {
           "type": "boolean"
+        },
+        "redact": {
+          "enum": ["none", "basic", "strict"],
+          "description": "Best-effort text redaction. basic replaces structured PII; strict also replaces names and usernames of senders seen during the run."
+        },
+        "redact_ids": {
+          "enum": ["none", "hash", "placeholder"],
+          "description": "Sender id only. Message ids, reply ids and thread roots stay numeric for resume and threading."
+        },
+        "redactions": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Redaction map path. Relative paths resolve against the current directory; ~ expands to the home directory."
         }
       },
       "allOf": [

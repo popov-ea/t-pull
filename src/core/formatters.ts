@@ -23,6 +23,7 @@ import {
   toonNormalized,
   toonRow,
 } from "./render.js";
+import type { RedactionProvenance } from "./redaction.js";
 import { OUTPUT_SCHEMA_VERSION } from "./schema.js";
 import type { TokenCounter } from "./tokenizer.js";
 import type {
@@ -64,6 +65,11 @@ export interface FormatterContext {
    * to data rows.
    */
   readonly profile?: { readonly name: string; readonly hash: string };
+  /**
+   * Redaction provenance for metadata stores only. It is never written to a
+   * data row and never contains raw values.
+   */
+  readonly redaction?: RedactionProvenance;
   /**
    * Extends a finished output in place. JSONL appends to the final file,
    * Markdown and TOON stage new records and merge at finalize, and SQLite
@@ -327,11 +333,17 @@ class MarkdownFormatter extends TextFormatter {
 
   protected async appendMessage(
     message: Api.Message,
-    _record: OutputRecord,
+    record: OutputRecord,
     thread?: ThreadInfo,
   ): Promise<void> {
     await this.write(
-      markdownBlock(message, this.settings.fields, thread, this.settings.threading),
+      markdownBlock(
+        message,
+        this.settings.fields,
+        thread,
+        this.settings.threading,
+        record,
+      ),
     );
   }
 }
@@ -609,6 +621,7 @@ class SqliteFormatter implements Formatter {
   private counter!: TokenCounter;
   private exportId: string | undefined;
   private profile: { readonly name: string; readonly hash: string } | undefined;
+  private redaction: RedactionProvenance | undefined;
   private baseTokens = 0;
   private baseMessageCount = 0;
   private resumed = false;
@@ -628,6 +641,7 @@ class SqliteFormatter implements Formatter {
     this.counter = context.counter;
     this.exportId = context.exportId;
     this.profile = context.profile;
+    this.redaction = context.redaction;
     this.resumed = context.resume === true;
     this.incremental = context.incremental !== undefined;
     this.baseTokens =
@@ -768,6 +782,17 @@ class SqliteFormatter implements Formatter {
     if (this.profile) {
       meta.profile_name = this.profile.name;
       meta.profile_hash = this.profile.hash;
+    }
+    // Conditional: a non-redacted export keeps the exact golden metadata.
+    if (
+      this.redaction &&
+      (this.redaction.mode !== "none" || this.redaction.ids !== "none")
+    ) {
+      meta.redaction_mode = this.redaction.mode;
+      meta.redact_ids = this.redaction.ids;
+      if (this.redaction.mapHash !== null) {
+        meta.redactions_hash = this.redaction.mapHash;
+      }
     }
     const write = this.db.transaction(() => {
       for (const [key, value] of Object.entries(meta)) this.insertMeta!.run(key, value);

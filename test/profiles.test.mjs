@@ -78,6 +78,9 @@ test("a valid profiles file maps every setting and exposes the schema version", 
       incremental: true,
       quiet: true,
       json_logs: true,
+      redact: "strict",
+      redact_ids: "hash",
+      redactions: "./private/redactions.json",
     }),
     "profiles.json",
   );
@@ -113,6 +116,9 @@ test("a valid profiles file maps every setting and exposes the schema version", 
   assert.equal(profile.incremental, true);
   assert.equal(profile.quiet, true);
   assert.equal(profile.jsonLogs, true);
+  assert.equal(profile.redact, "strict");
+  assert.equal(profile.redactIds, "hash");
+  assert.equal(profile.redactions, "./private/redactions.json");
 
   // validateProfilesFile is the same runtime validator.
   const validated = validateProfilesFile(
@@ -309,6 +315,18 @@ test("bad types, enums, dates and ranges name the profile field", () => {
     /profiles\.weekly-rag\.json_logs/,
   );
   expectInvalid(
+    profilesFile({ redact: "aggressive" }),
+    /profiles\.weekly-rag\.redact/,
+  );
+  expectInvalid(
+    profilesFile({ redact_ids: "random" }),
+    /profiles\.weekly-rag\.redact_ids/,
+  );
+  expectInvalid(
+    profilesFile({ redactions: "" }),
+    /profiles\.weekly-rag\.redactions/,
+  );
+  expectInvalid(
     { schema_version: 1, profiles: [] },
     /profiles: expected an object/,
   );
@@ -380,6 +398,22 @@ test("profile hashes are canonical across object key order and sensitive to cont
     profileHash({ ...first, format: "markdown" }),
   );
   assert.notEqual(profileHash(first), profileHash({ ...first, chat: "-1002" }));
+  assert.notEqual(
+    profileHash(first),
+    profileHash({ ...first, redact: "strict" }),
+  );
+  assert.notEqual(
+    profileHash({ ...first, redact: "basic" }),
+    profileHash({ ...first, redact: "basic", redactIds: "hash" }),
+  );
+  assert.notEqual(
+    profileHash({ ...first, redact: "basic" }),
+    profileHash({
+      ...first,
+      redact: "basic",
+      redactions: "./redactions.json",
+    }),
+  );
   // Arrays keep their written order; resolution still applies canonical field
   // order, but the input hash distinguishes the two documents.
   assert.notEqual(
@@ -409,6 +443,39 @@ test("$schema and the file path do not affect the profile hash", async () => {
     const second = resolveProfile(await loadProfilesFile(secondPath), "weekly");
     assert.equal(first.hash, second.hash);
     assert.equal(profileHash(first), profileHash(second));
+  });
+});
+
+test("profiles persist redaction settings through save and load", async () => {
+  await withTempDir("telegram-export-profiles-redaction-", async (dir) => {
+    const path = join(dir, "profiles.json");
+    const file = parseProfilesFile(profilesFile({ format: "jsonl" }), path);
+    const next = upsertProfile(file, "private", {
+      chat: "-1001",
+      format: "jsonl",
+      redact: "strict",
+      redactIds: "hash",
+      redactions: "~/private/redactions.json",
+    });
+    await saveProfilesFile(path, next);
+
+    const document = JSON.parse(await readFile(path, "utf8"));
+    assert.equal(document.profiles.private.redact, "strict");
+    assert.equal(document.profiles.private.redact_ids, "hash");
+    assert.equal(
+      document.profiles.private.redactions,
+      "~/private/redactions.json",
+    );
+
+    const loaded = await loadProfilesFile(path);
+    const profile = loaded.profiles.private;
+    assert.equal(profile.redact, "strict");
+    assert.equal(profile.redactIds, "hash");
+    assert.equal(profile.redactions, "~/private/redactions.json");
+    assert.equal(
+      resolveProfile(loaded, "private").hash,
+      profileHash(profile),
+    );
   });
 });
 

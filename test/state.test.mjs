@@ -241,6 +241,9 @@ test("exports table contains the roadmap fields and lookup indexes", async () =>
         "mode",
         "profile_name",
         "profile_hash",
+        "redaction",
+        "redact_ids",
+        "redactions_hash",
         "schema_version",
         "status",
         "started_at",
@@ -448,7 +451,7 @@ test("incremental mode and first message date round-trip through the state store
   });
 });
 
-test("a v1 state database migrates to v3 and preserves rows", async () => {
+test("a v1 state database migrates to the current schema and preserves rows", async () => {
   await withTempDir("telegram-export-state-migrate-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const db = new Database(path);
@@ -543,6 +546,9 @@ test("a v1 state database migrates to v3 and preserves rows", async () => {
       assert.ok(columns.includes("first_message_date"));
       assert.ok(columns.includes("profile_name"));
       assert.ok(columns.includes("profile_hash"));
+      assert.ok(columns.includes("redaction"));
+      assert.ok(columns.includes("redact_ids"));
+      assert.ok(columns.includes("redactions_hash"));
       assert.equal(
         check.prepare("SELECT COUNT(*) AS count FROM exports").get().count,
         1,
@@ -553,7 +559,7 @@ test("a v1 state database migrates to v3 and preserves rows", async () => {
   });
 });
 
-test("a v2 state database migrates to v3 and adds profile columns", async () => {
+test("a v2 state database migrates and adds profile and redaction columns", async () => {
   await withTempDir("telegram-export-state-migrate-v2-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const db = new Database(path);
@@ -694,7 +700,7 @@ test("a newer state database schema version is rejected", async () => {
   await withTempDir("telegram-export-state-version-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const db = new Database(path);
-    db.pragma("user_version = 4");
+    db.pragma("user_version = 5");
     db.close();
 
     assert.throws(
@@ -790,4 +796,168 @@ test("TELEGRAM_EXPORT_STATE_DB overrides the default state path", async () => {
   });
 
   assert.equal(DEFAULT_STATE_DB_PATH.endsWith(".config/telegram-export/state.sqlite"), true);
+});
+
+test("a v3 state database migrates to v4 and adds redaction provenance", async () => {
+  await withTempDir("telegram-export-state-migrate-v3-", async (dir) => {
+    const path = join(dir, "state.sqlite");
+    const db = new Database(path);
+    try {
+      db.exec(`
+        CREATE TABLE exports (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          export_id TEXT NOT NULL UNIQUE,
+          chat_id TEXT NOT NULL,
+          chat_title TEXT NOT NULL,
+          topic_id INTEGER,
+          output_path TEXT NOT NULL,
+          format TEXT NOT NULL,
+          threading TEXT NOT NULL,
+          compression TEXT NOT NULL,
+          chunking_enabled INTEGER NOT NULL,
+          field_set_hash TEXT NOT NULL,
+          settings_hash TEXT NOT NULL,
+          mode TEXT NOT NULL DEFAULT 'full',
+          profile_name TEXT,
+          profile_hash TEXT,
+          schema_version INTEGER NOT NULL,
+          status TEXT NOT NULL CHECK (
+            status IN ('running', 'complete', 'cancelled', 'failed', 'abandoned')
+          ),
+          started_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          finished_at TEXT,
+          first_message_date TEXT,
+          last_message_id INTEGER,
+          last_message_date TEXT,
+          message_count INTEGER NOT NULL DEFAULT 0,
+          bytes INTEGER NOT NULL DEFAULT 0,
+          tokens INTEGER NOT NULL DEFAULT 0,
+          chunk_manifest_path TEXT,
+          error TEXT
+        );
+        CREATE TABLE messages_exported (
+          chat_id TEXT NOT NULL,
+          message_id INTEGER NOT NULL,
+          exported_at TEXT NOT NULL,
+          content_hash TEXT NOT NULL,
+          PRIMARY KEY (chat_id, message_id)
+        );
+      `);
+      db.prepare(
+        `INSERT INTO exports (
+           export_id, chat_id, chat_title, topic_id, output_path, format,
+           threading, compression, chunking_enabled, field_set_hash,
+           settings_hash, mode, profile_name, profile_hash, schema_version,
+           status, started_at, updated_at, finished_at, first_message_date,
+           last_message_id, last_message_date, message_count, bytes, tokens
+         ) VALUES (
+           'v3-export', '-1003', 'V3 Group', NULL, '/tmp/v3.jsonl',
+           'jsonl', 'flat', 'none', 0, 'field-hash', 'settings-hash',
+           'full', 'legacy-profile', 'profile-hash', 1, 'complete',
+           '2026-03-01T00:00:00.000Z', '2026-03-01T00:01:00.000Z',
+           '2026-03-01T00:01:00.000Z', '2026-03-01T00:00:00.000Z',
+           11, '2026-03-01T00:00:11.000Z', 11, 1100, 110
+         )`,
+      ).run();
+      db.pragma("user_version = 3");
+    } finally {
+      db.close();
+    }
+
+    const store = new StateStore(path);
+    try {
+      const migrated = store.getExport("v3-export");
+      assert.equal(migrated?.messageCount, 11);
+      assert.equal(migrated?.profileName, "legacy-profile");
+      assert.equal(migrated?.profileHash, "profile-hash");
+      assert.equal(migrated?.redaction, "none");
+      assert.equal(migrated?.redactIds, "none");
+      assert.equal(migrated?.redactionsHash, null);
+    } finally {
+      store.close();
+    }
+
+    const check = new Database(path, { readonly: true });
+    try {
+      assert.equal(check.pragma("user_version", { simple: true }), STATE_SCHEMA_VERSION);
+      const columns = check
+        .prepare("PRAGMA table_info(exports)")
+        .all()
+        .map((column) => column.name);
+      assert.ok(columns.includes("redaction"));
+      assert.ok(columns.includes("redact_ids"));
+      assert.ok(columns.includes("redactions_hash"));
+      assert.equal(
+        check.prepare("SELECT COUNT(*) AS count FROM exports").get().count,
+        1,
+      );
+    } finally {
+      check.close();
+    }
+  });
+});
+
+test("redaction provenance round-trips and settings hashes stay stable", async () => {
+  await withTempDir("telegram-export-state-redaction-", async (dir) => {
+    const path = join(dir, "state.sqlite");
+    const store = new StateStore(path);
+    try {
+      const record = store.createExport(
+        exportInput({
+          outputPath: join(dir, "redacted.jsonl"),
+          redaction: "strict",
+          redactIds: "hash",
+          redactionsHash: "f".repeat(64),
+          settingsHash: hashSettings({
+            ...BASE_HASH_SETTINGS,
+            redaction: { mode: "strict", ids: "hash" },
+          }),
+        }),
+      );
+      assert.equal(record.redaction, "strict");
+      assert.equal(record.redactIds, "hash");
+      assert.equal(record.redactionsHash, "f".repeat(64));
+
+      const plain = store.createExport(
+        exportInput({ outputPath: join(dir, "plain.jsonl") }),
+      );
+      assert.equal(plain.redaction, "none");
+      assert.equal(plain.redactIds, "none");
+      assert.equal(plain.redactionsHash, null);
+    } finally {
+      store.close();
+    }
+
+    // The pre-redaction hash of the base settings must not change, so existing
+    // state rows keep matching resume and incremental plans.
+    assert.equal(
+      hashSettings(BASE_HASH_SETTINGS),
+      "2796000095a02b87dd9d16c1f63a4482ed6a9f0abdee053637fcc675b4df835e",
+    );
+    assert.equal(
+      hashSettings({
+        ...BASE_HASH_SETTINGS,
+        redaction: { mode: "none", ids: "none" },
+      }),
+      hashSettings(BASE_HASH_SETTINGS),
+    );
+    assert.notEqual(
+      hashSettings({
+        ...BASE_HASH_SETTINGS,
+        redaction: { mode: "basic", ids: "none" },
+      }),
+      hashSettings(BASE_HASH_SETTINGS),
+    );
+    assert.notEqual(
+      hashSettings({
+        ...BASE_HASH_SETTINGS,
+        redaction: { mode: "basic", ids: "hash" },
+      }),
+      hashSettings({
+        ...BASE_HASH_SETTINGS,
+        redaction: { mode: "basic", ids: "none" },
+      }),
+    );
+  });
 });

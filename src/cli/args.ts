@@ -2,6 +2,13 @@ import { parseArgs } from "node:util";
 import { isValidDateString } from "../core/config.js";
 import { profileHash, type ExportProfile } from "../core/profiles.js";
 import {
+  REDACTION_ID_MODES,
+  REDACTION_MODES,
+  type RedactionIdMode,
+  type RedactionMode,
+  type RedactionSettings,
+} from "../core/redaction.js";
+import {
   ALL_FIELDS,
   COMPRESSION_OPTIONS,
   FORMAT_OPTIONS,
@@ -47,6 +54,9 @@ export interface ExportArgs {
   incremental: boolean;
   jsonLogs: boolean;
   quiet: boolean;
+  redact?: RedactionMode;
+  redactIds?: RedactionIdMode;
+  redactions?: string;
   /** Named profile to apply, resolved before options are merged. */
   profile?: string;
   /** Profiles file path. Defaults to TELEGRAM_EXPORT_PROFILES or profiles.json. */
@@ -87,6 +97,7 @@ export interface ResolvedExportOptions {
   jsonLogs: boolean;
   quiet: boolean;
   outputDir: string;
+  redaction: RedactionSettings;
   /** Provenance only. It never participates in hashSettings(). */
   profile?: { name: string; hash: string };
 }
@@ -233,6 +244,34 @@ export function parseTokenProfile(raw: string, source: string): TokenProfile {
   return option.key;
 }
 
+export function parseRedactionMode(
+  raw: string,
+  source: string,
+): RedactionMode {
+  const value = raw.trim().toLowerCase();
+  if (!REDACTION_MODES.includes(value as RedactionMode)) {
+    throw new CliUsageError(
+      `Invalid ${source}: "${raw}". Expected one of: ` +
+        `${REDACTION_MODES.join(", ")}.`,
+    );
+  }
+  return value as RedactionMode;
+}
+
+export function parseRedactionIdMode(
+  raw: string,
+  source: string,
+): RedactionIdMode {
+  const value = raw.trim().toLowerCase();
+  if (!REDACTION_ID_MODES.includes(value as RedactionIdMode)) {
+    throw new CliUsageError(
+      `Invalid ${source}: "${raw}". Expected one of: ` +
+        `${REDACTION_ID_MODES.join(", ")}.`,
+    );
+  }
+  return value as RedactionIdMode;
+}
+
 export function parseFields(raw: string, source: string): Field[] {
   const value = raw.trim();
   if (!value) {
@@ -298,6 +337,9 @@ const EXPORT_OPTIONS: Record<string, OptionSpec> = {
   incremental: { type: "boolean" },
   "json-logs": { type: "boolean" },
   quiet: { type: "boolean" },
+  redact: { type: "string" },
+  "redact-ids": { type: "string" },
+  redactions: { type: "string" },
   profile: { type: "string" },
   profiles: { type: "string" },
   help: { type: "boolean", short: "h" },
@@ -432,6 +474,25 @@ function parseExportValues(values: RawValues): ExportArgs {
           "a whole number between 0 and 10",
         );
 
+  const redactValue = stringValue(values, "redact");
+  const redact =
+    redactValue === undefined
+      ? undefined
+      : parseRedactionMode(redactValue, "--redact");
+
+  const redactIdsValue = stringValue(values, "redact-ids");
+  const redactIds =
+    redactIdsValue === undefined
+      ? undefined
+      : parseRedactionIdMode(redactIdsValue, "--redact-ids");
+
+  const redactionsValue = stringValue(values, "redactions");
+  const redactions =
+    redactionsValue === undefined ? undefined : trimString(redactionsValue);
+  if (redactionsValue !== undefined && !redactions) {
+    throw new CliUsageError("Invalid --redactions: the path is empty.");
+  }
+
   const resume = booleanValue(values, "resume");
   const restart = booleanValue(values, "restart");
   const incremental = booleanValue(values, "incremental");
@@ -473,6 +534,9 @@ function parseExportValues(values: RawValues): ExportArgs {
     incremental,
     jsonLogs: booleanValue(values, "json-logs"),
     quiet: booleanValue(values, "quiet"),
+    redact,
+    redactIds,
+    redactions,
     profile,
     profiles,
   };
@@ -581,6 +645,26 @@ function envOutputDir(env: NodeJS.ProcessEnv): string | undefined {
   return readEnv(env, "TELEGRAM_EXPORT_OUTPUT_DIR");
 }
 
+function envRedaction(env: NodeJS.ProcessEnv): RedactionMode | undefined {
+  const raw = readEnv(env, "TELEGRAM_EXPORT_REDACT");
+  return raw === undefined
+    ? undefined
+    : parseRedactionMode(raw, "TELEGRAM_EXPORT_REDACT");
+}
+
+function envRedactionIds(
+  env: NodeJS.ProcessEnv,
+): RedactionIdMode | undefined {
+  const raw = readEnv(env, "TELEGRAM_EXPORT_REDACT_IDS");
+  return raw === undefined
+    ? undefined
+    : parseRedactionIdMode(raw, "TELEGRAM_EXPORT_REDACT_IDS");
+}
+
+function envRedactionsPath(env: NodeJS.ProcessEnv): string | undefined {
+  return readEnv(env, "TELEGRAM_EXPORT_REDACTIONS");
+}
+
 function profileFields(profile: ExportProfile | undefined): Field[] | undefined {
   if (profile?.fields === undefined) return undefined;
   if (profile.fields === "all") return [...ALL_FIELDS];
@@ -613,6 +697,9 @@ export function resolveExportOptions(
     fields: envFields(env),
     tokenizer: envTokenizer(env),
     outputDir: envOutputDir(env),
+    redact: envRedaction(env),
+    redactIds: envRedactionIds(env),
+    redactions: envRedactionsPath(env),
   };
 
   const chat = args.chat ?? profile?.chat;
@@ -759,6 +846,16 @@ export function resolveExportOptions(
     }
   }
 
+  const redaction: RedactionSettings = {
+    mode: args.redact ?? fromEnv.redact ?? profile?.redact ?? "none",
+    ids: args.redactIds ?? fromEnv.redactIds ?? profile?.redactIds ?? "none",
+    ...(() => {
+      const mapPath =
+        args.redactions ?? fromEnv.redactions ?? profile?.redactions;
+      return mapPath ? { mapPath } : {};
+    })(),
+  };
+
   return {
     chat,
     output,
@@ -778,6 +875,7 @@ export function resolveExportOptions(
     jsonLogs,
     quiet,
     outputDir: fromEnv.outputDir ?? config.outputDir,
+    redaction,
     ...(profile
       ? { profile: { name: profile.name, hash: profileHash(profile) } }
       : {}),

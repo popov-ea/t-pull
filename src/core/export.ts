@@ -25,6 +25,12 @@ import {
   type IncrementalPlan,
 } from "./incremental.js";
 import {
+  isRedactionEnabled,
+  loadRedactor,
+  type RedactionProvenance,
+  type Redactor,
+} from "./redaction.js";
+import {
   loadJsonlThreadSeedsFromPath,
   loadSqliteThreadSeeds,
   loadSqliteThreadSeedsFromPath,
@@ -88,6 +94,11 @@ export interface ExportRuntime {
    * never in hashSettings().
    */
   profile?: { name: string; hash: string };
+  /**
+   * Prepared redactor. The CLI and TUI may pass one so the map is created
+   * before connecting to Telegram; otherwise runExport loads it itself.
+   */
+  redactor?: Redactor;
 }
 
 interface ExportSidecar {
@@ -104,6 +115,11 @@ interface ExportSidecar {
   settings_hash: string;
   mode: "full" | "incremental";
   profile: { name: string; hash: string } | null;
+  redaction: {
+    mode: string;
+    ids: string;
+    map_hash: string | null;
+  } | null;
   created_at: string;
   finished_at: string;
   status: "complete" | "cancelled" | "failed";
@@ -157,6 +173,10 @@ export async function runExport(
   const resume = runtime?.resume;
   const incremental = runtime?.incremental;
   const runProfile = runtime?.profile;
+  const redactionSettings = effectiveSettings.redaction;
+  const redactionEnabled = isRedactionEnabled(redactionSettings);
+  let redactor: Redactor | undefined = runtime?.redactor;
+  let redactionProvenance: RedactionProvenance | null = null;
   const requestedSettingsHash = hashSettings(effectiveSettings);
   // For incremental runs the per-run --limit is a fetch cap, not part of the
   // output identity. The limit-free hash lets a run started with --limit 1 find
@@ -169,6 +189,22 @@ export async function runExport(
     throw new ExportFailure(
       "An export cannot be resumed and extended incrementally at the same time.",
     );
+  }
+  if (runtime?.redactor !== undefined) {
+    if (!redactionEnabled) {
+      throw new ExportFailure(
+        "A redactor was provided but redaction is not enabled in the export settings.",
+      );
+    }
+    const provenance = runtime.redactor.provenance();
+    if (
+      provenance.mode !== redactionSettings?.mode ||
+      provenance.ids !== redactionSettings?.ids
+    ) {
+      throw new ExportFailure(
+        "The prepared redactor does not match the export redaction settings.",
+      );
+    }
   }
   if (
     resume &&
@@ -348,6 +384,13 @@ export async function runExport(
       profile: runProfile
         ? { name: runProfile.name, hash: runProfile.hash }
         : null,
+      redaction: redactionProvenance
+        ? {
+            mode: redactionProvenance.mode,
+            ids: redactionProvenance.ids,
+            map_hash: redactionProvenance.mapHash,
+          }
+        : null,
       created_at: stateRecord.startedAt,
       finished_at: finishedAt,
       status,
@@ -433,6 +476,9 @@ export async function runExport(
       await writeTerminalSidecar("cancelled");
     }
 
+    // Best-effort: a cancelled export still keeps every mapping it discovered.
+    if (redactor) await redactor.save().catch(() => undefined);
+
     return cancelled();
   };
 
@@ -450,6 +496,18 @@ export async function runExport(
 
   try {
     onEvent({ type: "phase", phase: "preparing" });
+    if (redactionEnabled && !redactor) {
+      try {
+        redactor = await loadRedactor(redactionSettings!);
+      } catch (error) {
+        throw new ExportFailure(
+          `Could not prepare redaction: ${errorMessage(error)}`,
+        );
+      }
+    }
+    redactionProvenance = redactionEnabled
+      ? redactor?.provenance() ?? null
+      : null;
     await mkdir(dirname(output), { recursive: true });
 
     if (resuming) {
@@ -556,6 +614,9 @@ export async function runExport(
           mode: incrementalMode ? "incremental" : "full",
           profileName: runProfile?.name ?? null,
           profileHash: runProfile?.hash ?? null,
+          redaction: redactionProvenance?.mode ?? "none",
+          redactIds: redactionProvenance?.ids ?? "none",
+          redactionsHash: redactionProvenance?.mapHash ?? null,
           schemaVersion: OUTPUT_SCHEMA_VERSION,
         });
       }
@@ -577,6 +638,7 @@ export async function runExport(
       profile: runProfile
         ? { name: runProfile.name, hash: runProfile.hash }
         : undefined,
+      redaction: redactionProvenance ?? undefined,
       baseTokens: incrementalMode ? incremental!.tokens : resume?.tokens ?? 0,
       baseMessageCount: incrementalMode
         ? incremental!.messageCount
@@ -671,7 +733,13 @@ export async function runExport(
 
       const thread = threads?.resolve(raw);
       const record = formatMessage(raw, selected, thread);
-      await writer.onBatch([{ message: raw, record, thread }]);
+      const redacted = redactor?.redact(raw, record, thread) ?? {
+        record,
+        thread,
+      };
+      await writer.onBatch([
+        { message: raw, record: redacted.record, thread: redacted.thread },
+      ]);
       bytes = baseBytes + writer.bytes;
       tokens = baseTokens + writer.tokens;
       chunks = writer.chunks ?? 0;
@@ -682,8 +750,14 @@ export async function runExport(
       if (canDeriveFirstDate && (!firstDate || iso < firstDate)) firstDate = iso;
       if (!lastDate || iso > lastDate) lastDate = iso;
       lastMessageId = raw.id;
-      lastText = text;
-      lastSender = typeof record.sender_name === "string" ? record.sender_name : undefined;
+      lastText =
+        typeof redacted.record.text === "string"
+          ? redacted.record.text
+          : undefined;
+      lastSender =
+        typeof redacted.record.sender_name === "string"
+          ? redacted.record.sender_name
+          : undefined;
       pendingMessages.push({
         id: raw.id,
         contentHash,
@@ -717,6 +791,20 @@ export async function runExport(
     emitProgress(true);
     await checkpoint();
     await writer.finalize();
+    if (redactor) {
+      try {
+        await redactor.save();
+      } catch (error) {
+        // The output is not renamed into place yet, so this is a normal export
+        // failure with the partial output retained.
+        throw new ExportFailure(
+          `The export finished, but the redaction map could not be saved: ` +
+            `${errorMessage(error)}`,
+          undefined,
+          progress(),
+        );
+      }
+    }
     tokens = baseTokens + writer.tokens;
     if (incrementalMode) {
       bytes = (await stat(output)).size;
@@ -827,6 +915,10 @@ export async function runExport(
     if (signal.aborted) {
       return await finishCancelled();
     }
+
+    // Best-effort: keep mappings discovered before the failure. The original
+    // failure remains the reported error.
+    if (redactor) await redactor.save().catch(() => undefined);
 
     const message = errorMessage(error);
     if (!stateTerminal) {

@@ -36,6 +36,14 @@ import {
   type ProfilesFile,
   type ResolvedProfile,
 } from "../core/profiles.js";
+import {
+  isRedactionEnabled,
+  loadRedactor,
+  REDACTION_WARNING,
+  type RedactionProvenance,
+  type RedactionSettings,
+  type Redactor,
+} from "../core/redaction.js";
 import { TelegramService } from "../core/telegram.js";
 import {
   formatTokens,
@@ -175,6 +183,15 @@ Export options:
   --json-logs                  One JSON object per line on stderr; a final
                                summary JSON object on stdout.
   --quiet                      Suppress human progress. Errors are shown.
+  --redact <mode>              none, basic or strict. Best-effort text
+                               redaction; strict also replaces names and
+                               usernames of senders seen during the run.
+  --redact-ids <mode>          none, hash or placeholder. Applies to sender_id
+                               only; message ids, reply ids and thread roots
+                               stay numeric for resume and threading.
+  --redactions <path>          Redaction map path. Auto-created with mode 0600.
+                               Defaults to ~/.config/telegram-export/redactions.json.
+                               Allowed without a redaction mode but then unused.
   --profile <name>             Apply defaults from a named profile. Flags and
                                environment variables override profile values.
   --profiles <path>            Profiles file path. Requires --profile for
@@ -193,6 +210,15 @@ Environment:
   TELEGRAM_EXPORT_FIELDS               all, or a comma-separated field list.
   TELEGRAM_EXPORT_TOKENIZER            o200k, cl100k, claude, gemini or generic.
   TELEGRAM_EXPORT_OUTPUT_DIR           Default output directory.
+  TELEGRAM_EXPORT_REDACT               none, basic or strict.
+  TELEGRAM_EXPORT_REDACT_IDS           none, hash or placeholder.
+  TELEGRAM_EXPORT_REDACTIONS           Redaction map path.
+
+Redaction is best-effort and always warns: it may miss PII, especially names
+first seen in later messages. The map contains original values, is written
+with mode 0600 and is never logged. A map file is a JSON object with
+"schema_version": 1 and a "replacements" object from raw values to placeholders;
+a flat raw-to-placeholder object is also accepted.
 
 Precedence: flags, then environment variables, then the selected profile, then
 the config file, then built-in defaults. A profile is validated against
@@ -202,9 +228,9 @@ Exit codes:
   0  Success, list-chats finished, --resume found nothing to resume, or an
      incremental export found nothing new.
   2  Configuration or usage error: bad flags/env/date/fields/topic, bad or
-     missing profiles, missing credentials, unknown or ambiguous chat, an
-     output/partial conflict, or an incremental base that is missing or cannot
-     be verified.
+     missing profiles, an invalid or unwritable redaction map, missing
+     credentials, unknown or ambiguous chat, an output/partial conflict, or an
+     incremental base that is missing or cannot be verified.
   3  Authentication error: not signed in or a fatal session error.
   4  Flood wait exhausted: Telegram asked the client to wait longer than the
      client waits automatically.
@@ -383,7 +409,7 @@ class Reporter {
     this.stderr.write(`${message}\n`);
   }
 
-  done(result: ExportResult): void {
+  done(result: ExportResult, redacted = false): void {
     if (this.mode === "json") return;
     const addedText =
       result.mode === "incremental" && result.added !== undefined
@@ -392,7 +418,8 @@ class Reporter {
     this.stderr.write(
       `Done: ${result.path} · ${result.count} messages${addedText} · ` +
         `${formatBytes(result.bytes)} · ${formatTokens(result.tokens ?? 0)} tokens · ` +
-        `${result.chunks ?? 0} chunks · ${formatDuration(result.durationMs)}\n`,
+        `${result.chunks ?? 0} chunks · ${formatDuration(result.durationMs)}` +
+        `${redacted ? " · redacted" : ""}\n`,
     );
   }
 
@@ -716,6 +743,28 @@ async function runExportCommand(
     const options = resolveExportOptions(args, config, process.env, profile);
     const chunked = chunkedFor(options.format, options.chunking.enabled);
 
+    const redactionSettings: RedactionSettings = {
+      mode: options.redaction.mode,
+      ids: options.redaction.ids,
+      ...(options.redaction.mapPath !== undefined
+        ? { mapPath: expandPath(options.redaction.mapPath, cwd) }
+        : {}),
+    };
+    const redactionEnabled = isRedactionEnabled(redactionSettings);
+    let redactor: Redactor | undefined;
+    if (redactionEnabled) {
+      // The map is created before any Telegram connection so a bad path or an
+      // invalid map exits 2 without a network round trip.
+      try {
+        redactor = await loadRedactor(redactionSettings);
+      } catch (error) {
+        throw new CliUsageError(
+          `Could not prepare redaction: ${errorMessage(error)}`,
+        );
+      }
+      reporter.warning(REDACTION_WARNING);
+    }
+
     const credentials = await loadCredentialsOrFail(deps);
     if (!credentials) {
       throw new CliUsageError(
@@ -856,6 +905,7 @@ async function runExportCommand(
       compression: options.compression,
       threading: options.threading,
       chunking: options.chunking,
+      ...(redactionEnabled ? { redaction: redactionSettings } : {}),
     };
     const resumable = supportsResume(settings);
     let runtime: ExportRuntime | undefined;
@@ -1027,9 +1077,14 @@ async function runExportCommand(
     let outcome: ExportOutcome;
     // Provenance is attached to every run mode, including resume, incremental
     // and --restart, without changing resume/incremental matching.
-    const exportRuntime: ExportRuntime | undefined = options.profile
-      ? { ...runtime, profile: options.profile }
-      : runtime;
+    const exportRuntime: ExportRuntime | undefined =
+      runtime || options.profile || redactor
+        ? {
+            ...runtime,
+            ...(options.profile ? { profile: options.profile } : {}),
+            ...(redactor ? { redactor } : {}),
+          }
+        : undefined;
     try {
       outcome = await runExport(
         service,
@@ -1093,6 +1148,9 @@ async function runExportCommand(
         runtime?.resume?.exportId,
       ));
 
+    const redactionProvenance: RedactionProvenance | undefined =
+      redactionEnabled ? redactor?.provenance() : undefined;
+
     if (options.jsonLogs) {
       stdout.write(
         `${JSON.stringify({
@@ -1107,6 +1165,15 @@ async function runExportCommand(
           mode: outcome.result.mode ?? (options.incremental ? "incremental" : "full"),
           added: outcome.result.added ?? outcome.result.count,
           skipped_edits: outcome.result.skippedEdits ?? 0,
+          ...(redactionProvenance
+            ? {
+                redaction: {
+                  mode: redactionProvenance.mode,
+                  ids: redactionProvenance.ids,
+                  map_hash: redactionProvenance.mapHash,
+                },
+              }
+            : {}),
           ...(options.profile
             ? {
                 profile: options.profile.name,
@@ -1116,7 +1183,7 @@ async function runExportCommand(
         })}\n`,
       );
     } else if (!nothingNew) {
-      reporter.done(outcome.result);
+      reporter.done(outcome.result, redactionEnabled);
     }
 
     return EXIT_SUCCESS;
@@ -1181,6 +1248,8 @@ interface ProfileListRow {
   output: string | null;
   format: string | null;
   mode: string;
+  redaction: string;
+  redact_ids: string;
   hash: string;
 }
 
@@ -1191,17 +1260,23 @@ function formatProfileTable(rows: readonly ProfileListRow[]): string {
     chat: Math.max(4, ...rows.map((row) => (row.chat ?? "-").length)),
     format: Math.max(6, ...rows.map((row) => (row.format ?? "-").length)),
     mode: Math.max(4, ...rows.map((row) => row.mode.length)),
+    redaction: Math.max(
+      9,
+      ...rows.map((row) => row.redaction.length),
+    ),
   };
   const header =
     `${"NAME".padEnd(widths.name)}  ${"CHAT".padEnd(widths.chat)}  ` +
-    `${"FORMAT".padEnd(widths.format)}  ${"MODE".padEnd(widths.mode)}  OUTPUT\n`;
+    `${"FORMAT".padEnd(widths.format)}  ${"MODE".padEnd(widths.mode)}  ` +
+    `${"REDACTION".padEnd(widths.redaction)}  OUTPUT\n`;
   const body = rows
     .map(
       (row) =>
         `${row.name.padEnd(widths.name)}  ` +
         `${(row.chat ?? "-").padEnd(widths.chat)}  ` +
         `${(row.format ?? "-").padEnd(widths.format)}  ` +
-        `${row.mode.padEnd(widths.mode)}  ${row.output ?? "-"}`,
+        `${row.mode.padEnd(widths.mode)}  ` +
+        `${row.redaction.padEnd(widths.redaction)}  ${row.output ?? "-"}`,
     )
     .join("\n");
   return `${header}${body}\n`;
@@ -1329,6 +1404,11 @@ async function runListProfilesCommand(
             : profile.resume === true
               ? "resume"
               : "full",
+        redaction:
+          profile.redact === undefined || profile.redact === "none"
+            ? "none"
+            : profile.redact,
+        redact_ids: profile.redactIds ?? "none",
         hash: profileHash(profile),
       }));
 

@@ -53,7 +53,13 @@ export function messageCost(
       return counter.count(jsonlLine(record));
     case "markdown":
       return counter.count(
-        markdownBlock(message, settings.fields, thread, settings.threading),
+        markdownBlock(
+          message,
+          settings.fields,
+          thread,
+          settings.threading,
+          record,
+        ),
       );
     case "toon":
       return counter.count(

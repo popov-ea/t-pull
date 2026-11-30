@@ -15,6 +15,12 @@ import {
   isValidDateString,
 } from "./config.js";
 import {
+  REDACTION_ID_MODES,
+  REDACTION_MODES,
+  type RedactionIdMode,
+  type RedactionMode,
+} from "./redaction.js";
+import {
   ALL_FIELDS,
   COMPRESSION_OPTIONS,
   FORMAT_OPTIONS,
@@ -58,6 +64,9 @@ export interface ExportProfile {
   readonly resume?: boolean;
   readonly quiet?: boolean;
   readonly jsonLogs?: boolean;
+  readonly redact?: RedactionMode;
+  readonly redactIds?: RedactionIdMode;
+  readonly redactions?: string;
 }
 
 export interface ProfilesFile {
@@ -204,6 +213,9 @@ const PROFILE_KEYS = [
   "resume",
   "quiet",
   "json_logs",
+  "redact",
+  "redact_ids",
+  "redactions",
 ] as const;
 
 type PlainObject = Record<string, unknown>;
@@ -442,6 +454,21 @@ function validateProfile(
   const resume = optionalBoolean(raw, "resume", path, source);
   const quiet = optionalBoolean(raw, "quiet", path, source);
   const jsonLogs = optionalBoolean(raw, "json_logs", path, source);
+  const redact = optionalEnum(
+    raw,
+    "redact",
+    path,
+    source,
+    REDACTION_MODES,
+  );
+  const redactIds = optionalEnum(
+    raw,
+    "redact_ids",
+    path,
+    source,
+    REDACTION_ID_MODES,
+  );
+  const redactions = optionalString(raw, "redactions", path, source);
 
   if (since !== undefined && until !== undefined && since > until) {
     fail(
@@ -486,6 +513,9 @@ function validateProfile(
     ...(resume !== undefined ? { resume } : {}),
     ...(quiet !== undefined ? { quiet } : {}),
     ...(jsonLogs !== undefined ? { jsonLogs } : {}),
+    ...(redact !== undefined ? { redact } : {}),
+    ...(redactIds !== undefined ? { redactIds } : {}),
+    ...(redactions !== undefined ? { redactions } : {}),
   } as Omit<ExportProfile, "name">;
   return attachProfileName(profile, name);
 }
@@ -614,6 +644,9 @@ const PROFILE_JSON_KEYS: ReadonlyArray<
   ["resume", "resume"],
   ["quiet", "quiet"],
   ["jsonLogs", "json_logs"],
+  ["redact", "redact"],
+  ["redactIds", "redact_ids"],
+  ["redactions", "redactions"],
 ];
 
 const PROFILE_FIELD_KEYS = new Set<string>(
@@ -829,6 +862,9 @@ const HASH_KEYS: ReadonlyArray<readonly [keyof ExportProfile, string]> = [
   ["resume", "resume"],
   ["quiet", "quiet"],
   ["jsonLogs", "json_logs"],
+  ["redact", "redact"],
+  ["redactIds", "redact_ids"],
+  ["redactions", "redactions"],
 ];
 
 /**

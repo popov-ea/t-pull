@@ -91,8 +91,8 @@ async function typeText(screen, text) {
   }
 }
 
-async function mount(element) {
-  const stdout = new TestStdout();
+async function mount(element, { columns = 80, rows = 24 } = {}) {
+  const stdout = new TestStdout({ columns, rows });
   const stdin = new TestStdin();
   const instance = render(element, {
     stdout,
@@ -439,6 +439,29 @@ test("ProfilesScreen lists sorted profiles and Enter applies the selected one", 
       screen.unmount();
     }
   });
+});
+
+test("ReviewScreen shows the redaction mode when enabled", async () => {
+  const screen = await mount(
+    reviewScreen({
+      redaction: { mode: "strict", ids: "hash" },
+    }),
+  );
+  try {
+    assert.match(screen.text, /Redaction:/);
+    assert.match(screen.text, /Strict/);
+    assert.match(screen.text, /best-effort/);
+    assert.match(screen.text, /sender IDs hashed/);
+  } finally {
+    screen.unmount();
+  }
+
+  const off = await mount(reviewScreen());
+  try {
+    assert.doesNotMatch(off.text, /Redaction:/);
+  } finally {
+    off.unmount();
+  }
 });
 
 test("ReviewScreen saves a named profile from the s prompt", async () => {

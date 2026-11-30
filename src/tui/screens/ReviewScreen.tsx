@@ -16,6 +16,7 @@ import {
   type GroupSummary,
   type ThreadingMode,
 } from "../../core/types.js";
+import type { RedactionSettings } from "../../core/redaction.js";
 import { effectiveBudget } from "../../core/tokenizer.js";
 import { Layout } from "../components/Layout.js";
 import { Loading } from "../components/Spinner.js";
@@ -36,6 +37,7 @@ interface ReviewScreenProps {
   compression: Compression;
   threading: ThreadingMode;
   chunking: ChunkingSettings;
+  redaction?: RedactionSettings;
   chunked: boolean;
   mode: ExportMode;
   busy?: boolean;
@@ -66,6 +68,24 @@ function fieldLabels(fields: Field[]): string {
   return labels.join(", ");
 }
 
+function redactionLabel(settings: RedactionSettings): string {
+  const mode =
+    settings.mode === "strict"
+      ? "Strict"
+      : settings.mode === "basic"
+        ? "Basic"
+        : "Sender IDs only";
+  const ids =
+    settings.ids === "hash"
+      ? "sender IDs hashed"
+      : settings.ids === "placeholder"
+        ? "sender IDs as placeholders"
+        : "sender IDs unchanged";
+  const parts = [`${mode} (best-effort)`, ids];
+  if (settings.mapPath) parts.push(settings.mapPath);
+  return parts.join(" · ");
+}
+
 function rangeLabel(range: ExportRange): string {
   const parts: string[] = [];
   if (range.since) parts.push(`from ${range.since}`);
@@ -87,6 +107,7 @@ export function ReviewScreen({
   compression,
   threading,
   chunking,
+  redaction = { mode: "none", ids: "none" },
   chunked,
   mode,
   busy = false,
@@ -293,6 +314,12 @@ export function ReviewScreen({
             <Text dimColor>Range: </Text>
             <Text>{rangeLabel(range)}</Text>
           </Box>
+          {redaction.mode !== "none" || redaction.ids !== "none" ? (
+            <Box>
+              <Text dimColor>Redaction: </Text>
+              <Text>{redactionLabel(redaction)}</Text>
+            </Box>
+          ) : null}
           <Box>
             <Text dimColor>Format: </Text>
             <Text>
