@@ -11,6 +11,11 @@ interface CheckboxListProps {
   onNext: () => void;
   onBack: () => void;
   active?: boolean;
+  /**
+   * One line per field plus the current field's description. Used on short
+   * terminals so the cursor and the Continue action never scroll out of view.
+   */
+  compact?: boolean;
 }
 
 export function CheckboxList({
@@ -21,6 +26,7 @@ export function CheckboxList({
   onNext,
   onBack,
   active = true,
+  compact = false,
 }: CheckboxListProps) {
   const [cursor, setCursor] = useState(0);
 
@@ -58,15 +64,29 @@ export function CheckboxList({
     { isActive: active },
   );
 
+  const current = FIELD_OPTIONS[cursor];
+
   return (
     <Box flexDirection="column">
       {FIELD_OPTIONS.map((option, index) => {
         const checked = selected.has(option.key);
-        const current = index === cursor;
+        const isCurrent = index === cursor;
+        if (compact) {
+          return (
+            <Text
+              key={option.key}
+              bold={isCurrent}
+              color={isCurrent ? theme.accent : undefined}
+              wrap="truncate"
+            >
+              {isCurrent ? "❯" : " "} [{checked ? "x" : " "}] {option.label}
+            </Text>
+          );
+        }
         return (
           <Box key={option.key} flexDirection="column" marginBottom={0}>
-            <Text bold={current} color={current ? theme.accent : undefined}>
-              {current ? "❯" : " "} [{checked ? "x" : " "}] {option.label}
+            <Text bold={isCurrent} color={isCurrent ? theme.accent : undefined}>
+              {isCurrent ? "❯" : " "} [{checked ? "x" : " "}] {option.label}
             </Text>
             <Text dimColor>
               {"      "}
@@ -75,9 +95,20 @@ export function CheckboxList({
           </Box>
         );
       })}
-      <Box marginTop={1}>
-        <Text dimColor>Text is always included. Unavailable fields are omitted.</Text>
-      </Box>
+      {compact ? (
+        <Box flexDirection="column" marginTop={1}>
+          <Text dimColor wrap={current ? "wrap" : "truncate"}>
+            {current?.description ?? ""}
+          </Text>
+          <Text dimColor wrap="truncate">
+            Text is always included. Space toggles · a all · n none.
+          </Text>
+        </Box>
+      ) : (
+        <Box marginTop={1}>
+          <Text dimColor>Text is always included. Unavailable fields are omitted.</Text>
+        </Box>
+      )}
     </Box>
   );
 }

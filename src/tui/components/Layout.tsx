@@ -10,31 +10,35 @@ interface LayoutProps {
   children: ReactNode;
 }
 
+/**
+ * The header is deliberately a single truncating line plus a divider. A
+ * bordered box depended on the account label's display width (emoji and wide
+ * characters could overflow), which wrapped and broke the border on narrow
+ * terminals. The username alone is enough here; the full name stays on Home.
+ */
 export function Layout({ account, hints, children }: LayoutProps) {
   const { columns, rows } = useTerminalSize();
-  const rawAccount = account
-    ? `${account.name}${account.username ? ` (@${account.username})` : ""}`
+  const contentWidth = Math.max(1, columns - 2);
+  const username = account?.username?.trim();
+  const accountLabel = account
+    ? username
+      ? `@${username}`
+      : account.name
     : "not signed in";
-  const accountLimit = Math.max(10, columns - 24);
-  const accountLabel =
-    rawAccount.length > accountLimit ? `${rawAccount.slice(0, accountLimit - 1)}…` : rawAccount;
-  const hintLimit = Math.max(10, columns - 2);
+  const hintLimit = Math.max(10, contentWidth);
   const hintText = hints.length > hintLimit ? `${hints.slice(0, hintLimit - 1)}…` : hints;
 
   return (
     <Box flexDirection="column" width={columns} height={rows} paddingX={1}>
-      <Box
-        borderStyle="round"
-        borderColor={theme.accent}
-        paddingX={1}
-        justifyContent="space-between"
-        flexShrink={0}
-      >
-        <Text bold color={theme.accent}>
-          telegram-export
+      <Box flexShrink={0} width={contentWidth}>
+        <Text wrap="truncate">
+          <Text bold color={theme.accent}>
+            telegram-export
+          </Text>
+          <Text dimColor> · {accountLabel}</Text>
         </Text>
-        <Text dimColor>{accountLabel}</Text>
       </Box>
+      <Text dimColor>{"─".repeat(contentWidth)}</Text>
       <Box flexDirection="column" flexGrow={1} minHeight={0} marginTop={1} overflow="hidden">
         {children}
       </Box>

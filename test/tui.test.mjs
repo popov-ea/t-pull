@@ -5,9 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { createElement } from "react";
-import { render } from "ink";
-import { DEFAULT_CHUNKING } from "../dist/core/types.js";
+import { Text, render } from "ink";
+import { ALL_FIELDS, DEFAULT_CHUNKING } from "../dist/core/types.js";
 import { incrementalUnsupportedReason } from "../dist/tui/mode.js";
+import { Layout } from "../dist/tui/components/Layout.js";
+import { FieldsScreen } from "../dist/tui/screens/FieldsScreen.js";
 import { ModeScreen } from "../dist/tui/screens/ModeScreen.js";
 import { ProfilesScreen } from "../dist/tui/screens/ProfilesScreen.js";
 import { ResultScreen } from "../dist/tui/screens/ResultScreen.js";
@@ -514,6 +516,67 @@ test("ReviewScreen rejects an empty profile name without calling the saver", asy
     assert.match(screen.text, /Enter a profile name\./);
     assert.match(screen.text, /Save export profile/);
     assert.deepEqual(names, []);
+  } finally {
+    screen.unmount();
+  }
+});
+
+test("Layout keeps a single safe header line with a wide account name", async () => {
+  const screen = await mount(
+    createElement(
+      Layout,
+      {
+        account: {
+          id: "1",
+          name: "🧞‍♂️",
+          username: "az09az1234",
+        },
+        hints: "↑↓ move · Enter select",
+      },
+      createElement(Text, null, "body"),
+    ),
+    { columns: 40, rows: 24 },
+  );
+
+  try {
+    assert.match(screen.text, /telegram-export · @az09az1234/);
+    assert.match(screen.text, /body/);
+    assert.doesNotMatch(screen.text, /🧞/);
+    assert.doesNotMatch(screen.text, /╭|╰|╯|╮/);
+    assert.ok(screen.text.includes("─"), screen.text);
+  } finally {
+    screen.unmount();
+  }
+});
+
+test("FieldsScreen stays usable at 24 rows and toggles a field", async () => {
+  const picked = [];
+  const screen = await mount(
+    createElement(FieldsScreen, {
+      account: ACCOUNT,
+      initial: [...ALL_FIELDS],
+      onNext: (fields) => picked.push(fields),
+      onBack: noop,
+    }),
+    { columns: 80, rows: 24 },
+  );
+
+  try {
+    assert.match(screen.text, /Metadata fields/);
+    assert.match(screen.text, /Message ID/);
+    assert.match(screen.text, /Edited at/);
+    assert.match(screen.text, /Telegram message identifier/);
+
+    // The first field (id) is selected; Space must toggle it even on a short
+    // terminal, and Enter must continue with the remaining fields.
+    await screen.press(" ");
+    await screen.press("\r");
+
+    assert.equal(picked.length, 1);
+    assert.deepEqual(
+      picked[0],
+      ALL_FIELDS.filter((field) => field !== "id"),
+    );
   } finally {
     screen.unmount();
   }
