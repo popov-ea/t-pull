@@ -26,23 +26,6 @@ node dist/cli.js --help
 node dist/cli.js --version
 ```
 
-## Run from any folder
-
-Link the package into the global npm bin directory once:
-
-```bash
-cd "/Users/egor.p/Documents/Default Project/telegram-export"
-npm link
-```
-
-After that, run `telegram-export` from any directory. `npm link` runs the `prepare` script, so `dist/` is built automatically.
-
-To refresh after source changes, run `npm run build` (or keep `npm run dev` running in another terminal). If you switch Node versions with nvm, run `npm link` again for the active version. To remove the global command:
-
-```bash
-npm unlink -g telegram-export
-```
-
 ## First run
 
 1. **Setup** asks for the API ID and API hash. They are stored in `~/.config/telegram-export/credentials.json` with user-only permissions. If you prefer environment variables, set both `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`; they take precedence and the setup screen is skipped. Unset both to enter credentials in the app instead.
