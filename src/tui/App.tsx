@@ -1,0 +1,438 @@
+import { useApp, useInput } from "ink";
+import { dirname } from "node:path";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  defaultOutputPath,
+  deleteCredentials,
+  loadConfig,
+  loadCredentials,
+  saveConfig,
+  saveCredentials,
+} from "../core/config.js";
+import { describeError } from "../core/errors.js";
+import { TelegramService } from "../core/telegram.js";
+import type {
+  Account,
+  AppConfig,
+  Credentials,
+  ExportOutcome,
+  ExportRange,
+  ExportSettings,
+  Field,
+  GroupSummary,
+  HumanError,
+  TopicSummary,
+} from "../core/types.js";
+import { AccountScreen } from "./screens/AccountScreen.js";
+import { BootScreen } from "./screens/BootScreen.js";
+import { FieldsScreen } from "./screens/FieldsScreen.js";
+import { GroupsScreen } from "./screens/GroupsScreen.js";
+import { HelpScreen } from "./screens/HelpScreen.js";
+import { HomeScreen } from "./screens/HomeScreen.js";
+import { LoginScreen } from "./screens/LoginScreen.js";
+import { OutputScreen } from "./screens/OutputScreen.js";
+import { RangeScreen } from "./screens/RangeScreen.js";
+import { ResultScreen } from "./screens/ResultScreen.js";
+import { ReviewScreen } from "./screens/ReviewScreen.js";
+import { RunningScreen } from "./screens/RunningScreen.js";
+import { SetupScreen } from "./screens/SetupScreen.js";
+import { TopicsScreen } from "./screens/TopicsScreen.js";
+
+type Stage =
+  | "boot"
+  | "setup"
+  | "login"
+  | "home"
+  | "groups"
+  | "topics"
+  | "fields"
+  | "range"
+  | "output"
+  | "review"
+  | "running"
+  | "result"
+  | "account"
+  | "help";
+
+const EXPORT_STAGES = new Set<Stage>([
+  "topics",
+  "fields",
+  "range",
+  "output",
+  "review",
+  "running",
+]);
+
+export function App() {
+  const { exit } = useApp();
+
+  const [stage, setStage] = useState<Stage>("boot");
+  const [bootStatus, setBootStatus] = useState("Loading configuration...");
+  const [bootError, setBootError] = useState<HumanError | null>(null);
+  const [bootAttempt, setBootAttempt] = useState(0);
+
+  const [config, setConfig] = useState<AppConfig | null>(null);
+  const [service, setService] = useState<TelegramService | null>(null);
+  const [account, setAccount] = useState<Account | null>(null);
+
+  const [group, setGroup] = useState<GroupSummary | null>(null);
+  const [topicId, setTopicId] = useState<number | null>(null);
+  const [topicLabel, setTopicLabel] = useState("Entire group");
+  const [fields, setFields] = useState<Field[]>([]);
+  const [range, setRange] = useState<ExportRange>({});
+  const [output, setOutput] = useState("");
+  const [overwrite, setOverwrite] = useState(false);
+  const [outcome, setOutcome] = useState<ExportOutcome | null>(null);
+
+  const quit = useCallback(() => {
+    exit();
+  }, [exit]);
+
+  const retryBoot = useCallback(() => {
+    setStage("boot");
+    setBootAttempt((value) => value + 1);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setBootError(null);
+    setBootStatus("Loading configuration...");
+
+    void (async () => {
+      try {
+        const [loadedConfig, loadedCredentials] = await Promise.all([
+          loadConfig(),
+          loadCredentials(),
+        ]);
+        if (cancelled) return;
+
+        setConfig(loadedConfig);
+        setFields(loadedConfig.fields);
+
+        if (!loadedCredentials) {
+          setStage("setup");
+          return;
+        }
+
+        setBootStatus("Connecting to Telegram...");
+        const created = await TelegramService.create(loadedCredentials);
+        if (cancelled) {
+          await created.close();
+          return;
+        }
+        setService(created);
+
+        setBootStatus("Checking the saved session...");
+        if (await created.isAuthorized()) {
+          const me = await created.me();
+          if (cancelled) return;
+          setAccount(me);
+          setStage("home");
+        } else {
+          setStage("login");
+        }
+      } catch (error) {
+        if (cancelled) return;
+        setBootError(describeError(error));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [bootAttempt]);
+
+  useEffect(() => {
+    if (!service) return;
+    return () => {
+      void service.close().catch(() => undefined);
+    };
+  }, [service]);
+
+  useInput(
+    (input, key) => {
+      if (key.ctrl && input === "c") quit();
+    },
+    { isActive: stage !== "running" },
+  );
+
+  useEffect(() => {
+    if (stage === "result" && !outcome) setStage("home");
+    if (EXPORT_STAGES.has(stage) && !group) setStage("groups");
+  }, [stage, outcome, group]);
+
+  const handleSetup = useCallback(async (next: Credentials): Promise<string | null> => {
+    try {
+      await saveCredentials(next);
+    } catch (error) {
+      return describeError(error).message;
+    }
+    setStage("boot");
+    setBootAttempt((value) => value + 1);
+    return null;
+  }, []);
+
+  const handleLoggedIn = useCallback((next: Account) => {
+    setAccount(next);
+    setStage("home");
+  }, []);
+
+  const handleAuthExpired = useCallback(() => {
+    void (async () => {
+      try {
+        await service?.resetSession();
+      } catch {
+        // The session is unusable either way.
+      }
+      setAccount(null);
+      setStage("login");
+    })();
+  }, [service]);
+
+  const handleSignedOut = useCallback(() => {
+    setAccount(null);
+    setStage("login");
+  }, []);
+
+  const handleReconfigure = useCallback(() => {
+    void (async () => {
+      try {
+        await deleteCredentials();
+      } catch {
+        // The setup screen can still overwrite the stored values.
+      }
+      setStage("setup");
+    })();
+  }, []);
+
+  const beginExport = useCallback(() => {
+    setGroup(null);
+    setTopicId(null);
+    setTopicLabel("Entire group");
+    setRange({});
+    setOutput("");
+    setOverwrite(false);
+    setOutcome(null);
+    setStage("groups");
+  }, []);
+
+  const handleGroup = useCallback((next: GroupSummary) => {
+    setGroup(next);
+    setTopicId(null);
+    setTopicLabel("Entire group");
+    setStage(next.isForum ? "topics" : "fields");
+  }, []);
+
+  const handleTopic = useCallback((topic: TopicSummary | null) => {
+    setTopicId(topic ? topic.id : null);
+    setTopicLabel(topic ? topic.title : "Entire group");
+    setStage("fields");
+  }, []);
+
+  const handleFields = useCallback(
+    (next: Field[]) => {
+      setFields(next);
+      if (config) {
+        const nextConfig: AppConfig = { outputDir: config.outputDir, fields: next };
+        setConfig(nextConfig);
+        void saveConfig(nextConfig).catch(() => undefined);
+      }
+      setStage("range");
+    },
+    [config],
+  );
+
+  const handleRange = useCallback((next: ExportRange) => {
+    setRange(next);
+    setStage("output");
+  }, []);
+
+  const handleOutput = useCallback(
+    (next: { output: string; overwrite: boolean }) => {
+      setOutput(next.output);
+      setOverwrite(next.overwrite);
+      if (config) {
+        const nextConfig: AppConfig = { outputDir: dirname(next.output), fields };
+        setConfig(nextConfig);
+        void saveConfig(nextConfig).catch(() => undefined);
+      }
+      setStage("review");
+    },
+    [config, fields],
+  );
+
+  const handleDone = useCallback((result: ExportOutcome) => {
+    setOutcome(result);
+    setStage("result");
+  }, []);
+
+  const suggestedOutput = useMemo(() => {
+    if (!group || !config) return "";
+    const base = topicId === null ? group.title : `${topicLabel} - ${group.title}`;
+    return defaultOutputPath(base, config.outputDir);
+  }, [group, config, topicId, topicLabel]);
+
+  const settings = useMemo<ExportSettings | null>(() => {
+    if (!group) return null;
+    return {
+      group,
+      topicId,
+      fields,
+      since: range.since,
+      until: range.until,
+      limit: range.limit,
+      output,
+      overwrite,
+    };
+  }, [group, topicId, fields, range, output, overwrite]);
+
+  const renderStage = (): ReactNode => {
+    if (stage === "boot") {
+      return (
+        <BootScreen status={bootStatus} error={bootError} onRetry={retryBoot} onQuit={quit} />
+      );
+    }
+
+    if (stage === "setup") {
+      return <SetupScreen onSave={handleSetup} onQuit={quit} />;
+    }
+
+    if (!service) {
+      return (
+        <BootScreen
+          status="Connecting to Telegram..."
+          error={null}
+          onRetry={retryBoot}
+          onQuit={quit}
+        />
+      );
+    }
+
+    if (stage === "login" || !account) {
+      return (
+        <LoginScreen
+          service={service}
+          onLoggedIn={handleLoggedIn}
+          onReconfigure={handleReconfigure}
+          onQuit={quit}
+        />
+      );
+    }
+
+    switch (stage) {
+      case "home":
+        return (
+          <HomeScreen
+            account={account}
+            onExport={beginExport}
+            onAccount={() => setStage("account")}
+            onHelp={() => setStage("help")}
+            onQuit={quit}
+          />
+        );
+      case "groups":
+        return (
+          <GroupsScreen
+            service={service}
+            account={account}
+            onSelect={handleGroup}
+            onBack={() => setStage("home")}
+            onAuthExpired={handleAuthExpired}
+          />
+        );
+      case "topics":
+        if (!group) return null;
+        return (
+          <TopicsScreen
+            service={service}
+            account={account}
+            group={group}
+            onSelect={handleTopic}
+            onBack={() => setStage("groups")}
+            onAuthExpired={handleAuthExpired}
+          />
+        );
+      case "fields":
+        if (!group) return null;
+        return (
+          <FieldsScreen
+            account={account}
+            initial={fields}
+            onNext={handleFields}
+            onBack={() => setStage(group.isForum ? "topics" : "groups")}
+          />
+        );
+      case "range":
+        return (
+          <RangeScreen
+            account={account}
+            initial={range}
+            onNext={handleRange}
+            onBack={() => setStage("fields")}
+          />
+        );
+      case "output":
+        return (
+          <OutputScreen
+            account={account}
+            defaultPath={suggestedOutput}
+            initial={output || undefined}
+            onNext={handleOutput}
+            onBack={() => setStage("range")}
+          />
+        );
+      case "review":
+        if (!group) return null;
+        return (
+          <ReviewScreen
+            account={account}
+            group={group}
+            topicId={topicId}
+            topicLabel={topicLabel}
+            fields={fields}
+            range={range}
+            output={output}
+            overwrite={overwrite}
+            onStart={() => setStage("running")}
+            onBack={() => setStage("output")}
+          />
+        );
+      case "running":
+        if (!settings) return null;
+        return (
+          <RunningScreen
+            service={service}
+            account={account}
+            settings={settings}
+            onDone={handleDone}
+          />
+        );
+      case "result":
+        if (!outcome) return null;
+        return (
+          <ResultScreen
+            account={account}
+            outcome={outcome}
+            onHome={() => setStage("home")}
+            onAgain={beginExport}
+            onQuit={quit}
+          />
+        );
+      case "account":
+        return (
+          <AccountScreen
+            account={account}
+            service={service}
+            onBack={() => setStage("home")}
+            onSignedOut={handleSignedOut}
+          />
+        );
+      case "help":
+        return <HelpScreen account={account} onBack={() => setStage("home")} />;
+      default:
+        return null;
+    }
+  };
+
+  return <>{renderStage()}</>;
+}

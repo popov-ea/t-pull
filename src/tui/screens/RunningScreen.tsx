@@ -1,0 +1,166 @@
+import { Box, Text, useInput } from "ink";
+import { useEffect, useRef, useState } from "react";
+import { describeError } from "../../core/errors.js";
+import { ExportFailure, runExport } from "../../core/export.js";
+import {
+  formatBytes,
+  formatDateOnly,
+  formatDuration,
+  formatRate,
+  truncate,
+} from "../../core/format.js";
+import type { TelegramService } from "../../core/telegram.js";
+import type {
+  Account,
+  ExportOutcome,
+  ExportPhase,
+  ExportProgress,
+  ExportSettings,
+} from "../../core/types.js";
+import { Layout } from "../components/Layout.js";
+import { ProgressBar } from "../components/ProgressBar.js";
+import { Loading } from "../components/Spinner.js";
+import { useTerminalSize } from "../hooks/useTerminalSize.js";
+import { theme } from "../theme.js";
+
+interface RunningScreenProps {
+  service: TelegramService;
+  account: Account;
+  settings: ExportSettings;
+  onDone: (outcome: ExportOutcome) => void;
+}
+
+function phaseLabel(phase: ExportPhase | "estimating", cancelling: boolean): string {
+  if (cancelling) return "Cancelling export...";
+  switch (phase) {
+    case "estimating":
+      return "Estimating message count...";
+    case "preparing":
+      return "Preparing output file...";
+    case "finalizing":
+      return "Finalizing output file...";
+    case "exporting":
+      return "Exporting messages...";
+  }
+}
+
+export function RunningScreen({ service, account, settings, onDone }: RunningScreenProps) {
+  const [phase, setPhase] = useState<ExportPhase | "estimating">("estimating");
+  const [progress, setProgress] = useState<ExportProgress>({
+    written: 0,
+    bytes: 0,
+    elapsedMs: 0,
+  });
+  const [cancelling, setCancelling] = useState(false);
+  const controllerRef = useRef<AbortController | null>(null);
+  const progressRef = useRef(progress);
+  const startedRef = useRef(false);
+  const doneRef = useRef(false);
+  const { columns } = useTerminalSize();
+
+  progressRef.current = progress;
+
+  useEffect(() => {
+    if (startedRef.current) return;
+    startedRef.current = true;
+
+    const controller = new AbortController();
+    controllerRef.current = controller;
+
+    const finish = (outcome: ExportOutcome): void => {
+      if (doneRef.current) return;
+      doneRef.current = true;
+      onDone(outcome);
+    };
+
+    void (async () => {
+      try {
+        const total = await service.estimate(settings.group, settings.topicId);
+        if (controller.signal.aborted) {
+          finish({ status: "cancelled", partialPath: "", progress: progressRef.current });
+          return;
+        }
+
+        setPhase("preparing");
+        const outcome = await runExport(
+          service,
+          { ...settings, estimatedTotal: total },
+          controller.signal,
+          (event) => {
+            if (event.type === "phase") setPhase(event.phase);
+            else setProgress(event.progress);
+          },
+        );
+        finish(outcome);
+      } catch (runError) {
+        if (runError instanceof ExportFailure) {
+          finish({
+            status: "error",
+            error: describeError(new Error(runError.message)),
+            partialPath: runError.partialPath,
+          });
+          return;
+        }
+        finish({ status: "error", error: describeError(runError) });
+      }
+    })();
+
+    return () => {
+      controller.abort();
+    };
+  }, []);
+
+  useInput((input, key) => {
+    if (key.escape || (key.ctrl && input === "c")) {
+      if (cancelling) return;
+      setCancelling(true);
+      controllerRef.current?.abort();
+    }
+  });
+
+  const barWidth = Math.max(10, columns - 6);
+  const scope = settings.topicId === null ? "Entire group" : `Topic #${settings.topicId}`;
+  const count =
+    progress.total !== undefined
+      ? `${progress.written} / ~${progress.total}`
+      : `${progress.written}`;
+
+  return (
+    <Layout account={account} hints="Esc or Ctrl+C cancel export">
+      <Text bold color={theme.accent}>
+        {settings.group.title}
+      </Text>
+      <Text dimColor>{scope}</Text>
+
+      <Box marginTop={1}>
+        <Loading label={phaseLabel(phase, cancelling)} />
+      </Box>
+
+      <Box marginTop={1}>
+        <ProgressBar written={progress.written} total={progress.total} width={barWidth} />
+      </Box>
+
+      <Box marginTop={1} flexDirection="column">
+        <Text>
+          <Text bold>{count}</Text> messages · {formatBytes(progress.bytes)} ·{" "}
+          {formatRate(progress.written, progress.elapsedMs)} ·{" "}
+          {formatDuration(progress.elapsedMs)}
+        </Text>
+        <Text dimColor>
+          Dates: {formatDateOnly(progress.firstDate)} → {formatDateOnly(progress.lastDate)}
+        </Text>
+        {progress.lastText ? (
+          <Text dimColor>Latest: {truncate(progress.lastText, Math.max(20, columns - 14))}</Text>
+        ) : null}
+      </Box>
+
+      {cancelling ? (
+        <Box marginTop={1}>
+          <Text color={theme.warning}>
+            Cancelling. The partial file is kept so nothing already written is lost.
+          </Text>
+        </Box>
+      ) : null}
+    </Layout>
+  );
+}

@@ -1,0 +1,169 @@
+import { constants } from "node:fs";
+import { access, chmod, mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { ALL_FIELDS, type AppConfig, type Credentials, type Field } from "./types.js";
+
+const CONFIG_DIR = join(homedir(), ".config", "telegram-export");
+
+export const configPath = join(CONFIG_DIR, "config.json");
+export const credentialsPath = join(CONFIG_DIR, "credentials.json");
+export const sessionPath = join(CONFIG_DIR, "session");
+
+export async function ensureConfigDir(): Promise<void> {
+  await mkdir(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  await chmod(CONFIG_DIR, 0o700);
+}
+
+async function readJson<T>(path: string): Promise<T | null> {
+  try {
+    const content = await readFile(path, "utf8");
+    try {
+      return JSON.parse(content) as T;
+    } catch {
+      return null;
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function writeSecure(path: string, content: string): Promise<void> {
+  await ensureConfigDir();
+  await writeFile(path, content, { mode: 0o600 });
+  await chmod(path, 0o600);
+}
+
+export async function loadConfig(): Promise<AppConfig> {
+  const stored = await readJson<Partial<AppConfig>>(configPath);
+  const fields = Array.isArray(stored?.fields)
+    ? stored.fields.filter((field): field is Field => ALL_FIELDS.includes(field as Field))
+    : [...ALL_FIELDS];
+  const outputDir =
+    typeof stored?.outputDir === "string" && stored.outputDir.trim()
+      ? stored.outputDir
+      : process.cwd();
+  return {
+    outputDir,
+    fields,
+  };
+}
+
+export async function saveConfig(config: AppConfig): Promise<void> {
+  await writeSecure(configPath, `${JSON.stringify(config, null, 2)}\n`);
+}
+
+export async function loadCredentials(): Promise<Credentials | null> {
+  const envId = process.env.TELEGRAM_API_ID;
+  const envHash = process.env.TELEGRAM_API_HASH;
+  if (envId !== undefined || envHash !== undefined) {
+    if (!envId || !envHash) {
+      throw new Error(
+        "Set both TELEGRAM_API_ID and TELEGRAM_API_HASH, or unset both to enter them in the app.",
+      );
+    }
+    return validateCredentials(Number(envId), envHash);
+  }
+
+  const stored = await readJson<Credentials>(credentialsPath);
+  if (!stored) return null;
+  try {
+    return validateCredentials(stored.apiId, stored.apiHash);
+  } catch {
+    return null;
+  }
+}
+
+function validateCredentials(apiId: number, apiHash: string): Credentials {
+  if (!Number.isSafeInteger(apiId) || apiId <= 0) {
+    throw new Error("API ID must be a positive integer.");
+  }
+  if (!apiHash.trim()) {
+    throw new Error("API hash cannot be empty.");
+  }
+  return { apiId, apiHash: apiHash.trim() };
+}
+
+export async function saveCredentials(credentials: Credentials): Promise<void> {
+  await writeSecure(credentialsPath, `${JSON.stringify(credentials, null, 2)}\n`);
+}
+
+export async function deleteCredentials(): Promise<void> {
+  try {
+    await unlink(credentialsPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+export async function readSession(): Promise<string> {
+  try {
+    return await readFile(sessionPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
+}
+
+export async function writeSession(session: string): Promise<void> {
+  await writeSecure(sessionPath, session);
+}
+
+export async function deleteSession(): Promise<void> {
+  try {
+    await unlink(sessionPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+export function expandPath(input: string, base: string): string {
+  const trimmed = input.trim();
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/")) return join(homedir(), trimmed.slice(2));
+  return resolve(base, trimmed);
+}
+
+export function slugify(value: string): string {
+  const slug = value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^\p{Letter}\p{Number}]+/gu, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return slug || "group";
+}
+
+export function defaultOutputPath(title: string, outputDir: string): string {
+  const date = new Date().toISOString().slice(0, 10);
+  return join(outputDir, `${slugify(title)}-${date}.jsonl`);
+}
+
+export function isValidDateString(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = Date.parse(`${value}T00:00:00Z`);
+  if (Number.isNaN(parsed)) return false;
+  return new Date(parsed).toISOString().slice(0, 10) === value;
+}
+
+export async function pathExists(path: string): Promise<boolean> {
+  try {
+    await access(path, constants.F_OK);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+export async function isDirectory(path: string): Promise<boolean> {
+  try {
+    const stats = await stat(path);
+    return stats.isDirectory();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}

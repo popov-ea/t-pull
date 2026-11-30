@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.jsonl
+*.jsonl.partial
+*.partial
+chat*.json
+.env
+.DS_Store
