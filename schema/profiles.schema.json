@@ -121,6 +121,10 @@
         "resume": {
           "type": "boolean"
         },
+        "fast": {
+          "type": "boolean",
+          "description": "Opt-in fast fetch: an MTProto takeout session where possible plus bounded parallel range requests. Full text exports only: cannot be combined with resume, incremental or media. The TUI blocks fast profiles; the CLI applies them."
+        },
         "quiet": {
           "type": "boolean"
         },

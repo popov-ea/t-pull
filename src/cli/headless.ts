@@ -203,6 +203,12 @@ Export options:
                                single-file output. Requires the same chat,
                                settings and output path. Not available for
                                chunked or zstd-compressed exports.
+  --fast                       Opt-in fast fetch: an MTProto takeout session
+                               where possible plus bounded parallel range
+                               requests. Text-only full exports only: resume,
+                               incremental and media are rejected. The output
+                               is identical to a normal export. May hit
+                               account limits; no speed guarantee.
   --json-logs                  One JSON object per line on stderr; a final
                                summary JSON object on stdout.
   --quiet                      Suppress human progress. Errors are shown.
@@ -273,6 +279,7 @@ Environment:
   TELEGRAM_EXPORT_PRESET_RULES         Preset rules override file path.
   TELEGRAM_EXPORT_FORMATTER            Formatter plugin module.
   TELEGRAM_EXPORT_FORMATTER_OPTIONS    JSON options for the formatter plugin.
+  TELEGRAM_EXPORT_FAST                 1/true enables the opt-in fast fetch.
 
 Presets are deterministic and offline. A preset forces JSONL, all fields,
 nested threading and no chunking; compression none or zstd is allowed. The
@@ -305,6 +312,16 @@ Media is optional and off by default. Files are written next to the output
 a hidden .media-index.json. Downloads are resumable through <name>.part and
 deduplicated by file identity. A text-only export started without --media is
 byte-identical to earlier versions.
+
+Fast mode (--fast or TELEGRAM_EXPORT_FAST=1) is an opt-in fetch strategy for
+full text exports. It opens an MTProto takeout session where possible and
+fetches contiguous id ranges in parallel, deduplicates by id and sorts
+ascending before the normal formatter pipeline. If a takeout session is
+unavailable it warns and continues without one. The same settings produce
+identical output; fast mode does not change the settings hash. It rejects
+resume, incremental mode and media, may hit account limits, and cannot be
+selected in the TUI (fast profiles are CLI-only). There is no speed guarantee;
+live benchmarks need your own credentials.
 
 Push reads an existing JSONL or SQLite export and writes one Qdrant point per
 message. It never reads Telegram and never touches the TUI, credentials or the
@@ -515,10 +532,11 @@ class Reporter {
           `${formatBytes(result.mediaBytes ?? 0)}`;
     const presetText = presetName ? ` · preset ${presetName}` : "";
     const pluginText = result.pluginName ? ` · plugin ${result.pluginName}` : "";
+    const fastText = result.fast ? " · fast" : "";
     this.stderr.write(
       `Done: ${result.path} · ${result.count} messages${addedText} · ` +
         `${formatBytes(result.bytes)} · ${formatTokens(result.tokens ?? 0)} tokens · ` +
-        `${result.chunks ?? 0} chunks${mediaText}${presetText}${pluginText} · ` +
+        `${result.chunks ?? 0} chunks${mediaText}${presetText}${pluginText}${fastText} · ` +
         `${formatDuration(result.durationMs)}` +
         `${redacted ? " · redacted" : ""}\n`,
     );
@@ -571,6 +589,8 @@ function phaseLabel(phase: ExportPhase): string {
   switch (phase) {
     case "preparing":
       return "Preparing output...";
+    case "fetching":
+      return "Fetching messages (fast mode)...";
     case "exporting":
       return "Exporting messages...";
     case "finalizing":
@@ -1271,12 +1291,13 @@ async function runExportCommand(
     // Provenance is attached to every run mode, including resume, incremental
     // and --restart, without changing resume/incremental matching.
     const exportRuntime: ExportRuntime | undefined =
-      runtime || options.profile || redactor || loadedPlugin
+      runtime || options.profile || redactor || loadedPlugin || options.fast
         ? {
             ...runtime,
             ...(options.profile ? { profile: options.profile } : {}),
             ...(redactor ? { redactor } : {}),
             ...(loadedPlugin ? { plugin: loadedPlugin } : {}),
+            ...(options.fast ? { fast: true } : {}),
           }
         : undefined;
     try {
@@ -1286,8 +1307,14 @@ async function runExportCommand(
         controller.signal,
         (event) => {
           if (event.type === "phase") {
-            if (event.phase === "exporting") exportStarted = true;
+            // A fast fetch runs before the writer opens; a takeout, flood or
+            // fetch failure after this point is still "started" for exit 5.
+            if (event.phase === "exporting" || event.phase === "fetching") {
+              exportStarted = true;
+            }
             reporter.phase(event.phase);
+          } else if (event.type === "warning") {
+            reporter.warning(event.message);
           } else {
             reporter.progress(event.progress);
           }
@@ -1364,6 +1391,7 @@ async function runExportCommand(
           mode: outcome.result.mode ?? (options.incremental ? "incremental" : "full"),
           added: outcome.result.added ?? outcome.result.count,
           skipped_edits: outcome.result.skippedEdits ?? 0,
+          ...(outcome.result.fast ? { fast: true } : {}),
           ...(mediaSettings
             ? {
                 media: {
@@ -1481,6 +1509,7 @@ interface ProfileListRow {
   output: string | null;
   format: string | null;
   mode: string;
+  fast: boolean;
   redaction: string;
   redact_ids: string;
   media: string;
@@ -1500,6 +1529,7 @@ function formatProfileTable(rows: readonly ProfileListRow[]): string {
     chat: Math.max(4, ...rows.map((row) => (row.chat ?? "-").length)),
     format: Math.max(6, ...rows.map((row) => (row.format ?? "-").length)),
     mode: Math.max(4, ...rows.map((row) => row.mode.length)),
+    fast: 4,
     redaction: Math.max(
       9,
       ...rows.map((row) => row.redaction.length),
@@ -1513,6 +1543,7 @@ function formatProfileTable(rows: readonly ProfileListRow[]): string {
   const header =
     `${"NAME".padEnd(widths.name)}  ${"CHAT".padEnd(widths.chat)}  ` +
     `${"FORMAT".padEnd(widths.format)}  ${"MODE".padEnd(widths.mode)}  ` +
+    `${"FAST".padEnd(widths.fast)}  ` +
     `${"REDACTION".padEnd(widths.redaction)}  ` +
     `${"MEDIA".padEnd(widths.media)}  ` +
     `${"FORMATTER".padEnd(widths.formatter)}  OUTPUT\n`;
@@ -1523,6 +1554,7 @@ function formatProfileTable(rows: readonly ProfileListRow[]): string {
         `${(row.chat ?? "-").padEnd(widths.chat)}  ` +
         `${(row.format ?? "-").padEnd(widths.format)}  ` +
         `${row.mode.padEnd(widths.mode)}  ` +
+        `${(row.fast ? "yes" : "-").padEnd(widths.fast)}  ` +
         `${row.redaction.padEnd(widths.redaction)}  ` +
         `${row.media.padEnd(widths.media)}  ` +
         `${(row.formatter ?? "-").padEnd(widths.formatter)}  ${row.output ?? "-"}`,
@@ -1653,6 +1685,7 @@ async function runListProfilesCommand(
             : profile.resume === true
               ? "resume"
               : "full",
+        fast: profile.fast === true,
         redaction:
           profile.redact === undefined || profile.redact === "none"
             ? "none"

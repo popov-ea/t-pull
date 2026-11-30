@@ -99,7 +99,7 @@ import { ModeScreen } from "./screens/ModeScreen.js";
 import { OutputScreen } from "./screens/OutputScreen.js";
 import { PresetScreen } from "./screens/PresetScreen.js";
 import { PrivacyScreen } from "./screens/PrivacyScreen.js";
-import { ProfilesScreen, PLUGIN_PROFILE_TUI_NOTICE } from "./screens/ProfilesScreen.js";
+import { ProfilesScreen, PLUGIN_PROFILE_TUI_NOTICE, FAST_PROFILE_TUI_NOTICE } from "./screens/ProfilesScreen.js";
 import { RangeScreen } from "./screens/RangeScreen.js";
 import { ResultScreen } from "./screens/ResultScreen.js";
 import { ResumeScreen } from "./screens/ResumeScreen.js";
@@ -426,6 +426,10 @@ export function App() {
       // them; the CLI and profile flow support them explicitly.
       if (profile.formatter !== undefined) {
         throw new Error(PLUGIN_PROFILE_TUI_NOTICE);
+      }
+      // Fast mode is advanced and risky, with no TUI toggle in v1.
+      if (profile.fast === true) {
+        throw new Error(FAST_PROFILE_TUI_NOTICE);
       }
       const profilePreset = profile.preset ?? "none";
       resetExportRun();

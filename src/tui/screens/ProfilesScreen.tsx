@@ -34,6 +34,13 @@ export const PLUGIN_PROFILE_TUI_NOTICE =
   "Plugin formatter profiles run local code and are CLI-only. The TUI cannot " +
   "apply them: run telegram-export-cli export --profile <name> instead.";
 
+/** Fast mode is advanced, risky and has no TUI toggle in v1. */
+export const FAST_PROFILE_TUI_NOTICE =
+  "Fast mode is CLI-only: it uses an MTProto takeout session and parallel " +
+  "requests, may hit account limits, and has no TUI toggle. The TUI cannot " +
+  "apply this profile: run telegram-export-cli export --profile <name> " +
+  "instead.";
+
 function profileMode(profile: ResolvedProfile): string {
   if (profile.incremental === true) return "Incremental";
   if (profile.resume === true) return "Resume";
@@ -127,9 +134,9 @@ export function ProfilesScreen({
     return ready.filter((profile) =>
       `${profile.name} ${profile.chat ?? ""} ${profile.output ?? ""} ${profileFormat(
         profile,
-      )} ${profileMode(profile)} ${profilePreset(profile) ?? ""} ${
-        profile.formatter?.module ?? ""
-      }`
+      )} ${profileMode(profile)} ${profile.fast ? "fast" : ""} ${
+        profilePreset(profile) ?? ""
+      } ${profile.formatter?.module ?? ""}`
         .toLowerCase()
         .includes(needle),
     );
@@ -203,6 +210,10 @@ export function ProfilesScreen({
                 setNotice(PLUGIN_PROFILE_TUI_NOTICE);
                 return;
               }
+              if (current.fast === true) {
+                setNotice(FAST_PROFILE_TUI_NOTICE);
+                return;
+              }
               onApply(current);
             }}
             onBack={onBack}
@@ -225,6 +236,8 @@ export function ProfilesScreen({
                     profilePreset(profile)
                       ? ` · preset ${profilePreset(profile)}`
                       : ""
+                  }${
+                    profile.fast ? " · fast (CLI-only)" : ""
                   }${
                     profile.formatter
                       ? ` · plugin ${profile.formatter.module}`
@@ -259,6 +272,17 @@ export function ProfilesScreen({
               {profilePreset(current) ? (
                 <Text color={theme.accent} wrap="truncate">
                   Preset: {profilePreset(current)}
+                </Text>
+              ) : null}
+              {current.fast ? (
+                <Text color={theme.warning} wrap="truncate">
+                  Fast mode: CLI-only
+                </Text>
+              ) : null}
+              {current.fast ? (
+                <Text dimColor wrap="wrap">
+                  Uses a takeout session and parallel requests; apply it with
+                  telegram-export-cli export --profile {current.name}.
                 </Text>
               ) : null}
               {current.formatter ? (

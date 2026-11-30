@@ -353,6 +353,11 @@ export interface ExportResult {
   warnings?: string[];
   /** Human name of the formatter plugin, present only for plugin exports. */
   pluginName?: string;
+  /**
+   * True when the run used the optional fast fetch strategy. It is a fetch
+   * strategy only: the output and its identity are identical to a normal run.
+   */
+  fast?: boolean;
 }
 
 export interface ExportRange {
@@ -392,10 +397,11 @@ export interface ExportSettings {
   plugin?: PluginSettings;
 }
 
-export type ExportPhase = "preparing" | "exporting" | "finalizing";
+export type ExportPhase = "preparing" | "fetching" | "exporting" | "finalizing";
 
 export type ExportEvent =
   | { type: "phase"; phase: ExportPhase }
+  | { type: "warning"; message: string }
   | { type: "progress"; progress: ExportProgress };
 
 export interface HumanError {

@@ -14,6 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { Api } from "teleproto";
 import { ChunkedWriter } from "./chunk-writer.js";
 import { pathExists } from "./config.js";
+import { fetchMessagesFast, FAST_MODE_WARNING } from "./fast.js";
 import { formatIsoDate, formatMessage, isGeneralTopicMessage } from "./format.js";
 import {
   createFormatter,
@@ -124,6 +125,14 @@ export interface ExportRuntime {
    * callers may omit it and runExport loads settings.plugin itself.
    */
   plugin?: LoadedFormatterPlugin;
+  /**
+   * Optional fast fetch strategy: an MTProto takeout session where possible
+   * and bounded parallel range requests. It changes only how messages are
+   * fetched; the output is identical. Full text exports only: resume,
+   * incremental mode and media are rejected. It is not part of
+   * hashSettings().
+   */
+  fast?: boolean;
 }
 
 interface ExportSidecar {
@@ -340,6 +349,13 @@ export async function runExport(
   const partialKind: PartialKind = chunked ? "directory" : "file";
   const resume = runtime?.resume;
   const incremental = runtime?.incremental;
+  const fast = runtime?.fast === true;
+  if (fast && (resume || incremental)) {
+    throw new ExportFailure(
+      "Fast mode is a full export only: it cannot be combined with resume or " +
+        "incremental mode. Start a new full export or run without --fast.",
+    );
+  }
   const runProfile = runtime?.profile;
   const redactionSettings = effectiveSettings.redaction;
   const redactionEnabled = isRedactionEnabled(redactionSettings);
@@ -347,6 +363,12 @@ export async function runExport(
   let redactionProvenance: RedactionProvenance | null = null;
   const mediaSettings = effectiveSettings.media;
   const mediaEnabled = isMediaEnabled(mediaSettings);
+  if (fast && mediaEnabled) {
+    throw new ExportFailure(
+      "Fast mode is text-only: media downloads are not takeout-aware. " +
+        "Disable media (--media none) or run without --fast.",
+    );
+  }
   let mediaDownloader: MediaDownloader | undefined = runtime?.media;
   const requestedSettingsHash = hashSettings(effectiveSettings);
   // For incremental runs the per-run --limit is a fetch cap, not part of the
@@ -474,6 +496,7 @@ export async function runExport(
     ? incremental!.messageCount === 0 || incremental!.firstDate !== undefined
     : !resume || resume.messageCount === 0 || resume.firstDate !== undefined;
   let writer: Formatter | undefined;
+  let fastMessages: Api.Message[] | undefined;
   let stateStore: StateStore | undefined;
   let stateRecord: ExportStateRecord | undefined;
   let stateTerminal = false;
@@ -768,6 +791,31 @@ export async function runExport(
 
     counter = await createTokenCounter(settings.chunking.tokenProfile);
 
+    // Fast mode fetches and buffers everything before the writer and the state
+    // row exist. A takeout/flood/fetch failure therefore leaves no partial
+    // output and no zombie state row behind. Iteration below still applies
+    // every range, topic, limit, redaction, media (rejected earlier),
+    // threading, formatter, checkpoint and totals rule.
+    if (fast) {
+      onEvent({ type: "warning", message: FAST_MODE_WARNING });
+      onEvent({ type: "phase", phase: "fetching" });
+      try {
+        fastMessages = await fetchMessagesFast(
+          service.client,
+          effectiveSettings,
+          signal,
+          {
+            onWarning: (message) => {
+              onEvent({ type: "warning", message });
+            },
+          },
+        );
+      } catch (error) {
+        if (signal.aborted) return await finishCancelled();
+        throw error;
+      }
+    }
+
     if (chunked) {
       if (await pathExists(partial)) {
         throw new ExportFailure(
@@ -944,11 +992,15 @@ export async function runExport(
     const until = settings.until ? Date.parse(`${settings.until}T23:59:59Z`) / 1000 : undefined;
     const replyTo = settings.topicId === 1 ? undefined : (settings.topicId ?? undefined);
 
-    for await (const raw of service.client.iterMessages(settings.group.dialog.inputEntity, {
-      reverse: true,
-      replyTo,
-      ...(resumeAfterId !== undefined ? { minId: resumeAfterId } : {}),
-    })) {
+    const messageSource: AsyncIterable<Api.Message> | Api.Message[] = fast
+      ? (fastMessages ?? [])
+      : service.client.iterMessages(settings.group.dialog.inputEntity, {
+          reverse: true,
+          replyTo,
+          ...(resumeAfterId !== undefined ? { minId: resumeAfterId } : {}),
+        });
+
+    for await (const raw of messageSource) {
       if (signal.aborted) {
         return await finishCancelled();
       }
@@ -1173,6 +1225,7 @@ export async function runExport(
         added: incrementalMode ? added : written,
         mode: incrementalMode ? "incremental" : "full",
         exportId: stateRecord?.exportId ?? exportId,
+        ...(fast ? { fast: true } : {}),
         ...(skippedEdits.length > 0
           ? { skippedEdits: skippedEdits.length }
           : {}),

@@ -233,7 +233,7 @@ npm run cli -- list-chats --json
 
 `list-chats --json` prints the array on stdout. Without `--json`, the human-readable table goes to stderr, keeping stdout reserved for machine-readable output.
 
-`list-profiles --json` prints `[{name, chat, output, format, mode, redaction, redact_ids, media, media_types, media_max_size, media_dir, preset, preset_rules, formatter, hash}]` on stdout; `mode` is `full`, `incremental` or `resume`, `redaction` is `none`, `basic` or `strict`, and `formatter` is the plugin module or `null`. Without `--json`, the table goes to stderr. A missing profiles file is an empty list with exit code 0; a malformed file exits 2.
+`list-profiles --json` prints `[{name, chat, output, format, mode, fast, redaction, redact_ids, media, media_types, media_max_size, media_dir, preset, preset_rules, formatter, hash}]` on stdout; `mode` is `full`, `incremental` or `resume`, `fast` is a boolean, `redaction` is `none`, `basic` or `strict`, and `formatter` is the plugin module or `null`. Without `--json`, the table goes to stderr. A missing profiles file is an empty list with exit code 0; a malformed file exits 2.
 
 ### Export options
 
@@ -258,6 +258,7 @@ npm run cli -- list-chats --json
 | `--resume` | Continue an unfinished single-file JSONL or SQLite export. |
 | `--restart` | Discard an unfinished export and start over. The final output is never deleted. |
 | `--incremental` | Append new messages to an existing completed single-file output. Requires the same chat, settings and output path. Not available for chunked or zstd-compressed exports. |
+| `--fast` | Opt-in fast fetch: an MTProto takeout session where possible plus bounded parallel range requests. Full text exports only: `--resume`, `--incremental` and `--media` other than `none` are rejected. The output is identical to a normal export. May hit account limits; no speed guarantee. CLI-only. |
 | `--json-logs` | Machine-readable progress on stderr and a final summary object on stdout. |
 | `--quiet` | Suppress human progress; errors are always printed. |
 | `--redact <mode>` | `none`, `basic` or `strict`. Best-effort text redaction. `strict` also replaces names and usernames of senders seen during the run. |
@@ -322,6 +323,7 @@ Profiles saved from Review use the same JSON format. They include the selected g
 - `fields` accepts `"all"` or a duplicate-free array of the six metadata fields. Export resolution applies the canonical field order.
 - `max_tokens` must be at least 128 and implies chunking. `chunking: true` without `max_tokens` uses the configured budget; `chunking: false` with `max_tokens` is rejected. `--no-chunk` disables chunking even when the profile enables it.
 - `incremental` and `resume` are mutually exclusive. With no explicit `--incremental`, `--resume` or `--restart` flag, the profile selects the run mode. `--restart` starts a full export and overrides either profile mode.
+- `fast` selects the opt-in fast fetch strategy for that profile. It cannot be combined with `resume`, `incremental` or `media` other than `none`; the CLI rejects those combinations with exit code 2 before connecting. Fast mode changes only how messages are fetched and is not part of `hashSettings()`, but it is part of the profile provenance hash. The TUI blocks fast profiles with a CLI-only notice and has no toggle.
 - `quiet`, `json_logs`, `overwrite` and `chunking` are defaults; the matching flags can still enable them.
 - `redact`, `redact_ids` and `redactions` mirror the flags. A profile that enables redaction creates or validates its map before connecting to Telegram. `redact_ids` may be set without `redact` for ids-only profiles. The redaction values are part of the profile hash, so changing them changes the profile provenance.
 - `media`, `media_types`, `media_max_size` and `media_dir` mirror the media flags. `media_types` must be a non-empty duplicate-free array. An explicit `media_dir` is validated before connecting to Telegram. TUI profiles saved from Review include these keys only when media is enabled; the Media screen applies them and never edits an explicit `media_dir`.
@@ -469,6 +471,7 @@ The example CSV plugin writes a header in `init` and one escaped row per message
 | `TELEGRAM_EXPORT_FIELDS` | `all`, or a comma-separated field list. |
 | `TELEGRAM_EXPORT_TOKENIZER` | `o200k`, `cl100k`, `claude`, `gemini` or `generic`. |
 | `TELEGRAM_EXPORT_OUTPUT_DIR` | Default output directory. |
+| `TELEGRAM_EXPORT_FAST` | `1`/`true`/`yes`/`on` enables the opt-in fast fetch; `0`/`false`/`no`/`off` disables it and overrides a fast profile. |
 | `TELEGRAM_EXPORT_REDACT` | `none`, `basic` or `strict`. |
 | `TELEGRAM_EXPORT_REDACT_IDS` | `none`, `hash` or `placeholder`. |
 | `TELEGRAM_EXPORT_REDACTIONS` | Redaction map path. `--redactions` overrides it. |
@@ -575,6 +578,25 @@ Single-file JSONL exports without compression and SQLite exports can be resumed.
 
 The sidecar `<output>.meta.json` is updated only when a run actually adds messages. It keeps `schema_version: 1` and adds `mode` (`full` or `incremental`), `first_date`, `added`, `profile` (`{name, hash}` or `null`), `redaction` (`{mode, ids, map_hash}` or `null`) and `media` (`{mode, dir, files, bytes}` or `null`); existing readers can ignore the extra fields. A preset run additionally writes `preset: {name, rules_hash}` and `preset_schema_version: 1`; non-preset sidecars do not gain either key. `mode`, `first_message_date`, nullable `profile_name`/`profile_hash`, redaction provenance (`redaction`, `redact_ids`, `redactions_hash`), media provenance (`media_mode`, `media_files`, `media_bytes`) and preset provenance (`preset`, `preset_rules_hash`) are stored on every state row in schema version 6. Older state databases migrate in one transaction and keep their rows with `preset = 'none'`.
 
+### Fast mode (CLI-only)
+
+`--fast` (or `TELEGRAM_EXPORT_FAST=1`, or `"fast": true` in a profile) is an opt-in fetch strategy for full text exports. It is never the default.
+
+```bash
+telegram-export-cli export --chat "-1001234567890" --output ./chat.jsonl \
+  --format jsonl --fast
+```
+
+- Fast mode asks for the oldest and newest message ids, splits the id range into contiguous blocks, and fetches up to four blocks concurrently with `messages.getHistory` or, for a topic, `messages.getReplies`. Each block is paginated with `minId`/`maxId` and `offsetId`.
+- When Telegram allows it, the range requests run inside an MTProto takeout session (`account.initTakeoutSession` / `InvokeWithTakeout` / `account.finishTakeoutSession`). If a takeout session is unavailable, the export prints a warning and continues with parallel requests without one. `TAKEOUT_INVALID` and `TAKEOUT_REQUIRED` are reported clearly. A very long `TAKEOUT_INIT_DELAY` (over 15 minutes) also falls back instead of blocking the CLI for hours; short delays are retried with jitter.
+- Results are deduplicated by message id and sorted ascending before the existing formatter pipeline, so filters, presets, plugins, chunking and redaction behave exactly as in a normal export. The same settings and messages produce byte-identical output; fast mode does not change `hashSettings()` and is not recorded in the sidecar.
+- Fast mode buffers the fetched message list in memory before it creates the writer and the state row. A very large chat therefore needs enough RAM for all its text, and a failed fetch leaves no partial output or state row behind.
+- Full exports only: `--resume` and `--incremental` (including a profile mode) exit 2 before connecting. Media downloads are not takeout-aware, so `--media` other than `none` also exits 2. `--restart` is allowed.
+- A `FLOOD_WAIT_<seconds>` while fetching waits the requested time and retries the same page. After three flood waits or 15 minutes of total waiting the CLI exits 4. Flood waits during takeout initialization are retried the same way. The fetch runs before the writer and the state row are created, so a failed fast fetch leaves no partial output and no zombie state row.
+- Fast mode is advanced: parallel requests and takeout sessions may hit account limits. It has no speed guarantee, and this repository contains no live Telegram benchmark because that needs your own credentials and account. Correctness, ordering, deduplication and concurrency are covered with mock clients.
+- The TUI has no fast toggle and does not run fast mode. Fast profiles are CLI-only: the Profiles screen shows `fast (CLI-only)` and blocks applying them. Use `telegram-export-cli export --profile <name>` for those profiles.
+- Output and error behaviour is otherwise unchanged: exit 3 for authentication failures, 4 for exhausted flood waits, and 5 for a fetch or takeout failure after the run started.
+
 ### Vector push (Qdrant)
 
 `push` turns an existing export into Qdrant points. It never reads Telegram, never opens the Telegram session or the state database, and is never part of the TUI export flow. No Telegram credentials are required.
@@ -619,8 +641,8 @@ Qdrant uses `--qdrant-url`, then `QDRANT_URL`, then `http://localhost:6333`; `QD
 | 0 | Success, `list-chats` finished, `--resume` found nothing to resume, an incremental run found nothing new, or a push completed with nothing to do. |
 | 2 | Configuration or usage error: bad flags, environment, profile, date, fields or topic; invalid or unwritable redaction map; missing credentials; unknown or ambiguous chat; output or partial conflict; missing or unverifiable incremental base; push input, options or collection vector size. |
 | 3 | Authentication error: not signed in, or a fatal session error. Sign in once with `telegram-export`. |
-| 4 | Flood wait exhausted: Telegram asked the client to wait longer than it waits automatically. The partial output is kept. |
-| 5 | The export failed or was cancelled after it started; the partial output is kept. For push, an embedding or Qdrant failure after processing started. |
+| 4 | Flood wait exhausted: Telegram asked the client to wait longer than it waits automatically, or fast mode exhausted its flood-wait retries. The partial output is kept. |
+| 5 | The export failed or was cancelled after it started; the partial output is kept. For fast mode, a takeout or fetch failure after the fetch phase started. For push, an embedding or Qdrant failure after processing started. |
 | 1 | Unexpected crash, not a normal CLI failure. |
 
 ## Keyboard

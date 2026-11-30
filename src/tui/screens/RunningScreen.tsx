@@ -44,6 +44,8 @@ function phaseLabel(phase: ExportPhase | "estimating", cancelling: boolean): str
       return "Estimating message count...";
     case "preparing":
       return "Preparing output file...";
+    case "fetching":
+      return "Fetching messages (fast mode)...";
     case "finalizing":
       return "Finalizing output file...";
     case "exporting":
@@ -112,7 +114,8 @@ export function RunningScreen({
           controller.signal,
           (event) => {
             if (event.type === "phase") setPhase(event.phase);
-            else setProgress(event.progress);
+            else if (event.type === "progress") setProgress(event.progress);
+            // Fast mode never runs in the TUI; warnings are CLI diagnostics.
           },
           incremental
             ? { incremental, ...(profile ? { profile } : {}) }

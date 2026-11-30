@@ -68,6 +68,8 @@ export interface ExportArgs {
   resume: boolean;
   restart: boolean;
   incremental: boolean;
+  /** Opt-in fast fetch strategy. Full text exports only. */
+  fast: boolean;
   jsonLogs: boolean;
   quiet: boolean;
   redact?: RedactionMode;
@@ -128,6 +130,8 @@ export interface ResolvedExportOptions {
   resume: boolean;
   restart: boolean;
   incremental: boolean;
+  /** Opt-in fast fetch strategy. Never part of hashSettings(). */
+  fast: boolean;
   jsonLogs: boolean;
   quiet: boolean;
   outputDir: string;
@@ -432,6 +436,7 @@ const EXPORT_OPTIONS: Record<string, OptionSpec> = {
   resume: { type: "boolean" },
   restart: { type: "boolean" },
   incremental: { type: "boolean" },
+  fast: { type: "boolean" },
   "json-logs": { type: "boolean" },
   quiet: { type: "boolean" },
   redact: { type: "string" },
@@ -666,6 +671,7 @@ function parseExportValues(values: RawValues): ExportArgs {
   const resume = booleanValue(values, "resume");
   const restart = booleanValue(values, "restart");
   const incremental = booleanValue(values, "incremental");
+  const fast = booleanValue(values, "fast");
   if (resume && restart) {
     throw new CliUsageError("--resume and --restart cannot be combined.");
   }
@@ -674,6 +680,12 @@ function parseExportValues(values: RawValues): ExportArgs {
   }
   if (incremental && restart) {
     throw new CliUsageError("--incremental and --restart cannot be combined.");
+  }
+  if (fast && (resume || incremental)) {
+    throw new CliUsageError(
+      "Fast mode is a full export only: --fast cannot be combined with " +
+        "--resume or --incremental. Start a new full export or remove --fast.",
+    );
   }
   if (incremental && booleanValue(values, "overwrite")) {
     throw new CliUsageError(
@@ -702,6 +714,7 @@ function parseExportValues(values: RawValues): ExportArgs {
     resume,
     restart,
     incremental,
+    fast,
     jsonLogs: booleanValue(values, "json-logs"),
     quiet: booleanValue(values, "quiet"),
     redact,
@@ -823,6 +836,22 @@ function envOutputDir(env: NodeJS.ProcessEnv): string | undefined {
   return readEnv(env, "TELEGRAM_EXPORT_OUTPUT_DIR");
 }
 
+function parseBooleanEnv(raw: string, source: string): boolean {
+  const value = raw.trim().toLowerCase();
+  if (["1", "true", "yes", "on"].includes(value)) return true;
+  if (["0", "false", "no", "off"].includes(value)) return false;
+  throw new CliUsageError(
+    `Invalid ${source}: "${raw}". Expected 1/0, true/false, yes/no or on/off.`,
+  );
+}
+
+function envFast(env: NodeJS.ProcessEnv): boolean | undefined {
+  const raw = readEnv(env, "TELEGRAM_EXPORT_FAST");
+  return raw === undefined
+    ? undefined
+    : parseBooleanEnv(raw, "TELEGRAM_EXPORT_FAST");
+}
+
 function envRedaction(env: NodeJS.ProcessEnv): RedactionMode | undefined {
   const raw = readEnv(env, "TELEGRAM_EXPORT_REDACT");
   return raw === undefined
@@ -938,6 +967,7 @@ export function resolveExportOptions(
     fields: envFields(env),
     tokenizer: envTokenizer(env),
     outputDir: envOutputDir(env),
+    fast: envFast(env),
     redact: envRedaction(env),
     redactIds: envRedactionIds(env),
     redactions: envRedactionsPath(env),
@@ -1191,10 +1221,24 @@ export function resolveExportOptions(
     args.incremental || (!explicitMode && profile?.incremental === true);
   const resume = args.resume || (!explicitMode && profile?.resume === true);
   const restart = args.restart;
+  // Boolean precedence: a flag enables fast mode; otherwise an explicit
+  // environment value wins over the profile, including a false value.
+  const fast = args.fast
+    ? true
+    : fromEnv.fast !== undefined
+      ? fromEnv.fast
+      : profile?.fast === true;
   const overwrite = args.overwrite || profile?.overwrite === true;
   const jsonLogs = args.jsonLogs || profile?.jsonLogs === true;
   const quiet = args.quiet || profile?.quiet === true;
 
+  if (fast && (incremental || resume)) {
+    throw new CliUsageError(
+      "Fast mode is a full export only: it cannot be combined with --resume " +
+        "or --incremental (including a profile mode). Start a new full export, " +
+        "use --restart, or remove --fast.",
+    );
+  }
   if (incremental && resume) {
     throw new CliUsageError("--incremental and --resume cannot be combined.");
   }
@@ -1260,6 +1304,13 @@ export function resolveExportOptions(
 
   const mediaMode =
     args.media ?? fromEnv.media ?? profile?.media ?? "none";
+  if (fast && mediaMode !== "none") {
+    throw new CliUsageError(
+      "Fast mode is text-only: media downloads are not takeout-aware. " +
+        "Disable media with --media none, remove media from the profile, or " +
+        "run without --fast.",
+    );
+  }
   const requestedMediaTypes =
     args.mediaTypes ?? fromEnv.mediaTypes ?? profile?.mediaTypes;
   const mediaMaxBytes =
@@ -1321,6 +1372,7 @@ export function resolveExportOptions(
     resume,
     restart,
     incremental,
+    fast,
     jsonLogs,
     quiet,
     outputDir: fromEnv.outputDir ?? config.outputDir,

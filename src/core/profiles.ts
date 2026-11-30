@@ -72,6 +72,12 @@ export interface ExportProfile {
   readonly chunkOverlap?: number;
   readonly incremental?: boolean;
   readonly resume?: boolean;
+  /**
+   * Opt-in fast fetch strategy. Runtime-only: it is not part of
+   * hashSettings(), only of the profile provenance hash. The TUI blocks fast
+   * profiles; the CLI applies them.
+   */
+  readonly fast?: boolean;
   readonly quiet?: boolean;
   readonly jsonLogs?: boolean;
   readonly redact?: RedactionMode;
@@ -231,6 +237,7 @@ const PROFILE_KEYS = [
   "chunk_overlap",
   "incremental",
   "resume",
+  "fast",
   "quiet",
   "json_logs",
   "redact",
@@ -568,6 +575,7 @@ function validateProfile(
   );
   const incremental = optionalBoolean(raw, "incremental", path, source);
   const resume = optionalBoolean(raw, "resume", path, source);
+  const fast = optionalBoolean(raw, "fast", path, source);
   const quiet = optionalBoolean(raw, "quiet", path, source);
   const jsonLogs = optionalBoolean(raw, "json_logs", path, source);
   const redact = optionalEnum(
@@ -720,6 +728,7 @@ function validateProfile(
     ...(chunkOverlap !== undefined ? { chunkOverlap } : {}),
     ...(incremental !== undefined ? { incremental } : {}),
     ...(resume !== undefined ? { resume } : {}),
+    ...(fast !== undefined ? { fast } : {}),
     ...(quiet !== undefined ? { quiet } : {}),
     ...(jsonLogs !== undefined ? { jsonLogs } : {}),
     ...(redact !== undefined ? { redact } : {}),
@@ -858,6 +867,7 @@ const PROFILE_JSON_KEYS: ReadonlyArray<
   ["chunkOverlap", "chunk_overlap"],
   ["incremental", "incremental"],
   ["resume", "resume"],
+  ["fast", "fast"],
   ["quiet", "quiet"],
   ["jsonLogs", "json_logs"],
   ["redact", "redact"],
@@ -1099,6 +1109,7 @@ const HASH_KEYS: ReadonlyArray<readonly [keyof ExportProfile, string]> = [
   ["chunkOverlap", "chunk_overlap"],
   ["incremental", "incremental"],
   ["resume", "resume"],
+  ["fast", "fast"],
   ["quiet", "quiet"],
   ["jsonLogs", "json_logs"],
   ["redact", "redact"],
