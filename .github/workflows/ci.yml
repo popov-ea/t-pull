@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+  docker:
+    name: Build and smoke-test the image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          # The docker exporter used by load:true cannot carry attestations.
+          provenance: false
+          tags: telegram-export:ci
+
+      - name: Smoke-test the image
+        run: |
+          docker run --rm telegram-export:ci --version
+          docker run --rm telegram-export:ci --help > /dev/null
+          test "$(docker run --rm --entrypoint id telegram-export:ci -u)" = "10001"
+
+      - name: Enforce the image size budget
+        run: |
+          size="$(docker image inspect telegram-export:ci --format '{{.Size}}')"
+          echo "Image size: ${size} bytes ($((size / 1000 / 1000)) MB)"
+          if [ "$size" -ge 300000000 ]; then
+            echo "::error::Image is ${size} bytes, which is at or above the 300 MB budget."
+            exit 1
+          fi

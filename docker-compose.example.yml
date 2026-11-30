@@ -1,0 +1,33 @@
+# Example Docker Compose setup for the headless CLI.
+#
+# Copy to docker-compose.yml, set TELEGRAM_API_ID and TELEGRAM_API_HASH in the
+# environment (or an .env file next to this file), then run:
+#
+#   docker compose run --rm telegram-export list-chats
+#   docker compose run --rm telegram-export export --chat "-1001234567890" \
+#     --output /data/chat.jsonl --format jsonl
+#
+# The bind mount must be writable by UID/GID 10001:
+#   mkdir -p exports && sudo chown -R 10001:10001 exports
+# On Docker Desktop for macOS/Windows, bind mounts usually need no chown.
+# Alternatively replace ./exports with a named volume. Never run this as root.
+
+services:
+  telegram-export:
+    image: ghcr.io/popov-ea/telegram-export:latest
+    # To build locally instead of pulling the published image:
+    # build: .
+    user: "10001:10001"
+    working_dir: /data
+    # Pass-through only: if these are unset on the host they stay unset in the
+    # container, so credentials.json in the config volume is still used.
+    environment:
+      - TELEGRAM_API_ID
+      - TELEGRAM_API_HASH
+    volumes:
+      - ./exports:/data
+      - telegram-export-config:/home/telegram/.config/telegram-export
+    command: ["list-chats"]
+
+volumes:
+  telegram-export-config:
