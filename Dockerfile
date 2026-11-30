@@ -24,6 +24,7 @@ COPY src ./src
 RUN npm ci \
  && test -f dist/headless.js \
  && test -f dist/cli.js \
+ && test -f dist/mcp.js \
  && npm prune --omit=dev \
  && find node_modules -type f -name '*.map' -delete \
  && find node_modules -type f -name '*.md' \
@@ -57,8 +58,9 @@ COPY --chown=10001:10001 LICENSE ./LICENSE
 COPY --from=builder --chown=10001:10001 /app/node_modules ./node_modules
 COPY --from=builder --chown=10001:10001 /app/dist ./dist
 
-RUN chmod 0755 /app/dist/headless.js \
- && ln -s /app/dist/headless.js /usr/local/bin/telegram-export-cli
+RUN chmod 0755 /app/dist/headless.js /app/dist/mcp.js \
+ && ln -s /app/dist/headless.js /usr/local/bin/telegram-export-cli \
+ && ln -s /app/dist/mcp.js /usr/local/bin/telegram-export-mcp
 
 ENV NODE_ENV=production \
     HOME=/home/telegram \

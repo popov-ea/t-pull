@@ -68,6 +68,20 @@ docker run --rm \
 
 An export needs Telegram credentials and a signed-in session; the image contains neither. A container without credentials exits with code 2 and a configuration error before contacting Telegram. A container with credentials but no session exits with code 3 and asks you to sign in once.
 
+### Run the read-only MCP server
+
+The MCP server is a separate stdio process, so override the image entrypoint with `node`. Mount the export read-only and keep stdin open with `-i`:
+
+```bash
+docker run -i --rm \
+  -v "$PWD/exports:/data:ro" \
+  -v telegram-export-config:/home/telegram/.config/telegram-export:ro \
+  --entrypoint node \
+  telegram-export:local /app/dist/mcp.js --export /data/chat.sqlite
+```
+
+The image also provides `/usr/local/bin/telegram-export-mcp`, so `--entrypoint telegram-export-mcp` works with the same arguments. The server stays UID 10001, does not need Telegram credentials, and only reads the configured export plus its manifest or sidecar. See [MCP server](mcp.md) for client configuration.
+
 ### Signing in with Docker
 
 The sign-in flow is interactive. The easiest approach is to sign in once in a one-off container that uses the same named configuration volume as later headless runs:

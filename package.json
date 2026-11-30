@@ -3,7 +3,7 @@
   "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Export Telegram group chats and forum topics to TOON, JSONL, Markdown or SQLite for LLM, RAG and data workflows. Interactive TUI and scriptable CLI.",
+  "description": "Export Telegram group chats and forum topics to TOON, JSONL, Markdown or SQLite for LLM, RAG and data workflows. TUI, CLI and read-only MCP server.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -25,7 +25,8 @@
   },
   "bin": {
     "telegram-export": "dist/cli.js",
-    "telegram-export-cli": "dist/headless.js"
+    "telegram-export-cli": "dist/headless.js",
+    "telegram-export-mcp": "dist/mcp.js"
   },
   "scripts": {
     "build": "tsc",
@@ -37,13 +38,15 @@
   },
   "dependencies": {
     "@bokuweb/zstd-wasm": "^0.0.27",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@toon-format/toon": "^4.4.0",
     "better-sqlite3": "^12.0.0",
     "big-integer": "^1.6.52",
     "gpt-tokenizer": "^4.1.2",
     "ink": "^6.8.0",
     "react": "^19.3.1",
-    "teleproto": "^1.234.0"
+    "teleproto": "^1.234.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",

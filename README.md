@@ -9,6 +9,7 @@
 - **Two interfaces:** an interactive terminal UI for choosing a group, topic, date range and options, plus a scriptable CLI for cron jobs, servers and pipelines.
 - **Structured output:** TOON (token-efficient default), JSONL, Markdown and SQLite; optional Zstandard compression.
 - **Built for AI and RAG:** token-aware chunking with `manifest.json`, exact OpenAI tokenizers, approximate Claude/Gemini profiles, overlap, conversation threading and incremental exports.
+- **Read-only MCP server:** query an existing SQLite/JSONL/TOON/Markdown export from Claude Desktop, Cursor or any MCP client. No Telegram connection, no writes and no media contents.
 - **Reliable long runs:** partial files, checkpointed state, and crash-safe resume for JSONL and SQLite.
 - **Private by default:** exports stay on your machine; redaction and media downloads are opt-in. The separate `push` command sends data only to the embedding provider and Qdrant you configure.
 - **Repeatable by design:** named profiles, JSON progress logs, stable exit codes, Docker support and an opt-in fast fetch mode.
@@ -79,6 +80,7 @@ The README is the overview. The detailed guides live in [`docs/`](docs/):
 | [Media downloads](docs/media.md) | Photos/documents, size and type filters, SQLite media table |
 | [Privacy and redaction](docs/privacy.md) | Credentials/session, state DB, redaction, push data flow |
 | [AI and RAG workflows](docs/ai-rag.md) | Chunked context, SQLite/push, presets, Python example |
+| [MCP server](docs/mcp.md) | Read-only MCP over existing exports, client setup, tools/resources/prompts |
 | [Docker and distribution](docs/docker.md) | Build/run/sign-in, non-root volumes, release status |
 | [FAQ](docs/faq.md) | Full answers to export, LLM, privacy and format questions |
 | [Limitations](docs/limitations.md) | Exact limits and non-goals |
@@ -150,6 +152,8 @@ Telegram Desktop's built-in export is a good choice for a one-off, non-technical
 
 | Capability | Telegram Desktop export | telegram-export |
 |---|---|---|
+| Public group and supergroup history | Limited to messages you sent, even after joining, to reduce bulk scraping | Exports accessible public group and supergroup history through MTProto |
+| Public broadcast channels | Limited the same way, even for channels you joined | Not listed by the group picker yet; see [Limitations](docs/limitations.md) |
 | Interface | Desktop GUI | Interactive TUI + scriptable CLI |
 | Telegram Desktop required | Yes | No; direct MTProto |
 | Built-in output formats | HTML and JSON | TOON, JSONL, Markdown, SQLite; custom plugins |
@@ -182,7 +186,9 @@ telegram-export-cli push --input ./exports/product-community.sqlite \
 
 Use `--preset qa`, `--preset decisions` or `--preset action-items` for small deterministic JSONL datasets. Use local Ollama or `--embeddings none` when text must not leave your machine.
 
-[AI and RAG workflows →](docs/ai-rag.md) · [Chunking →](docs/chunking.md) · [Presets →](docs/presets.md) · [Vector push →](docs/vector-push.md)
+For Claude Desktop, Cursor or another MCP client, run `telegram-export-mcp --export ./exports/product-community.sqlite` to search and read the existing export over stdio. The server is read-only and never connects to Telegram.
+
+[AI and RAG workflows →](docs/ai-rag.md) · [MCP server →](docs/mcp.md) · [Chunking →](docs/chunking.md) · [Presets →](docs/presets.md) · [Vector push →](docs/vector-push.md)
 
 ## Privacy and security
 
