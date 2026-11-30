@@ -45,9 +45,10 @@ All files live in `~/.config/telegram-export/`:
 | `credentials.json` | API ID and API hash |
 | `session` | Telegram session string |
 | `config.json` | Last output directory, selected metadata fields, format and threading mode |
-| `state.sqlite` | Central export history and exported-message state (schema version 2) |
+| `profiles.json` | Optional named export defaults for the CLI |
+| `state.sqlite` | Central export history and exported-message state (schema version 3) |
 
-The directory is created with mode `0700`, and the files with mode `0600`. Set `TELEGRAM_EXPORT_STATE_DB` to use a different path for the state database. An existing schema version 1 state database is migrated to version 2 automatically when opened; existing rows are preserved.
+The directory is created with mode `0700`, and the files with mode `0600`. Set `TELEGRAM_EXPORT_STATE_DB` to use a different path for the state database. Existing state databases are migrated in place when opened: schema version 1 adds the incremental columns as version 2, then adds profile provenance as version 3. Existing rows are preserved.
 
 ## Exporting
 
@@ -74,7 +75,9 @@ Home → Group → Topic (forums only) → Fields → Range → Format → Threa
 
 ```bash
 telegram-export-cli export --chat <id|@username|title> --output <path> [options]
+telegram-export-cli export --profile <name> [--profiles <path>] [options]
 telegram-export-cli list-chats [--json]
+telegram-export-cli list-profiles [--json] [--profiles <path>]
 telegram-export-cli --help
 telegram-export-cli --version
 ```
@@ -90,12 +93,14 @@ npm run cli -- list-chats --json
 
 `list-chats --json` prints the array on stdout. Without `--json`, the human-readable table goes to stderr, keeping stdout reserved for machine-readable output.
 
+`list-profiles --json` prints `[{name, chat, output, format, mode, hash}]` on stdout; `mode` is `full`, `incremental` or `resume`. Without `--json`, the table goes to stderr. A missing profiles file is an empty list with exit code 0; a malformed file exits 2.
+
 ### Export options
 
 | Option | Meaning |
 |---|---|
-| `--chat <id\|@username\|title>` | Group to export. Required. |
-| `--output <path>` | Output file, or folder when chunking. `~` expands to your home directory. Defaults to the configured output directory plus a slug and date. |
+| `--chat <id\|@username\|title>` | Group to export. Required unless the selected profile provides `chat`. |
+| `--output <path>` | Output file, or folder when chunking. `~` expands to your home directory. Defaults to the configured output directory plus a slug and date, or to the profile output. |
 | `--format <format>` | `toon`, `jsonl`, `markdown` or `sqlite`. |
 | `--fields <list>` | `all`, or a comma-separated list of `id`, `date`, `sender_id`, `sender_name`, `reply_to_id`, `edited_at`. |
 | `--compression <mode>` | `none` or `zstd`. Ignored for SQLite. |
@@ -115,8 +120,52 @@ npm run cli -- list-chats --json
 | `--incremental` | Append new messages to an existing completed single-file output. Requires the same chat, settings and output path. Not available for chunked or zstd-compressed exports. |
 | `--json-logs` | Machine-readable progress on stderr and a final summary object on stdout. |
 | `--quiet` | Suppress human progress; errors are always printed. |
+| `--profile <name>` | Apply defaults from a named profile. Flags and environment variables override profile values. |
+| `--profiles <path>` | Profiles file path. Requires `--profile` for `export`. Defaults to `TELEGRAM_EXPORT_PROFILES` or `~/.config/telegram-export/profiles.json`. |
 
-Defaults come from the config file written by the TUI. The precedence is flags, then environment variables, then the config file, then built-in defaults. The CLI does not read or write config profiles.
+Defaults come from the selected profile, then the config file written by the TUI, then built-in defaults. The precedence is flags, then environment variables, then the profile, then the config file, then built-in defaults. The TUI does not read or write profiles yet.
+
+### Profiles
+
+Profiles are reusable JSON defaults, useful for cron jobs and RAG pipelines. The default file is `~/.config/telegram-export/profiles.json`; override it with `TELEGRAM_EXPORT_PROFILES` or `--profiles <path>`. Profiles are JSON only. The repository ships `schema/profiles.schema.json` (Draft 2020-12) for editors; runtime validation is built in and does not need a schema library.
+
+```json
+{
+  "$schema": "./profiles.schema.json",
+  "schema_version": 1,
+  "profiles": {
+    "weekly-rag": {
+      "chat": "-1001234567890",
+      "output": "./exports/weekly.jsonl",
+      "format": "jsonl",
+      "fields": ["id", "date", "sender_id", "sender_name", "reply_to_id", "edited_at"],
+      "chunking": false,
+      "tokenizer": "o200k",
+      "safety_margin": 0,
+      "chunk_overlap": 0,
+      "incremental": true,
+      "resume": false,
+      "quiet": true,
+      "json_logs": false
+    }
+  }
+}
+```
+
+```bash
+telegram-export-cli export --profile weekly-rag
+telegram-export-cli export --profile weekly-rag --format markdown --overwrite
+telegram-export-cli list-profiles --json
+```
+
+- `chat` and `output` are optional. `output` follows the same rules as `--output`: relative paths resolve against the current directory and `~` expands to your home directory. `--chat` is still required when neither the profile nor the flag provides one.
+- `fields` accepts `"all"` or a duplicate-free array of the six metadata fields. Export resolution applies the canonical field order.
+- `max_tokens` must be at least 128 and implies chunking. `chunking: true` without `max_tokens` uses the configured budget; `chunking: false` with `max_tokens` is rejected. `--no-chunk` disables chunking even when the profile enables it.
+- `incremental` and `resume` are mutually exclusive. With no explicit `--incremental`, `--resume` or `--restart` flag, the profile selects the run mode. `--restart` starts a full export and overrides either profile mode.
+- `quiet`, `json_logs`, `overwrite` and `chunking` are defaults; the matching flags can still enable them.
+- Unknown keys, wrong types, unsupported `schema_version` values and invalid enums, dates or ranges fail with exit code 2 before connecting to Telegram. Errors name the exact field, for example `profiles.weekly-rag.format`.
+- The profile is resolved before the config file: flags override environment variables, environment variables override the profile, the profile overrides `config.json`, then built-in defaults apply.
+- A profile is provenance, not export identity. `hashSettings()` and resume/incremental matching are unchanged, so a profile and the equivalent flags produce the same data. The SHA-256 profile hash is stored in the state database, the `.meta.json` sidecar, SQLite `export_meta` and the chunk manifest, never in data rows. It covers the canonical profile object and its name, ignores `$schema` and the file path, is stable across object key order, and keeps array order as written.
 
 ### Environment
 
@@ -124,6 +173,7 @@ Defaults come from the config file written by the TUI. The precedence is flags, 
 |---|---|
 | `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Telegram API credentials. They override `credentials.json`. |
 | `TELEGRAM_EXPORT_STATE_DB` | State database path. The CLI and TUI share this state. |
+| `TELEGRAM_EXPORT_PROFILES` | Profiles file path. `--profiles` overrides it. |
 | `TELEGRAM_EXPORT_FORMAT` | `toon`, `jsonl`, `markdown` or `sqlite`. |
 | `TELEGRAM_EXPORT_THREADING` | `flat`, `nested` or `both`. |
 | `TELEGRAM_EXPORT_COMPRESSION` | `none` or `zstd`. |
@@ -143,7 +193,7 @@ With `--json-logs`, every stderr line is a standalone JSON object with an ISO ti
 {"status":"done","output":"/exports/release.jsonl","format":"jsonl","messages":1200,"bytes":1234567,"tokens":345678,"chunks":0,"export_id":"…","mode":"incremental","added":12,"skipped_edits":0}
 ```
 
-`mode` is `full` or `incremental`; `added` is the number of messages this run wrote, and `skipped_edits` counts edited messages that were left unchanged because edit history is not exported yet.
+`mode` is `full` or `incremental`; `added` is the number of messages this run wrote, and `skipped_edits` counts edited messages that were left unchanged because edit history is not exported yet. When a profile is used, the summary also includes `profile` and `profile_hash`; non-profile summaries do not add those keys.
 
 On error or cancellation, stdout stays empty and the error or cancellation event is written to stderr. `--quiet` suppresses human progress, but errors are still shown.
 
@@ -168,14 +218,14 @@ Single-file JSONL exports without compression and SQLite exports can be resumed.
 - Chunked and zstd-compressed outputs cannot be extended: the CLI exits 2 before connecting. `--incremental` cannot be combined with `--overwrite`, `--resume` or `--restart`.
 - Markdown has no machine-readable message ids, so its verification is limited to the state checkpoint and the existence of the file.
 
-The sidecar `<output>.meta.json` is updated only when a run actually adds messages. It keeps `schema_version: 1` and adds `mode` (`full` or `incremental`), `first_date` and `added`; existing readers can ignore the extra fields. `mode` and `first_message_date` are stored on every state row in schema version 2.
+The sidecar `<output>.meta.json` is updated only when a run actually adds messages. It keeps `schema_version: 1` and adds `mode` (`full` or `incremental`), `first_date`, `added` and `profile` (`{name, hash}` or `null`); existing readers can ignore the extra fields. `mode` and `first_message_date` are stored on every state row in schema version 3, together with nullable `profile_name` and `profile_hash`.
 
 ### Exit codes
 
 | Code | Meaning |
 |---:|---|
 | 0 | Success, `list-chats` finished, `--resume` found nothing to resume, or an incremental run found nothing new. |
-| 2 | Configuration or usage error: bad flags, environment, date, fields or topic; missing credentials; unknown or ambiguous chat; output or partial conflict; missing or unverifiable incremental base. |
+| 2 | Configuration or usage error: bad flags, environment, profile, date, fields or topic; missing credentials; unknown or ambiguous chat; output or partial conflict; missing or unverifiable incremental base. |
 | 3 | Authentication error: not signed in, or a fatal session error. Sign in once with `telegram-export`. |
 | 4 | Flood wait exhausted: Telegram asked the client to wait longer than it waits automatically. The partial output is kept. |
 | 5 | The export failed or was cancelled after it started. The partial output is kept. |
@@ -206,7 +256,7 @@ The Format screen explains what each format is best for:
 | **Markdown** | Reading and sharing | Readable transcript with bold senders, dates, message blocks and optional parent quotes. |
 | **SQLite** | Search, RAG and analysis | Single database with `messages`, a `messages_fts` full-text index and a `threads` view. |
 
-Single-file JSONL, TOON and Markdown exports also write `<output>.meta.json` next to the output with `schema_version` and export metadata. The sidecar also records `mode`, `first_date` and, for incremental runs, `added`; an incremental run that adds nothing leaves the sidecar untouched. Chunked exports record the schema version and export ID in `manifest.json`; SQLite stores them in `export_meta`.
+Single-file JSONL, TOON and Markdown exports also write `<output>.meta.json` next to the output with `schema_version` and export metadata. The sidecar also records `mode`, `first_date`, `added` and `profile`; an incremental run that adds nothing leaves the sidecar untouched. Chunked exports record the schema version and export ID in `manifest.json`, plus `profile_name`/`profile_hash` when a profile supplied defaults. SQLite stores profile provenance in `export_meta` only when a profile is used.
 
 Text formats can be compressed with **Zstandard**. Compression is not applied to SQLite. Unpack with:
 

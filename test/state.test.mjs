@@ -77,6 +77,8 @@ test("state store creates, updates and reopens an export", async () => {
       assert.equal(record.bytes, 0);
       assert.equal(record.tokens, 0);
       assert.equal(record.mode, "full");
+      assert.equal(record.profileName, null);
+      assert.equal(record.profileHash, null);
       assert.equal(record.firstMessageDate, null);
       assert.equal(record.chunkingEnabled, false);
       assert.equal(record.chunkManifestPath, null);
@@ -237,6 +239,8 @@ test("exports table contains the roadmap fields and lookup indexes", async () =>
         "field_set_hash",
         "settings_hash",
         "mode",
+        "profile_name",
+        "profile_hash",
         "schema_version",
         "status",
         "started_at",
@@ -444,7 +448,7 @@ test("incremental mode and first message date round-trip through the state store
   });
 });
 
-test("a v1 state database migrates to v2 and preserves rows", async () => {
+test("a v1 state database migrates to v3 and preserves rows", async () => {
   await withTempDir("telegram-export-state-migrate-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const db = new Database(path);
@@ -513,6 +517,8 @@ test("a v1 state database migrates to v2 and preserves rows", async () => {
       assert.equal(migrated?.lastMessageId, 5);
       assert.equal(migrated?.mode, "full");
       assert.equal(migrated?.firstMessageDate, null);
+      assert.equal(migrated?.profileName, null);
+      assert.equal(migrated?.profileHash, null);
       assert.equal(
         store.getLatestCompletedExport({
           chatId: "-1001",
@@ -535,6 +541,8 @@ test("a v1 state database migrates to v2 and preserves rows", async () => {
         .map((column) => column.name);
       assert.ok(columns.includes("mode"));
       assert.ok(columns.includes("first_message_date"));
+      assert.ok(columns.includes("profile_name"));
+      assert.ok(columns.includes("profile_hash"));
       assert.equal(
         check.prepare("SELECT COUNT(*) AS count FROM exports").get().count,
         1,
@@ -545,11 +553,148 @@ test("a v1 state database migrates to v2 and preserves rows", async () => {
   });
 });
 
+test("a v2 state database migrates to v3 and adds profile columns", async () => {
+  await withTempDir("telegram-export-state-migrate-v2-", async (dir) => {
+    const path = join(dir, "state.sqlite");
+    const db = new Database(path);
+    try {
+      db.exec(`
+        CREATE TABLE exports (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          export_id TEXT NOT NULL UNIQUE,
+          chat_id TEXT NOT NULL,
+          chat_title TEXT NOT NULL,
+          topic_id INTEGER,
+          output_path TEXT NOT NULL,
+          format TEXT NOT NULL,
+          threading TEXT NOT NULL,
+          compression TEXT NOT NULL,
+          chunking_enabled INTEGER NOT NULL,
+          field_set_hash TEXT NOT NULL,
+          settings_hash TEXT NOT NULL,
+          mode TEXT NOT NULL DEFAULT 'full',
+          schema_version INTEGER NOT NULL,
+          status TEXT NOT NULL CHECK (
+            status IN ('running', 'complete', 'cancelled', 'failed', 'abandoned')
+          ),
+          started_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          finished_at TEXT,
+          first_message_date TEXT,
+          last_message_id INTEGER,
+          last_message_date TEXT,
+          message_count INTEGER NOT NULL DEFAULT 0,
+          bytes INTEGER NOT NULL DEFAULT 0,
+          tokens INTEGER NOT NULL DEFAULT 0,
+          chunk_manifest_path TEXT,
+          error TEXT
+        );
+        CREATE TABLE messages_exported (
+          chat_id TEXT NOT NULL,
+          message_id INTEGER NOT NULL,
+          exported_at TEXT NOT NULL,
+          content_hash TEXT NOT NULL,
+          PRIMARY KEY (chat_id, message_id)
+        );
+      `);
+      db.prepare(
+        `INSERT INTO exports (
+           export_id, chat_id, chat_title, topic_id, output_path, format,
+           threading, compression, chunking_enabled, field_set_hash,
+           settings_hash, mode, schema_version, status, started_at, updated_at,
+           finished_at, first_message_date, last_message_id, last_message_date,
+           message_count, bytes, tokens
+         ) VALUES (
+           'v2-export', '-1002', 'V2 Group', 1, '/tmp/v2.jsonl',
+           'jsonl', 'flat', 'none', 0, 'field-hash', 'settings-hash',
+           'incremental', 1, 'complete', '2026-02-01T00:00:00.000Z',
+           '2026-02-01T00:01:00.000Z', '2026-02-01T00:01:00.000Z',
+           '2026-02-01T00:00:00.000Z', 9, '2026-02-01T00:00:09.000Z', 9,
+           900, 90
+         )`,
+      ).run();
+      db.pragma("user_version = 2");
+    } finally {
+      db.close();
+    }
+
+    const store = new StateStore(path);
+    try {
+      const migrated = store.getExport("v2-export");
+      assert.equal(migrated?.mode, "incremental");
+      assert.equal(migrated?.messageCount, 9);
+      assert.equal(migrated?.profileName, null);
+      assert.equal(migrated?.profileHash, null);
+      assert.equal(migrated?.firstMessageDate, "2026-02-01T00:00:00.000Z");
+    } finally {
+      store.close();
+    }
+
+    const check = new Database(path, { readonly: true });
+    try {
+      assert.equal(check.pragma("user_version", { simple: true }), STATE_SCHEMA_VERSION);
+      const columns = check
+        .prepare("PRAGMA table_info(exports)")
+        .all()
+        .map((column) => column.name);
+      assert.ok(columns.includes("profile_name"));
+      assert.ok(columns.includes("profile_hash"));
+      assert.equal(
+        check.prepare("SELECT COUNT(*) AS count FROM exports").get().count,
+        1,
+      );
+    } finally {
+      check.close();
+    }
+  });
+});
+
+test("profile provenance round-trips through the state store", async () => {
+  await withTempDir("telegram-export-state-profile-", async (dir) => {
+    const path = join(dir, "state.sqlite");
+    const store = new StateStore(path);
+    try {
+      const record = store.createExport(
+        exportInput({
+          outputPath: join(dir, "profile.jsonl"),
+          profileName: "weekly-rag",
+          profileHash: "a".repeat(64),
+        }),
+      );
+      assert.equal(record.profileName, "weekly-rag");
+      assert.equal(record.profileHash, "a".repeat(64));
+
+      const withoutProfile = store.createExport(
+        exportInput({ outputPath: join(dir, "plain.jsonl") }),
+      );
+      assert.equal(withoutProfile.profileName, null);
+      assert.equal(withoutProfile.profileHash, null);
+    } finally {
+      store.close();
+    }
+
+    const db = new Database(path, { readonly: true });
+    try {
+      const rows = db
+        .prepare(
+          "SELECT profile_name, profile_hash FROM exports ORDER BY id",
+        )
+        .all();
+      assert.deepEqual(rows, [
+        { profile_name: "weekly-rag", profile_hash: "a".repeat(64) },
+        { profile_name: null, profile_hash: null },
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+});
+
 test("a newer state database schema version is rejected", async () => {
   await withTempDir("telegram-export-state-version-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const db = new Database(path);
-    db.pragma("user_version = 3");
+    db.pragma("user_version = 4");
     db.close();
 
     assert.throws(

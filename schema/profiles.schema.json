@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "telegram-export profiles",
+  "description": "Named export defaults for telegram-export-cli. Runtime validation is implemented by src/core/profiles.ts; keep this schema in sync with it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "profiles"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional editor hint. Runtime validation ignores it."
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "profiles": {
+      "type": "object",
+      "additionalProperties": false,
+      "propertyNames": {
+        "minLength": 1
+      },
+      "patternProperties": {
+        "^.+$": {
+          "$ref": "#/$defs/profile"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "chat": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Group id, @username or title. Optional for settings-only profiles."
+        },
+        "output": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Output file or chunk folder. Relative paths resolve against the current directory; ~ expands to the home directory."
+        },
+        "format": {
+          "enum": ["toon", "jsonl", "markdown", "sqlite"]
+        },
+        "fields": {
+          "oneOf": [
+            {
+              "const": "all"
+            },
+            {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "id",
+                  "date",
+                  "sender_id",
+                  "sender_name",
+                  "reply_to_id",
+                  "edited_at"
+                ]
+              },
+              "uniqueItems": true
+            }
+          ],
+          "description": "\"all\" or a duplicate-free array of metadata fields. Arrays are applied in canonical field order when resolved."
+        },
+        "compression": {
+          "enum": ["none", "zstd"]
+        },
+        "threading": {
+          "enum": ["flat", "nested", "both"]
+        },
+        "topic": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "since": {
+          "type": "string",
+          "format": "date",
+          "description": "Inclusive UTC start date in YYYY-MM-DD format."
+        },
+        "until": {
+          "type": "string",
+          "format": "date",
+          "description": "Inclusive UTC end date in YYYY-MM-DD format. Must not be before since."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "overwrite": {
+          "type": "boolean"
+        },
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 128,
+          "description": "Chunking budget. Implies chunking unless chunking is false, which is an error."
+        },
+        "chunking": {
+          "type": "boolean",
+          "description": "Explicit chunking switch. false cannot be combined with max_tokens; true without max_tokens uses the configured budget."
+        },
+        "tokenizer": {
+          "enum": ["o200k", "cl100k", "claude", "gemini", "generic"]
+        },
+        "safety_margin": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50
+        },
+        "chunk_overlap": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "incremental": {
+          "type": "boolean"
+        },
+        "resume": {
+          "type": "boolean"
+        },
+        "quiet": {
+          "type": "boolean"
+        },
+        "json_logs": {
+          "type": "boolean"
+        }
+      },
+      "allOf": [
+        {
+          "not": {
+            "required": ["chunking", "max_tokens"],
+            "properties": {
+              "chunking": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "not": {
+            "required": ["incremental", "resume"],
+            "properties": {
+              "incremental": {
+                "const": true
+              },
+              "resume": {
+                "const": true
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

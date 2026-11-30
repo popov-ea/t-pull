@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 import { isValidDateString } from "../core/config.js";
+import { profileHash, type ExportProfile } from "../core/profiles.js";
 import {
   ALL_FIELDS,
   COMPRESSION_OPTIONS,
@@ -25,7 +26,7 @@ export class CliUsageError extends Error {
 }
 
 export interface ExportArgs {
-  chat: string;
+  chat?: string;
   output?: string;
   format?: ExportFormat;
   fields?: Field[];
@@ -46,6 +47,10 @@ export interface ExportArgs {
   incremental: boolean;
   jsonLogs: boolean;
   quiet: boolean;
+  /** Named profile to apply, resolved before options are merged. */
+  profile?: string;
+  /** Profiles file path. Defaults to TELEGRAM_EXPORT_PROFILES or profiles.json. */
+  profiles?: string;
 }
 
 export type ExportCommand =
@@ -57,6 +62,11 @@ export type ListChatsCommand =
   | { kind: "help" }
   | { kind: "version" }
   | { kind: "list"; json: boolean };
+
+export type ListProfilesCommand =
+  | { kind: "help" }
+  | { kind: "version" }
+  | { kind: "list-profiles"; json: boolean; profiles?: string };
 
 export interface ResolvedExportOptions {
   chat: string;
@@ -77,6 +87,8 @@ export interface ResolvedExportOptions {
   jsonLogs: boolean;
   quiet: boolean;
   outputDir: string;
+  /** Provenance only. It never participates in hashSettings(). */
+  profile?: { name: string; hash: string };
 }
 
 type OptionSpec = {
@@ -286,15 +298,31 @@ const EXPORT_OPTIONS: Record<string, OptionSpec> = {
   incremental: { type: "boolean" },
   "json-logs": { type: "boolean" },
   quiet: { type: "boolean" },
+  profile: { type: "string" },
+  profiles: { type: "string" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
 };
 
 function parseExportValues(values: RawValues): ExportArgs {
   const chat = trimString(stringValue(values, "chat"));
-  if (!chat) {
+
+  const profileValue = stringValue(values, "profile");
+  const profile =
+    profileValue === undefined ? undefined : trimString(profileValue);
+  if (profileValue !== undefined && !profile) {
+    throw new CliUsageError("Invalid --profile: the name is empty.");
+  }
+
+  const profilesValue = stringValue(values, "profiles");
+  const profiles =
+    profilesValue === undefined ? undefined : trimString(profilesValue);
+  if (profilesValue !== undefined && !profiles) {
+    throw new CliUsageError("Invalid --profiles: the path is empty.");
+  }
+  if (profiles !== undefined && profile === undefined) {
     throw new CliUsageError(
-      "Missing required option --chat <id|@username|title>.",
+      "--profiles requires --profile for the export command.",
     );
   }
 
@@ -445,6 +473,8 @@ function parseExportValues(values: RawValues): ExportArgs {
     incremental,
     jsonLogs: booleanValue(values, "json-logs"),
     quiet: booleanValue(values, "quiet"),
+    profile,
+    profiles,
   };
 }
 
@@ -472,6 +502,35 @@ export function parseListChatsCommand(args: readonly string[]): ListChatsCommand
     throw new CliUsageError(`Unexpected argument: ${positionals[0]}`);
   }
   return { kind: "list", json: booleanValue(values, "json") };
+}
+
+export function parseListProfilesCommand(
+  args: readonly string[],
+): ListProfilesCommand {
+  const { values, positionals } = parseStrict(args, {
+    json: { type: "boolean" },
+    profiles: { type: "string" },
+    help: { type: "boolean", short: "h" },
+    version: { type: "boolean", short: "v" },
+  });
+
+  if (booleanValue(values, "help")) return { kind: "help" };
+  if (booleanValue(values, "version")) return { kind: "version" };
+  if (positionals.length > 0) {
+    throw new CliUsageError(`Unexpected argument: ${positionals[0]}`);
+  }
+
+  const profilesValue = stringValue(values, "profiles");
+  const profiles =
+    profilesValue === undefined ? undefined : trimString(profilesValue);
+  if (profilesValue !== undefined && !profiles) {
+    throw new CliUsageError("Invalid --profiles: the path is empty.");
+  }
+  return {
+    kind: "list-profiles",
+    json: booleanValue(values, "json"),
+    profiles,
+  };
 }
 
 function readEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -522,20 +581,31 @@ function envOutputDir(env: NodeJS.ProcessEnv): string | undefined {
   return readEnv(env, "TELEGRAM_EXPORT_OUTPUT_DIR");
 }
 
+function profileFields(profile: ExportProfile | undefined): Field[] | undefined {
+  if (profile?.fields === undefined) return undefined;
+  if (profile.fields === "all") return [...ALL_FIELDS];
+  const selected = new Set(profile.fields);
+  // The TUI always writes fields in the canonical order, so profiles do too.
+  return ALL_FIELDS.filter((field) => selected.has(field));
+}
+
 /**
- * Applies the documented precedence: flags, then environment, then the config
- * file, then the built-in defaults already normalized by loadConfig().
+ * Applies the documented precedence: flags, then environment, then the named
+ * profile, then the config file, then the built-in defaults already normalized
+ * by loadConfig(). The profile is resolved before this function is called.
  *
- * This is deliberately a pure function of its inputs so config profiles can
- * supply a different base config later without changing the CLI flow.
+ * The profile only supplies defaults. It cannot bypass flag validation, and it
+ * is never part of hashSettings(): the profile hash is provenance, not export
+ * identity.
  */
 export function resolveExportOptions(
   args: ExportArgs,
   config: AppConfig,
   env: NodeJS.ProcessEnv,
+  profile?: ExportProfile,
 ): ResolvedExportOptions {
-  // Validate every environment value even when a flag overrides it: a broken
-  // environment is a configuration error the caller should see.
+  // Validate every environment value even when a flag or profile overrides it:
+  // a broken environment is a configuration error the caller should see.
   const fromEnv = {
     format: envFormat(env),
     compression: envCompression(env),
@@ -545,36 +615,67 @@ export function resolveExportOptions(
     outputDir: envOutputDir(env),
   };
 
-  const format = args.format ?? fromEnv.format ?? config.format;
-  const threading = args.threading ?? fromEnv.threading ?? config.threading;
-  const fields = args.fields ?? fromEnv.fields ?? config.fields;
+  const chat = args.chat ?? profile?.chat;
+  if (!chat) {
+    throw new CliUsageError(
+      "Missing required option --chat <id|@username|title>. Set chat in the " +
+        "selected profile or pass --chat.",
+    );
+  }
+
+  const output = args.output ?? profile?.output;
+  const format =
+    args.format ?? fromEnv.format ?? profile?.format ?? config.format;
+  const threading =
+    args.threading ??
+    fromEnv.threading ??
+    profile?.threading ??
+    config.threading;
+  const fields =
+    args.fields ?? fromEnv.fields ?? profileFields(profile) ?? config.fields;
 
   // Zstandard is not applied to SQLite. Normalize it to "none" so the state
   // hash and resume checks match an export configured through the TUI.
   const requestedCompression =
-    args.compression ?? fromEnv.compression ?? config.compression;
+    args.compression ??
+    fromEnv.compression ??
+    profile?.compression ??
+    config.compression;
   const compression: Compression =
     format === "sqlite" ? "none" : requestedCompression;
 
   const tokenProfile =
-    args.tokenizer ?? fromEnv.tokenizer ?? config.chunking.tokenProfile;
+    args.tokenizer ??
+    fromEnv.tokenizer ??
+    profile?.tokenizer ??
+    config.chunking.tokenProfile;
 
+  // max_tokens implies chunking; an explicit chunking value (from a profile)
+  // wins over that implication but never over a flag.
   const configuredEnabled = args.noChunk
     ? false
     : args.maxTokens !== undefined
       ? true
-      : config.chunking.enabled;
+      : profile?.chunking !== undefined
+        ? profile.chunking
+        : profile?.maxTokens !== undefined
+          ? true
+          : config.chunking.enabled;
   // SQLite is never chunked; the TUI stores chunking as disabled for it.
   const enabled = format === "sqlite" ? false : configuredEnabled;
 
-  const budget = args.maxTokens ?? config.chunking.budget;
+  const budget =
+    args.maxTokens ?? profile?.maxTokens ?? config.chunking.budget;
   if (!Number.isSafeInteger(budget) || budget < 128) {
     throw new CliUsageError(
       `Invalid configuration: chunking budget must be a whole number of at ` +
         `least 128 tokens (got ${String(budget)}).`,
     );
   }
-  const safetyMargin = args.safetyMargin ?? config.chunking.safetyMargin;
+  const safetyMargin =
+    args.safetyMargin ??
+    profile?.safetyMargin ??
+    config.chunking.safetyMargin;
   if (
     !Number.isInteger(safetyMargin) ||
     safetyMargin < 0 ||
@@ -586,7 +687,9 @@ export function resolveExportOptions(
     );
   }
   const overlapMessages =
-    args.chunkOverlap ?? config.chunking.overlapMessages;
+    args.chunkOverlap ??
+    profile?.chunkOverlap ??
+    config.chunking.overlapMessages;
   if (
     !Number.isInteger(overlapMessages) ||
     overlapMessages < 0 ||
@@ -606,45 +709,77 @@ export function resolveExportOptions(
     overlapMessages,
   };
 
-  if (args.incremental) {
-    if (args.maxTokens !== undefined) {
+  const since = args.since ?? profile?.since;
+  const until = args.until ?? profile?.until;
+  if (since !== undefined && until !== undefined && since > until) {
+    throw new CliUsageError(
+      `Invalid range: the start date ${since} is after the end date ${until}.`,
+    );
+  }
+
+  // Explicit mode flags beat the profile. --restart starts a full export even
+  // when the profile asks to resume or extend an existing output.
+  const explicitMode = args.incremental || args.resume || args.restart;
+  const incremental =
+    args.incremental || (!explicitMode && profile?.incremental === true);
+  const resume = args.resume || (!explicitMode && profile?.resume === true);
+  const restart = args.restart;
+  const overwrite = args.overwrite || profile?.overwrite === true;
+  const jsonLogs = args.jsonLogs || profile?.jsonLogs === true;
+  const quiet = args.quiet || profile?.quiet === true;
+
+  if (incremental && resume) {
+    throw new CliUsageError("--incremental and --resume cannot be combined.");
+  }
+  if (incremental && restart) {
+    throw new CliUsageError("--incremental and --restart cannot be combined.");
+  }
+  if (resume && restart) {
+    throw new CliUsageError("--resume and --restart cannot be combined.");
+  }
+  if (incremental && overwrite) {
+    throw new CliUsageError(
+      "Incremental exports cannot replace an existing output: remove " +
+        "overwrite from the profile or the --overwrite flag.",
+    );
+  }
+
+  if (incremental) {
+    if (chunking.enabled) {
       throw new CliUsageError(
-        "--incremental cannot be combined with --max-tokens: incremental " +
-          "exports apply only to single-file outputs.",
+        "Incremental exports cannot be chunked. Remove the chunking budget " +
+          "or pass --no-chunk.",
       );
     }
     if (compression !== "none") {
       throw new CliUsageError(
-        "--incremental is not supported for compressed exports. Use " +
-          "--compression none.",
-      );
-    }
-    if (chunking.enabled) {
-      throw new CliUsageError(
-        "--incremental is not supported for chunked exports. Remove " +
-          "--max-tokens or pass --no-chunk.",
+        "Incremental exports are not supported for compressed exports. Use " +
+          "compression none.",
       );
     }
   }
 
   return {
-    chat: args.chat,
-    output: args.output,
+    chat,
+    output,
     format,
     fields: [...fields],
     compression,
     threading,
-    topic: args.topic ?? null,
-    since: args.since,
-    until: args.until,
-    limit: args.limit,
-    overwrite: args.overwrite,
+    topic: args.topic ?? profile?.topic ?? null,
+    since,
+    until,
+    limit: args.limit ?? profile?.limit,
+    overwrite,
     chunking,
-    resume: args.resume,
-    restart: args.restart,
-    incremental: args.incremental,
-    jsonLogs: args.jsonLogs,
-    quiet: args.quiet,
+    resume,
+    restart,
+    incremental,
+    jsonLogs,
+    quiet,
     outputDir: fromEnv.outputDir ?? config.outputDir,
+    ...(profile
+      ? { profile: { name: profile.name, hash: profileHash(profile) } }
+      : {}),
   };
 }

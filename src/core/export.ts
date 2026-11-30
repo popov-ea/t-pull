@@ -82,6 +82,12 @@ export interface ExportRuntime {
    * The plan is produced by findIncrementalPlan().
    */
   incremental?: IncrementalPlan;
+  /**
+   * Provenance of the profile that supplied defaults for this run. It is
+   * recorded in state, sidecars and manifests, but never in data rows and
+   * never in hashSettings().
+   */
+  profile?: { name: string; hash: string };
 }
 
 interface ExportSidecar {
@@ -97,6 +103,7 @@ interface ExportSidecar {
   field_set_hash: string;
   settings_hash: string;
   mode: "full" | "incremental";
+  profile: { name: string; hash: string } | null;
   created_at: string;
   finished_at: string;
   status: "complete" | "cancelled" | "failed";
@@ -149,6 +156,7 @@ export async function runExport(
   const partialKind: PartialKind = chunked ? "directory" : "file";
   const resume = runtime?.resume;
   const incremental = runtime?.incremental;
+  const runProfile = runtime?.profile;
   const requestedSettingsHash = hashSettings(effectiveSettings);
   // For incremental runs the per-run --limit is a fetch cap, not part of the
   // output identity. The limit-free hash lets a run started with --limit 1 find
@@ -337,6 +345,9 @@ export async function runExport(
       field_set_hash: stateRecord.fieldSetHash,
       settings_hash: stateRecord.settingsHash,
       mode: incrementalMode ? "incremental" : "full",
+      profile: runProfile
+        ? { name: runProfile.name, hash: runProfile.hash }
+        : null,
       created_at: stateRecord.startedAt,
       finished_at: finishedAt,
       status,
@@ -543,6 +554,8 @@ export async function runExport(
             ? incrementalIdentityHash
             : requestedSettingsHash,
           mode: incrementalMode ? "incremental" : "full",
+          profileName: runProfile?.name ?? null,
+          profileHash: runProfile?.hash ?? null,
           schemaVersion: OUTPUT_SCHEMA_VERSION,
         });
       }
@@ -561,6 +574,9 @@ export async function runExport(
       counter,
       exportId: stateRecord.exportId,
       resume: resuming,
+      profile: runProfile
+        ? { name: runProfile.name, hash: runProfile.hash }
+        : undefined,
       baseTokens: incrementalMode ? incremental!.tokens : resume?.tokens ?? 0,
       baseMessageCount: incrementalMode
         ? incremental!.messageCount

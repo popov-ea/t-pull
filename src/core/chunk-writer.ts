@@ -69,6 +69,7 @@ export class ChunkedWriter implements Formatter {
   private totalNewMessages = 0;
   private totalOverlapMessages = 0;
   private exportId: string | undefined;
+  private profile: { readonly name: string; readonly hash: string } | undefined;
 
   constructor(
     private readonly settings: ExportSettings,
@@ -97,6 +98,7 @@ export class ChunkedWriter implements Formatter {
     // The chunk writer is configured in its constructor; init only creates the
     // output directory and remembers the export identity for the manifest.
     this.exportId = context.exportId;
+    this.profile = context.profile;
     await mkdir(this.partialDir);
   }
 
@@ -273,6 +275,12 @@ export class ChunkedWriter implements Formatter {
     const manifest: ExportManifest = {
       schema_version: OUTPUT_SCHEMA_VERSION,
       export_id: this.exportId,
+      ...(this.profile
+        ? {
+            profile_name: this.profile.name,
+            profile_hash: this.profile.hash,
+          }
+        : {}),
       status,
       export: {
         group_id: this.settings.group.id,

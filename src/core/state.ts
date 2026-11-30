@@ -43,6 +43,9 @@ export interface CreateExportInput {
   fieldSetHash: string;
   settingsHash: string;
   mode?: ExportMode;
+  /** Provenance of the profile used to produce this export, when any. */
+  profileName?: string | null;
+  profileHash?: string | null;
   schemaVersion?: number;
   startedAt?: string;
 }
@@ -61,6 +64,8 @@ export interface ExportStateRecord {
   readonly fieldSetHash: string;
   readonly settingsHash: string;
   readonly mode: ExportMode;
+  readonly profileName: string | null;
+  readonly profileHash: string | null;
   readonly schemaVersion: number;
   readonly status: StateExportStatus;
   readonly startedAt: string;
@@ -154,6 +159,8 @@ interface ExportRow {
   field_set_hash: string;
   settings_hash: string;
   mode: string;
+  profile_name: string | null;
+  profile_hash: string | null;
   schema_version: number;
   status: string;
   started_at: string;
@@ -297,6 +304,8 @@ export class StateStore {
           field_set_hash TEXT NOT NULL,
           settings_hash TEXT NOT NULL,
           mode TEXT NOT NULL DEFAULT 'full',
+          profile_name TEXT,
+          profile_hash TEXT,
           schema_version INTEGER NOT NULL,
           status TEXT NOT NULL CHECK (
             status IN ('running', 'complete', 'cancelled', 'failed', 'abandoned')
@@ -343,11 +352,13 @@ export class StateStore {
   }
 
   /**
-   * v1 -> v2 adds the incremental-export bookkeeping columns. Existing rows are
-   * preserved and default to a full export with an unknown first date.
+   * v1 -> v2 adds the incremental-export bookkeeping columns; v2 -> v3 adds
+   * optional profile provenance. A v1 database takes both steps in one
+   * transaction. Existing rows are preserved; legacy rows get mode 'full',
+   * an unknown first date and no profile.
    */
   private migrateSchema(fromVersion: number): void {
-    if (fromVersion !== 1) {
+    if (fromVersion !== 1 && fromVersion !== 2) {
       throw new Error(
         `State database schema version ${fromVersion} cannot be migrated to ` +
           `${STATE_SCHEMA_VERSION}: ${this.path}`,
@@ -376,16 +387,17 @@ export class StateStore {
           }>
         ).map((column) => column.name),
       );
-      if (!columns.has("mode")) {
-        this.db.exec(
-          "ALTER TABLE exports ADD COLUMN mode TEXT NOT NULL DEFAULT 'full'",
-        );
-      }
-      if (!columns.has("first_message_date")) {
-        this.db.exec(
-          "ALTER TABLE exports ADD COLUMN first_message_date TEXT",
-        );
-      }
+      const addColumn = (name: string, definition: string): void => {
+        if (columns.has(name)) return;
+        this.db.exec(`ALTER TABLE exports ADD COLUMN ${definition}`);
+        columns.add(name);
+      };
+
+      addColumn("mode", "mode TEXT NOT NULL DEFAULT 'full'");
+      addColumn("first_message_date", "first_message_date TEXT");
+      addColumn("profile_name", "profile_name TEXT");
+      addColumn("profile_hash", "profile_hash TEXT");
+
       this.db.pragma(`user_version = ${STATE_SCHEMA_VERSION}`);
     });
     migrate();
@@ -399,11 +411,11 @@ export class StateStore {
       INSERT INTO exports (
         export_id, chat_id, chat_title, topic_id, output_path, format, threading,
         compression, chunking_enabled, field_set_hash, settings_hash, mode,
-        schema_version, status, started_at, updated_at
+        profile_name, profile_hash, schema_version, status, started_at, updated_at
       ) VALUES (
         @exportId, @chatId, @chatTitle, @topicId, @outputPath, @format, @threading,
         @compression, @chunkingEnabled, @fieldSetHash, @settingsHash, @mode,
-        @schemaVersion, 'running', @startedAt, @startedAt
+        @profileName, @profileHash, @schemaVersion, 'running', @startedAt, @startedAt
       )
     `);
 
@@ -420,6 +432,8 @@ export class StateStore {
       fieldSetHash: input.fieldSetHash,
       settingsHash: input.settingsHash,
       mode: input.mode ?? "full",
+      profileName: input.profileName ?? null,
+      profileHash: input.profileHash ?? null,
       schemaVersion,
       startedAt,
     });
@@ -736,6 +750,8 @@ export class StateStore {
       fieldSetHash: row.field_set_hash,
       settingsHash: row.settings_hash,
       mode: (row.mode as ExportMode | undefined) ?? "full",
+      profileName: row.profile_name ?? null,
+      profileHash: row.profile_hash ?? null,
       schemaVersion: row.schema_version,
       status: row.status as StateExportStatus,
       startedAt: row.started_at,

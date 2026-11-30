@@ -1009,7 +1009,7 @@ test("CLI rejects incremental combinations before connecting", async () => {
   });
 });
 
-test("initial incremental state rows use the v2 schema", async () => {
+test("initial incremental state rows use the current schema", async () => {
   await withTempDir("telegram-export-incremental-schema-", async ({ dir, statePath }) => {
     const output = join(dir, "schema.jsonl");
     const settings = settingsFor(output);

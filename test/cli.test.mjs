@@ -10,8 +10,14 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { Api } from "teleproto";
 import { runCli } from "../dist/cli/headless.js";
+import {
+  loadProfilesFile,
+  profileHash,
+  resolveProfile,
+} from "../dist/core/profiles.js";
 import { StateStore } from "../dist/core/state.js";
 import { ALL_FIELDS } from "../dist/core/types.js";
 import { buildConversation } from "./golden-fixture.mjs";
@@ -20,6 +26,7 @@ import { buildConversation } from "./golden-fixture.mjs";
 for (const key of [
   "TELEGRAM_API_ID",
   "TELEGRAM_API_HASH",
+  "TELEGRAM_EXPORT_PROFILES",
   "TELEGRAM_EXPORT_FORMAT",
   "TELEGRAM_EXPORT_THREADING",
   "TELEGRAM_EXPORT_COMPRESSION",
@@ -162,6 +169,23 @@ async function withTempState(prefix, run) {
     else process.env.TELEGRAM_EXPORT_STATE_DB = previous;
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+async function writeProfilesFile(dir, profiles, name = "profiles.json") {
+  const path = join(dir, name);
+  await writeFile(
+    path,
+    `${JSON.stringify(
+      {
+        $schema: "./profiles.schema.json",
+        schema_version: 1,
+        profiles,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  return path;
 }
 
 function idsFrom(content) {
@@ -844,5 +868,465 @@ test("environment defaults are applied and invalid values name the variable", as
     } finally {
       delete process.env.TELEGRAM_EXPORT_FORMAT;
     }
+  });
+});
+
+test("--profile supplies chat/output and records provenance without touching data", async () => {
+  await withTempState("telegram-export-cli-profile-", async ({ dir, statePath }) => {
+    const profilePath = await writeProfilesFile(dir, {
+      weekly: {
+        chat: "-1001",
+        output: "./weekly.jsonl",
+        format: "jsonl",
+        fields: "all",
+        threading: "flat",
+      },
+    });
+    const output = join(dir, "weekly.jsonl");
+    const result = await invoke(
+      ["export", "--profile", "weekly", "--profiles", profilePath],
+      { dir, service: makeService() },
+    );
+    assert.equal(result.code, 0);
+    assert.equal(result.stdout, "");
+
+    const golden = await readFile(
+      new URL("./golden/jsonl-flat.jsonl", import.meta.url),
+      "utf8",
+    );
+    assert.equal(await readFile(output, "utf8"), golden);
+
+    const expected = resolveProfile(
+      await loadProfilesFile(profilePath),
+      "weekly",
+    );
+    const meta = JSON.parse(await readFile(`${output}.meta.json`, "utf8"));
+    assert.deepEqual(meta.profile, {
+      name: "weekly",
+      hash: expected.hash,
+    });
+    assert.match(expected.hash, /^[0-9a-f]{64}$/);
+    assert.equal(profileHash(expected.profile), expected.hash);
+
+    const db = new Database(statePath, { readonly: true });
+    try {
+      const row = db
+        .prepare("SELECT * FROM exports ORDER BY id DESC LIMIT 1")
+        .get();
+      assert.equal(row.profile_name, "weekly");
+      assert.equal(row.profile_hash, expected.hash);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+test("flags override profile values and environment overrides the profile", async () => {
+  await withTempState("telegram-export-cli-profile-precedence-", async ({ dir }) => {
+    const profilePath = await writeProfilesFile(dir, {
+      weekly: {
+        chat: "missing-chat",
+        output: "./profile.jsonl",
+        format: "markdown",
+        fields: ["id"],
+        quiet: true,
+      },
+    });
+
+    const flaggedOutput = join(dir, "flag.jsonl");
+    const flagged = await invoke(
+      [
+        "export",
+        "--profile",
+        "weekly",
+        "--profiles",
+        profilePath,
+        "--chat",
+        "-1001",
+        "--output",
+        flaggedOutput,
+        "--format",
+        "jsonl",
+      ],
+      { dir, service: makeService() },
+    );
+    assert.equal(flagged.code, 0);
+    assert.ok((await readFile(flaggedOutput, "utf8")).startsWith("{"));
+    await assert.rejects(readFile(join(dir, "profile.jsonl")));
+
+    const envOutput = join(dir, "env-over-profile.jsonl");
+    process.env.TELEGRAM_EXPORT_FORMAT = "jsonl";
+    try {
+      const fromEnv = await invoke(
+        [
+          "export",
+          "--profile",
+          "weekly",
+          "--profiles",
+          profilePath,
+          "--chat",
+          "-1001",
+          "--output",
+          envOutput,
+        ],
+        { dir, service: makeService() },
+      );
+      assert.equal(fromEnv.code, 0);
+      assert.ok((await readFile(envOutput, "utf8")).startsWith("{"));
+    } finally {
+      delete process.env.TELEGRAM_EXPORT_FORMAT;
+    }
+  });
+});
+
+test("profile overwrite, quiet, json_logs and --no-chunk defaults work", async () => {
+  await withTempState("telegram-export-cli-profile-defaults-", async ({ dir }) => {
+    const overwriteOutput = join(dir, "overwrite.jsonl");
+    await writeFile(overwriteOutput, "keep me\n");
+    const overwritePath = await writeProfilesFile(dir, {
+      replace: {
+        chat: "-1001",
+        output: "./overwrite.jsonl",
+        format: "jsonl",
+        overwrite: true,
+      },
+    });
+    const replaced = await invoke(
+      ["export", "--profile", "replace", "--profiles", overwritePath],
+      { dir, service: makeService() },
+    );
+    assert.equal(replaced.code, 0);
+    assert.ok((await readFile(overwriteOutput, "utf8")).startsWith("{"));
+
+    const quietPath = await writeProfilesFile(dir, {
+      silent: {
+        chat: "-1001",
+        output: "./silent.jsonl",
+        format: "jsonl",
+        quiet: true,
+      },
+    });
+    const quiet = await invoke(
+      ["export", "--profile", "silent", "--profiles", quietPath],
+      { dir, service: makeService() },
+    );
+    assert.equal(quiet.code, 0);
+    assert.doesNotMatch(quiet.stderr, /Progress:/);
+
+    const jsonPath = await writeProfilesFile(dir, {
+      logs: {
+        chat: "-1001",
+        output: "./logs.jsonl",
+        format: "jsonl",
+        json_logs: true,
+      },
+    });
+    const logged = await invoke(
+      ["export", "--profile", "logs", "--profiles", jsonPath],
+      { dir, service: makeService() },
+    );
+    assert.equal(logged.code, 0);
+    const summary = JSON.parse(logged.stdout.trim());
+    assert.equal(summary.status, "done");
+    assert.equal(summary.profile, "logs");
+    const expected = resolveProfile(await loadProfilesFile(jsonPath), "logs");
+    assert.equal(summary.profile_hash, expected.hash);
+
+    const noChunkPath = await writeProfilesFile(dir, {
+      chunked: {
+        chat: "-1001",
+        output: "./nochunk.jsonl",
+        format: "jsonl",
+        max_tokens: 128,
+      },
+    });
+    const single = await invoke(
+      [
+        "export",
+        "--profile",
+        "chunked",
+        "--profiles",
+        noChunkPath,
+        "--no-chunk",
+      ],
+      { dir, service: makeService() },
+    );
+    assert.equal(single.code, 0);
+    assert.equal((await stat(join(dir, "nochunk.jsonl"))).isFile(), true);
+  });
+});
+
+test("profile errors exit 2 before connecting to Telegram", async () => {
+  await withTempState("telegram-export-cli-profile-errors-", async ({ dir }) => {
+    const validPath = await writeProfilesFile(dir, {
+      known: { chat: "-1001", format: "jsonl" },
+      "settings-only": { format: "jsonl" },
+    });
+    const malformedPath = join(dir, "malformed.json");
+    await writeFile(malformedPath, '{"schema_version": 1, "profiles": {');
+    const invalidPath = await writeProfilesFile(
+      dir,
+      { bad: { format: "xml" } },
+      "invalid.json",
+    );
+
+    let created = 0;
+    const run = (argv) =>
+      invoke(argv, {
+        dir,
+        createService: async () => {
+          created += 1;
+          return makeService();
+        },
+      });
+
+    const cases = [
+      [
+        ["export", "--profile", "missing", "--profiles", validPath],
+        /not found|Available profiles/i,
+      ],
+      [
+        [
+          "export",
+          "--profile",
+          "known",
+          "--profiles",
+          join(dir, "missing-profiles.json"),
+        ],
+        /not found/i,
+      ],
+      [
+        ["export", "--profile", "known", "--profiles", malformedPath],
+        /not valid JSON/i,
+      ],
+      [
+        ["export", "--profile", "settings-only", "--profiles", validPath],
+        /chat/i,
+      ],
+      [
+        ["export", "--profile", "bad", "--profiles", invalidPath],
+        /profiles\.bad\.format/,
+      ],
+    ];
+
+    for (const [argv, pattern] of cases) {
+      const result = await run(argv);
+      assert.equal(result.code, 2, argv.join(" "));
+      assert.equal(created, 0, argv.join(" "));
+      assert.match(result.stderr, pattern);
+    }
+  });
+});
+
+test("list-profiles prints JSON or a human table and tolerates a missing file", async () => {
+  await withTempState("telegram-export-cli-profiles-list-", async ({ dir }) => {
+    const profilePath = await writeProfilesFile(dir, {
+      beta: { chat: "@beta", format: "markdown", resume: true },
+      alpha: {
+        chat: "-1001",
+        output: "./alpha.jsonl",
+        format: "jsonl",
+        incremental: true,
+      },
+    });
+
+    const json = await invoke(
+      ["list-profiles", "--json", "--profiles", profilePath],
+      { dir },
+    );
+    assert.equal(json.code, 0);
+    assert.equal(json.stderr, "");
+    const rows = JSON.parse(json.stdout);
+    assert.deepEqual(
+      rows.map((row) => row.name),
+      ["alpha", "beta"],
+    );
+    assert.equal(rows[0].chat, "-1001");
+    assert.equal(rows[0].output, "./alpha.jsonl");
+    assert.equal(rows[0].format, "jsonl");
+    assert.equal(rows[0].mode, "incremental");
+    assert.match(rows[0].hash, /^[0-9a-f]{64}$/);
+    assert.equal(rows[1].mode, "resume");
+    assert.equal(
+      rows[0].hash,
+      resolveProfile(await loadProfilesFile(profilePath), "alpha").hash,
+    );
+
+    const human = await invoke(["list-profiles", "--profiles", profilePath], {
+      dir,
+    });
+    assert.equal(human.code, 0);
+    assert.equal(human.stdout, "");
+    assert.match(human.stderr, /alpha/);
+    assert.match(human.stderr, /beta/);
+    assert.match(human.stderr, /incremental/);
+    assert.match(human.stderr, /resume/);
+
+    process.env.TELEGRAM_EXPORT_PROFILES = profilePath;
+    try {
+      const fromEnv = await invoke(["list-profiles", "--json"], { dir });
+      assert.equal(fromEnv.code, 0);
+      assert.equal(JSON.parse(fromEnv.stdout).length, 2);
+    } finally {
+      delete process.env.TELEGRAM_EXPORT_PROFILES;
+    }
+
+    const missing = await invoke(
+      [
+        "list-profiles",
+        "--json",
+        "--profiles",
+        join(dir, "no-such-profiles.json"),
+      ],
+      { dir },
+    );
+    assert.equal(missing.code, 0);
+    assert.deepEqual(JSON.parse(missing.stdout), []);
+    assert.equal(missing.stderr, "");
+
+    const malformed = await invoke(
+      [
+        "list-profiles",
+        "--json",
+        "--profiles",
+        await (async () => {
+          const path = join(dir, "broken-profiles.json");
+          await writeFile(path, "not json");
+          return path;
+        })(),
+      ],
+      { dir },
+    );
+    assert.equal(malformed.code, 2);
+    assert.match(malformed.stderr, /not valid JSON/);
+  });
+});
+
+test("profile.incremental drives an incremental run", async () => {
+  await withTempState("telegram-export-cli-profile-incremental-", async ({ dir }) => {
+    const messages = buildConversation();
+    const output = join(dir, "incremental.jsonl");
+    const first = await invoke(
+      [
+        "export",
+        "--chat",
+        "-1001",
+        "--output",
+        output,
+        "--format",
+        "jsonl",
+        "--fields",
+        "all",
+        "--threading",
+        "flat",
+      ],
+      { dir, service: makeService({ messages }) },
+    );
+    assert.equal(first.code, 0);
+    assert.deepEqual(idsFrom(await readFile(output, "utf8")), [1, 2, 3, 4, 5]);
+
+    const extra = new Api.Message({
+      id: 6,
+      date: 1768471200 + 5 * 60,
+      message: "Sixth message",
+    });
+    const profilePath = await writeProfilesFile(dir, {
+      incremental: {
+        chat: "-1001",
+        output: "./incremental.jsonl",
+        format: "jsonl",
+        fields: "all",
+        threading: "flat",
+        incremental: true,
+      },
+    });
+    const second = await invoke(
+      [
+        "export",
+        "--profile",
+        "incremental",
+        "--profiles",
+        profilePath,
+        "--json-logs",
+      ],
+      { dir, service: makeService({ messages: [...messages, extra] }) },
+    );
+    assert.equal(second.code, 0);
+    const summary = JSON.parse(second.stdout.trim());
+    assert.equal(summary.mode, "incremental");
+    assert.equal(summary.added, 1);
+    assert.equal(summary.profile, "incremental");
+    assert.deepEqual(idsFrom(await readFile(output, "utf8")), [1, 2, 3, 4, 5, 6]);
+  });
+});
+
+test("profile.resume continues an interrupted export", async () => {
+  await withTempState("telegram-export-cli-profile-resume-", async ({ dir }) => {
+    const messages = buildConversation();
+    const output = join(dir, "resume-profile.jsonl");
+    const controllerRef = { current: null };
+    const firstService = makeService({
+      messages,
+      onMessage(index) {
+        if (index === 3) controllerRef.current?.abort();
+      },
+    });
+
+    const originalCancel = StateStore.prototype.cancelExport;
+    StateStore.prototype.cancelExport = () => {
+      throw new Error("simulated process death");
+    };
+    let interrupted;
+    try {
+      interrupted = await invoke(
+        [
+          "export",
+          "--chat",
+          "-1001",
+          "--output",
+          output,
+          "--format",
+          "jsonl",
+          "--fields",
+          "all",
+          "--threading",
+          "flat",
+        ],
+        {
+          dir,
+          service: firstService,
+          createAbortController() {
+            const controller = new AbortController();
+            controllerRef.current = controller;
+            return controller;
+          },
+        },
+      );
+    } finally {
+      StateStore.prototype.cancelExport = originalCancel;
+    }
+    assert.equal(interrupted.code, 5);
+
+    const profilePath = await writeProfilesFile(dir, {
+      resume: {
+        chat: "-1001",
+        output: "./resume-profile.jsonl",
+        format: "jsonl",
+        fields: "all",
+        threading: "flat",
+        resume: true,
+      },
+    });
+    const resumed = await invoke(
+      ["export", "--profile", "resume", "--profiles", profilePath],
+      { dir, service: makeService({ messages }) },
+    );
+    assert.equal(resumed.code, 0);
+
+    const golden = await readFile(
+      new URL("./golden/jsonl-flat.jsonl", import.meta.url),
+      "utf8",
+    );
+    assert.equal(await readFile(output, "utf8"), golden);
   });
 });

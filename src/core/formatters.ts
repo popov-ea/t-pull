@@ -59,6 +59,12 @@ export interface FormatterContext {
   readonly baseTokens?: number;
   readonly baseMessageCount?: number;
   /**
+   * Provenance of the profile that supplied defaults for this run. It is
+   * written only to metadata stores (SQLite export_meta, chunk manifest), never
+   * to data rows.
+   */
+  readonly profile?: { readonly name: string; readonly hash: string };
+  /**
    * Extends a finished output in place. JSONL appends to the final file,
    * Markdown and TOON stage new records and merge at finalize, and SQLite
    * writes into the final database.
@@ -602,6 +608,7 @@ class SqliteFormatter implements Formatter {
   private settings!: ExportSettings;
   private counter!: TokenCounter;
   private exportId: string | undefined;
+  private profile: { readonly name: string; readonly hash: string } | undefined;
   private baseTokens = 0;
   private baseMessageCount = 0;
   private resumed = false;
@@ -620,6 +627,7 @@ class SqliteFormatter implements Formatter {
     this.settings = context.settings;
     this.counter = context.counter;
     this.exportId = context.exportId;
+    this.profile = context.profile;
     this.resumed = context.resume === true;
     this.incremental = context.incremental !== undefined;
     this.baseTokens =
@@ -755,6 +763,12 @@ class SqliteFormatter implements Formatter {
       safety_margin: String(this.settings.chunking.safetyMargin),
     };
     if (this.exportId) meta.export_id = this.exportId;
+    // Provenance is set only when this run used a profile. A run without one
+    // leaves existing keys untouched instead of deleting them.
+    if (this.profile) {
+      meta.profile_name = this.profile.name;
+      meta.profile_hash = this.profile.hash;
+    }
     const write = this.db.transaction(() => {
       for (const [key, value] of Object.entries(meta)) this.insertMeta!.run(key, value);
     });

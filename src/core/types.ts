@@ -406,6 +406,8 @@ export interface ChunkManifestEntry {
 export interface ExportManifest {
   schema_version: 1;
   export_id?: string;
+  profile_name?: string;
+  profile_hash?: string;
   status: ExportManifestStatus;
   export: {
     group_id: string;

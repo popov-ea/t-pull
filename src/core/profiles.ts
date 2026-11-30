@@ -1,0 +1,642 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { CONFIG_DIR, expandPath, isValidDateString } from "./config.js";
+import {
+  ALL_FIELDS,
+  COMPRESSION_OPTIONS,
+  FORMAT_OPTIONS,
+  THREADING_OPTIONS,
+  TOKEN_PROFILE_OPTIONS,
+  type Compression,
+  type ExportFormat,
+  type Field,
+  type ThreadingMode,
+  type TokenProfile,
+} from "./types.js";
+
+export const PROFILES_SCHEMA_VERSION = 1 as const;
+export const DEFAULT_PROFILES_PATH = join(CONFIG_DIR, "profiles.json");
+
+/** One named profile as written in profiles.json. */
+export interface ExportProfile {
+  /**
+   * Profile name. It is not a key inside the profile object: the loader copies
+   * it from the `profiles` map key so a resolved profile is self-describing.
+   */
+  readonly name: string;
+  readonly chat?: string;
+  readonly output?: string;
+  readonly format?: ExportFormat;
+  readonly fields?: "all" | Field[];
+  readonly compression?: Compression;
+  readonly threading?: ThreadingMode;
+  readonly topic?: number;
+  readonly since?: string;
+  readonly until?: string;
+  readonly limit?: number;
+  readonly overwrite?: boolean;
+  readonly maxTokens?: number;
+  /** Explicit chunking switch. max_tokens without this implies enabled. */
+  readonly chunking?: boolean;
+  readonly tokenizer?: TokenProfile;
+  readonly safetyMargin?: number;
+  readonly chunkOverlap?: number;
+  readonly incremental?: boolean;
+  readonly resume?: boolean;
+  readonly quiet?: boolean;
+  readonly jsonLogs?: boolean;
+}
+
+export interface ProfilesFile {
+  readonly schemaVersion: typeof PROFILES_SCHEMA_VERSION;
+  readonly profiles: Readonly<Record<string, ExportProfile>>;
+  /** Path or test label used in error messages. */
+  readonly source: string;
+}
+
+/**
+ * A profile with its provenance hash. The setting fields are flattened for
+ * convenience and also exposed as `profile`, the exact validated object.
+ */
+export interface ResolvedProfile extends ExportProfile {
+  readonly hash: string;
+  readonly profile: ExportProfile;
+}
+
+export type ProfileErrorReason = "missing" | "invalid";
+
+export class ProfileError extends Error {
+  constructor(
+    message: string,
+    readonly source: string,
+    readonly path?: string,
+    readonly reason: ProfileErrorReason = "invalid",
+  ) {
+    super(message);
+    this.name = "ProfileError";
+  }
+}
+
+export function emptyProfilesFile(source = "<profiles>"): ProfilesFile {
+  const file = {
+    schemaVersion: PROFILES_SCHEMA_VERSION,
+    profiles: Object.freeze({}),
+  } as ProfilesFile;
+  Object.defineProperty(file, "source", {
+    value: source,
+    enumerable: false,
+  });
+  return file;
+}
+
+/**
+ * Resolves the profiles file path. Explicit paths (the CLI flag) win over
+ * TELEGRAM_EXPORT_PROFILES, which wins over the default config location.
+ * Relative paths are resolved against cwd and `~` expands to the home dir.
+ */
+export function resolveProfilesPath(
+  explicit?: string,
+  cwd: string = process.cwd(),
+): string {
+  const fromEnv = process.env.TELEGRAM_EXPORT_PROFILES?.trim();
+  const requested = explicit?.trim() || fromEnv;
+  return requested ? expandPath(requested, cwd) : DEFAULT_PROFILES_PATH;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export async function loadProfilesFile(
+  path: string = resolveProfilesPath(),
+): Promise<ProfilesFile> {
+  const source = path;
+  let content: string;
+  try {
+    content = await readFile(source, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new ProfileError(
+        `Profiles file not found: ${source}`,
+        source,
+        undefined,
+        "missing",
+      );
+    }
+    throw new ProfileError(
+      `Could not read the profiles file ${source}: ${errorMessage(error)}`,
+      source,
+    );
+  }
+
+  let value: unknown;
+  try {
+    value = JSON.parse(content) as unknown;
+  } catch (error) {
+    throw new ProfileError(
+      `Profiles file ${source} is not valid JSON: ${errorMessage(error)}`,
+      source,
+    );
+  }
+  return validateProfilesFile(value, source);
+}
+
+/**
+ * Parses an already-decoded JSON value. Strings are accepted too, so tests can
+ * exercise the JSON parse error without touching the filesystem.
+ */
+export function parseProfilesFile(
+  value: unknown,
+  source = "<profiles>",
+): ProfilesFile {
+  if (typeof value !== "string") return validateProfilesFile(value, source);
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(value) as unknown;
+  } catch (error) {
+    throw new ProfileError(
+      `Profiles file ${source} is not valid JSON: ${errorMessage(error)}`,
+      source,
+    );
+  }
+  return validateProfilesFile(decoded, source);
+}
+
+const TOP_LEVEL_KEYS = ["$schema", "schema_version", "profiles"] as const;
+
+const PROFILE_KEYS = [
+  "chat",
+  "output",
+  "format",
+  "fields",
+  "compression",
+  "threading",
+  "topic",
+  "since",
+  "until",
+  "limit",
+  "overwrite",
+  "max_tokens",
+  "chunking",
+  "tokenizer",
+  "safety_margin",
+  "chunk_overlap",
+  "incremental",
+  "resume",
+  "quiet",
+  "json_logs",
+] as const;
+
+type PlainObject = Record<string, unknown>;
+
+function isPlainObject(value: unknown): value is PlainObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function describeValue(value: unknown): string {
+  if (typeof value === "string") return JSON.stringify(value);
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "an array";
+  return `${typeof value} ${JSON.stringify(value)}`;
+}
+
+function fail(
+  source: string,
+  path: string,
+  message: string,
+): never {
+  throw new ProfileError(`${source}: ${path}: ${message}`, source, path);
+}
+
+function optionalString(
+  raw: PlainObject,
+  key: string,
+  path: string,
+  source: string,
+): string | undefined {
+  if (!Object.hasOwn(raw, key)) return undefined;
+  const value = raw[key];
+  if (typeof value !== "string") {
+    fail(source, `${path}.${key}`, `expected a string (got ${describeValue(value)}).`);
+  }
+  if (!value.trim()) {
+    fail(source, `${path}.${key}`, "expected a non-empty string.");
+  }
+  return value;
+}
+
+function optionalBoolean(
+  raw: PlainObject,
+  key: string,
+  path: string,
+  source: string,
+): boolean | undefined {
+  if (!Object.hasOwn(raw, key)) return undefined;
+  const value = raw[key];
+  if (typeof value !== "boolean") {
+    fail(
+      source,
+      `${path}.${key}`,
+      `expected a boolean (got ${describeValue(value)}).`,
+    );
+  }
+  return value;
+}
+
+function optionalInteger(
+  raw: PlainObject,
+  key: string,
+  path: string,
+  source: string,
+  minimum: number,
+  maximum?: number,
+): number | undefined {
+  if (!Object.hasOwn(raw, key)) return undefined;
+  const value = raw[key];
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+    fail(
+      source,
+      `${path}.${key}`,
+      `expected a whole number (got ${describeValue(value)}).`,
+    );
+  }
+  if (value < minimum || (maximum !== undefined && value > maximum)) {
+    const range =
+      maximum === undefined
+        ? `at least ${minimum}`
+        : `between ${minimum} and ${maximum}`;
+    fail(
+      source,
+      `${path}.${key}`,
+      `expected a whole number ${range} (got ${value}).`,
+    );
+  }
+  return value;
+}
+
+function optionalEnum<T extends string>(
+  raw: PlainObject,
+  key: string,
+  path: string,
+  source: string,
+  allowed: readonly T[],
+): T | undefined {
+  if (!Object.hasOwn(raw, key)) return undefined;
+  const value = raw[key];
+  if (typeof value !== "string" || !allowed.includes(value as T)) {
+    fail(
+      source,
+      `${path}.${key}`,
+      `expected one of: ${allowed.join(", ")} (got ${describeValue(value)}).`,
+    );
+  }
+  return value as T;
+}
+
+function optionalFields(
+  raw: PlainObject,
+  path: string,
+  source: string,
+): "all" | Field[] | undefined {
+  if (!Object.hasOwn(raw, "fields")) return undefined;
+  const value = raw.fields;
+  if (value === "all") return "all";
+  if (!Array.isArray(value)) {
+    fail(
+      source,
+      `${path}.fields`,
+      `expected "all" or an array of fields (got ${describeValue(value)}).`,
+    );
+  }
+  const selected = new Set<Field>();
+  for (let index = 0; index < value.length; index += 1) {
+    const field = value[index];
+    if (typeof field !== "string" || !ALL_FIELDS.includes(field as Field)) {
+      fail(
+        source,
+        `${path}.fields[${index}]`,
+        `unknown field ${describeValue(field)}. Expected one of: ${ALL_FIELDS.join(", ")}.`,
+      );
+    }
+    if (selected.has(field as Field)) {
+      fail(source, `${path}.fields`, `duplicate field "${field}".`);
+    }
+    selected.add(field as Field);
+  }
+  return value as Field[];
+}
+
+function optionalDate(
+  raw: PlainObject,
+  key: string,
+  path: string,
+  source: string,
+): string | undefined {
+  const value = optionalString(raw, key, path, source);
+  if (value === undefined) return undefined;
+  if (!isValidDateString(value)) {
+    fail(
+      source,
+      `${path}.${key}`,
+      `expected a date in YYYY-MM-DD format (got ${describeValue(value)}).`,
+    );
+  }
+  return value;
+}
+
+function validateProfile(
+  raw: unknown,
+  path: string,
+  name: string,
+  source: string,
+): ExportProfile {
+  if (!isPlainObject(raw)) {
+    fail(source, path, `expected an object (got ${describeValue(raw)}).`);
+  }
+
+  const allowed = new Set<string>(PROFILE_KEYS);
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) {
+      fail(
+        source,
+        `${path}.${key}`,
+        `unknown key "${key}". Allowed keys: ${PROFILE_KEYS.join(", ")}.`,
+      );
+    }
+  }
+
+  const chat = optionalString(raw, "chat", path, source);
+  const output = optionalString(raw, "output", path, source);
+  const format = optionalEnum(
+    raw,
+    "format",
+    path,
+    source,
+    FORMAT_OPTIONS.map((option) => option.key),
+  );
+  const fields = optionalFields(raw, path, source);
+  const compression = optionalEnum(
+    raw,
+    "compression",
+    path,
+    source,
+    COMPRESSION_OPTIONS.map((option) => option.key),
+  );
+  const threading = optionalEnum(
+    raw,
+    "threading",
+    path,
+    source,
+    THREADING_OPTIONS.map((option) => option.key),
+  );
+  const topic = optionalInteger(raw, "topic", path, source, 1);
+  const since = optionalDate(raw, "since", path, source);
+  const until = optionalDate(raw, "until", path, source);
+  const limit = optionalInteger(raw, "limit", path, source, 1);
+  const overwrite = optionalBoolean(raw, "overwrite", path, source);
+  const maxTokens = optionalInteger(raw, "max_tokens", path, source, 128);
+  const chunking = optionalBoolean(raw, "chunking", path, source);
+  const tokenizer = optionalEnum(
+    raw,
+    "tokenizer",
+    path,
+    source,
+    TOKEN_PROFILE_OPTIONS.map((option) => option.key),
+  );
+  const safetyMargin = optionalInteger(
+    raw,
+    "safety_margin",
+    path,
+    source,
+    0,
+    50,
+  );
+  const chunkOverlap = optionalInteger(
+    raw,
+    "chunk_overlap",
+    path,
+    source,
+    0,
+    10,
+  );
+  const incremental = optionalBoolean(raw, "incremental", path, source);
+  const resume = optionalBoolean(raw, "resume", path, source);
+  const quiet = optionalBoolean(raw, "quiet", path, source);
+  const jsonLogs = optionalBoolean(raw, "json_logs", path, source);
+
+  if (since !== undefined && until !== undefined && since > until) {
+    fail(
+      source,
+      `${path}.since`,
+      `the start date ${since} is after the end date ${until}.`,
+    );
+  }
+  if (chunking === false && maxTokens !== undefined) {
+    fail(
+      source,
+      `${path}.max_tokens`,
+      "max_tokens cannot be set when chunking is false; remove max_tokens or set chunking to true.",
+    );
+  }
+  if (incremental === true && resume === true) {
+    fail(
+      source,
+      `${path}.resume`,
+      "incremental and resume are mutually exclusive.",
+    );
+  }
+
+  const profile = {
+    ...(chat !== undefined ? { chat } : {}),
+    ...(output !== undefined ? { output } : {}),
+    ...(format !== undefined ? { format } : {}),
+    ...(fields !== undefined ? { fields } : {}),
+    ...(compression !== undefined ? { compression } : {}),
+    ...(threading !== undefined ? { threading } : {}),
+    ...(topic !== undefined ? { topic } : {}),
+    ...(since !== undefined ? { since } : {}),
+    ...(until !== undefined ? { until } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    ...(overwrite !== undefined ? { overwrite } : {}),
+    ...(maxTokens !== undefined ? { maxTokens } : {}),
+    ...(chunking !== undefined ? { chunking } : {}),
+    ...(tokenizer !== undefined ? { tokenizer } : {}),
+    ...(safetyMargin !== undefined ? { safetyMargin } : {}),
+    ...(chunkOverlap !== undefined ? { chunkOverlap } : {}),
+    ...(incremental !== undefined ? { incremental } : {}),
+    ...(resume !== undefined ? { resume } : {}),
+    ...(quiet !== undefined ? { quiet } : {}),
+    ...(jsonLogs !== undefined ? { jsonLogs } : {}),
+  } as Omit<ExportProfile, "name">;
+  return attachProfileName(profile, name);
+}
+
+/** The name is metadata from the profiles map, not a key in the file. */
+function attachProfileName(
+  profile: Omit<ExportProfile, "name">,
+  name: string,
+): ExportProfile {
+  Object.defineProperty(profile, "name", {
+    value: name,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+  return profile as ExportProfile;
+}
+
+export function validateProfilesFile(
+  value: unknown,
+  source = "<profiles>",
+): ProfilesFile {
+  if (!isPlainObject(value)) {
+    fail(source, "$", `expected a JSON object (got ${describeValue(value)}).`);
+  }
+
+  const allowed = new Set<string>(TOP_LEVEL_KEYS);
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) {
+      fail(
+        source,
+        key,
+        `unknown key "${key}". Allowed keys: ${TOP_LEVEL_KEYS.join(", ")}.`,
+      );
+    }
+  }
+
+  if (Object.hasOwn(value, "$schema") && typeof value.$schema !== "string") {
+    fail(
+      source,
+      "$schema",
+      `expected a string (got ${describeValue(value.$schema)}).`,
+    );
+  }
+
+  if (!Object.hasOwn(value, "schema_version")) {
+    fail(source, "schema_version", "missing required key; expected 1.");
+  }
+  if (value.schema_version !== PROFILES_SCHEMA_VERSION) {
+    fail(
+      source,
+      "schema_version",
+      `unsupported schema_version ${describeValue(value.schema_version)}; ` +
+        `expected ${PROFILES_SCHEMA_VERSION}.`,
+    );
+  }
+
+  if (!Object.hasOwn(value, "profiles")) {
+    fail(source, "profiles", "missing required key; expected an object.");
+  }
+  const rawProfiles = value.profiles;
+  if (!isPlainObject(rawProfiles)) {
+    fail(
+      source,
+      "profiles",
+      `expected an object (got ${describeValue(rawProfiles)}).`,
+    );
+  }
+
+  const profiles: Record<string, ExportProfile> = Object.create(null) as Record<
+    string,
+    ExportProfile
+  >;
+  for (const name of Object.keys(rawProfiles)) {
+    if (!name.trim()) {
+      fail(source, "profiles", "profile names must not be empty.");
+    }
+    profiles[name] = validateProfile(
+      rawProfiles[name],
+      `profiles.${name}`,
+      name,
+      source,
+    );
+  }
+
+  const file = {
+    schemaVersion: PROFILES_SCHEMA_VERSION,
+    profiles: Object.freeze(profiles),
+  } as ProfilesFile;
+  Object.defineProperty(file, "source", {
+    value: source,
+    enumerable: false,
+  });
+  return file;
+}
+
+export function resolveProfile(
+  file: ProfilesFile,
+  name: string,
+): ResolvedProfile {
+  const profile = file.profiles[name];
+  if (!profile) {
+    const available = Object.keys(file.profiles).sort();
+    const list =
+      available.length > 0 ? available.join(", ") : "(no profiles are defined)";
+    throw new ProfileError(
+      `${file.source}: profile "${name}" was not found. Available profiles: ${list}.`,
+      file.source,
+      undefined,
+      "missing",
+    );
+  }
+  const hash = profileHash(profile);
+  // The name is non-enumerable on ExportProfile, so restore it explicitly for
+  // the flattened view.
+  return { ...profile, name: profile.name, hash, profile };
+}
+
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => canonicalize(item));
+  if (isPlainObject(value)) {
+    const result: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      result[key] = canonicalize(value[key]);
+    }
+    return result;
+  }
+  return value;
+}
+
+const HASH_KEYS: ReadonlyArray<readonly [keyof ExportProfile, string]> = [
+  ["chat", "chat"],
+  ["output", "output"],
+  ["format", "format"],
+  ["fields", "fields"],
+  ["compression", "compression"],
+  ["threading", "threading"],
+  ["topic", "topic"],
+  ["since", "since"],
+  ["until", "until"],
+  ["limit", "limit"],
+  ["overwrite", "overwrite"],
+  ["maxTokens", "max_tokens"],
+  ["chunking", "chunking"],
+  ["tokenizer", "tokenizer"],
+  ["safetyMargin", "safety_margin"],
+  ["chunkOverlap", "chunk_overlap"],
+  ["incremental", "incremental"],
+  ["resume", "resume"],
+  ["quiet", "quiet"],
+  ["jsonLogs", "json_logs"],
+];
+
+/**
+ * SHA-256 of the canonical profile content. The profile name is included
+ * because it identifies the profile; the file path, `$schema` and any derived
+ * fields (hash, ResolvedProfile.profile) are excluded. Object keys are sorted;
+ * arrays keep their written order, so `fields: ["id", "date"]` and
+ * `fields: ["date", "id"]` are different inputs even though export resolution
+ * applies the canonical field order to both.
+ */
+export function profileHash(profile: ExportProfile): string {
+  const canonical: Record<string, unknown> = { name: profile.name };
+  const source = profile as unknown as Record<string, unknown>;
+  for (const [key, jsonKey] of HASH_KEYS) {
+    const value = source[key];
+    if (value !== undefined) canonical[jsonKey] = value;
+  }
+  return createHash("sha256")
+    .update(JSON.stringify(canonicalize(canonical)), "utf8")
+    .digest("hex");
+}

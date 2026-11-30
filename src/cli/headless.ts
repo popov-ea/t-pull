@@ -26,6 +26,16 @@ import {
   supportsResume,
   type ResumeLookup,
 } from "../core/resume.js";
+import {
+  emptyProfilesFile,
+  loadProfilesFile,
+  ProfileError,
+  profileHash,
+  resolveProfile,
+  resolveProfilesPath,
+  type ProfilesFile,
+  type ResolvedProfile,
+} from "../core/profiles.js";
 import { TelegramService } from "../core/telegram.js";
 import {
   formatTokens,
@@ -47,6 +57,7 @@ import {
   CliUsageError,
   parseExportCommand,
   parseListChatsCommand,
+  parseListProfilesCommand,
   resolveExportOptions,
   type ExportArgs,
 } from "./args.js";
@@ -118,16 +129,20 @@ and resume logic.
 
 Usage:
   ${CLI_NAME} export --chat <id|@username|title> --output <path> [options]
+  ${CLI_NAME} export --profile <name> [--profiles <path>] [options]
   ${CLI_NAME} list-chats [--json]
+  ${CLI_NAME} list-profiles [--json] [--profiles <path>]
   ${CLI_NAME} --help
   ${CLI_NAME} --version
 
 Commands:
-  export       Export a group to a file or, with chunking, to a folder.
-  list-chats   List groups available to the signed-in account.
+  export         Export a group to a file or, with chunking, to a folder.
+  list-chats     List groups available to the signed-in account.
+  list-profiles  List named export profiles from the profiles file.
 
 Export options:
-  --chat <id|@username|title>  Group to export (required).
+  --chat <id|@username|title>  Group to export. Required unless the profile
+                               provides chat.
   --output <path>              Output file, or folder when chunking.
                                Defaults to the config output directory.
   --format <format>            toon, jsonl, markdown or sqlite.
@@ -160,12 +175,18 @@ Export options:
   --json-logs                  One JSON object per line on stderr; a final
                                summary JSON object on stdout.
   --quiet                      Suppress human progress. Errors are shown.
+  --profile <name>             Apply defaults from a named profile. Flags and
+                               environment variables override profile values.
+  --profiles <path>            Profiles file path. Requires --profile for
+                               export. Defaults to
+                               ~/.config/telegram-export/profiles.json.
   -h, --help                   Show this help.
   -v, --version                Print the version.
 
 Environment:
   TELEGRAM_API_ID, TELEGRAM_API_HASH   Telegram API credentials.
   TELEGRAM_EXPORT_STATE_DB             State database path.
+  TELEGRAM_EXPORT_PROFILES             Profiles file path.
   TELEGRAM_EXPORT_FORMAT               toon, jsonl, markdown or sqlite.
   TELEGRAM_EXPORT_THREADING            flat, nested or both.
   TELEGRAM_EXPORT_COMPRESSION          none or zstd.
@@ -173,15 +194,17 @@ Environment:
   TELEGRAM_EXPORT_TOKENIZER            o200k, cl100k, claude, gemini or generic.
   TELEGRAM_EXPORT_OUTPUT_DIR           Default output directory.
 
-Flags take precedence over environment variables, which take precedence over
-the config file and built-in defaults.
+Precedence: flags, then environment variables, then the selected profile, then
+the config file, then built-in defaults. A profile is validated against
+schema/profiles.schema.json before connecting to Telegram.
 
 Exit codes:
   0  Success, list-chats finished, --resume found nothing to resume, or an
      incremental export found nothing new.
-  2  Configuration or usage error: bad flags/env/date/fields/topic, missing
-     credentials, unknown or ambiguous chat, an output/partial conflict, or an
-     incremental base that is missing or cannot be verified.
+  2  Configuration or usage error: bad flags/env/date/fields/topic, bad or
+     missing profiles, missing credentials, unknown or ambiguous chat, an
+     output/partial conflict, or an incremental base that is missing or cannot
+     be verified.
   3  Authentication error: not signed in or a fatal session error.
   4  Flood wait exhausted: Telegram asked the client to wait longer than the
      client waits automatically.
@@ -518,6 +541,25 @@ async function loadCredentialsOrFail(
   }
 }
 
+async function loadResolvedProfile(
+  args: ExportArgs,
+  cwd: string,
+): Promise<ResolvedProfile | undefined> {
+  if (args.profile === undefined) return undefined;
+  const path = resolveProfilesPath(args.profiles, cwd);
+  try {
+    const file = await loadProfilesFile(path);
+    return resolveProfile(file, args.profile);
+  } catch (error) {
+    if (error instanceof ProfileError) {
+      throw new CliUsageError(error.message);
+    }
+    throw new CliUsageError(
+      `Could not load the profiles file: ${errorMessage(error)}`,
+    );
+  }
+}
+
 function chunkedFor(format: ExportFormat, enabled: boolean): boolean {
   return enabled && format !== "sqlite";
 }
@@ -650,7 +692,9 @@ async function runExportCommand(
   stderr: CliWriter,
   cwd: string,
 ): Promise<number> {
-  const reporter = new Reporter(
+  // The reporter is replaced once the profile is known so profile-level
+  // quiet/json_logs defaults apply to every event, including errors.
+  let reporter = new Reporter(
     args.jsonLogs ? "json" : "human",
     args.quiet,
     stderr,
@@ -658,8 +702,18 @@ async function runExportCommand(
   let service: TelegramService | undefined;
 
   try {
+    const resolvedProfile = await loadResolvedProfile(args, cwd);
+    const profile = resolvedProfile?.profile;
+    if (profile) {
+      reporter = new Reporter(
+        args.jsonLogs || profile.jsonLogs === true ? "json" : "human",
+        args.quiet || profile.quiet === true,
+        stderr,
+      );
+    }
+
     const config = await loadConfigOrFail(deps);
-    const options = resolveExportOptions(args, config, process.env);
+    const options = resolveExportOptions(args, config, process.env, profile);
     const chunked = chunkedFor(options.format, options.chunking.enabled);
 
     const credentials = await loadCredentialsOrFail(deps);
@@ -971,6 +1025,11 @@ async function runExportCommand(
 
     let exportStarted = false;
     let outcome: ExportOutcome;
+    // Provenance is attached to every run mode, including resume, incremental
+    // and --restart, without changing resume/incremental matching.
+    const exportRuntime: ExportRuntime | undefined = options.profile
+      ? { ...runtime, profile: options.profile }
+      : runtime;
     try {
       outcome = await runExport(
         service,
@@ -984,7 +1043,7 @@ async function runExportCommand(
             reporter.progress(event.progress);
           }
         },
-        runtime,
+        exportRuntime,
       );
     } catch (error) {
       if (error instanceof ExportFailure) {
@@ -1048,6 +1107,12 @@ async function runExportCommand(
           mode: outcome.result.mode ?? (options.incremental ? "incremental" : "full"),
           added: outcome.result.added ?? outcome.result.count,
           skipped_edits: outcome.result.skippedEdits ?? 0,
+          ...(options.profile
+            ? {
+                profile: options.profile.name,
+                profile_hash: options.profile.hash,
+              }
+            : {}),
         })}\n`,
       );
     } else if (!nothingNew) {
@@ -1105,6 +1170,38 @@ function formatGroupTable(groups: readonly GroupSummary[]): string {
       (row) =>
         `${row.id.padEnd(idWidth)}  ${row.title.padEnd(titleWidth)}  ` +
         `${row.username.padEnd(usernameWidth)}  ${row.flags}`,
+    )
+    .join("\n");
+  return `${header}${body}\n`;
+}
+
+interface ProfileListRow {
+  name: string;
+  chat: string | null;
+  output: string | null;
+  format: string | null;
+  mode: string;
+  hash: string;
+}
+
+function formatProfileTable(rows: readonly ProfileListRow[]): string {
+  if (rows.length === 0) return "No profiles found.\n";
+  const widths = {
+    name: Math.max(4, ...rows.map((row) => row.name.length)),
+    chat: Math.max(4, ...rows.map((row) => (row.chat ?? "-").length)),
+    format: Math.max(6, ...rows.map((row) => (row.format ?? "-").length)),
+    mode: Math.max(4, ...rows.map((row) => row.mode.length)),
+  };
+  const header =
+    `${"NAME".padEnd(widths.name)}  ${"CHAT".padEnd(widths.chat)}  ` +
+    `${"FORMAT".padEnd(widths.format)}  ${"MODE".padEnd(widths.mode)}  OUTPUT\n`;
+  const body = rows
+    .map(
+      (row) =>
+        `${row.name.padEnd(widths.name)}  ` +
+        `${(row.chat ?? "-").padEnd(widths.chat)}  ` +
+        `${(row.format ?? "-").padEnd(widths.format)}  ` +
+        `${row.mode.padEnd(widths.mode)}  ${row.output ?? "-"}`,
     )
     .join("\n");
   return `${header}${body}\n`;
@@ -1197,6 +1294,64 @@ async function runListChatsCommand(
   }
 }
 
+async function runListProfilesCommand(
+  json: boolean,
+  profilesPath: string | undefined,
+  stdout: CliWriter,
+  stderr: CliWriter,
+  cwd: string,
+): Promise<number> {
+  try {
+    const path = resolveProfilesPath(profilesPath, cwd);
+    let file: ProfilesFile;
+    try {
+      file = await loadProfilesFile(path);
+    } catch (error) {
+      // A profiles file that does not exist is an empty profile set for this
+      // listing. --profile still reports it as a missing file.
+      if (error instanceof ProfileError && error.reason === "missing") {
+        file = emptyProfilesFile(path);
+      } else {
+        throw error;
+      }
+    }
+
+    const rows: ProfileListRow[] = Object.values(file.profiles)
+      .sort((left, right) => left.name.localeCompare(right.name))
+      .map((profile) => ({
+        name: profile.name,
+        chat: profile.chat ?? null,
+        output: profile.output ?? null,
+        format: profile.format ?? null,
+        mode:
+          profile.incremental === true
+            ? "incremental"
+            : profile.resume === true
+              ? "resume"
+              : "full",
+        hash: profileHash(profile),
+      }));
+
+    if (json) {
+      stdout.write(`${JSON.stringify(rows, null, 2)}\n`);
+    } else {
+      stderr.write(formatProfileTable(rows));
+    }
+    return EXIT_SUCCESS;
+  } catch (error) {
+    if (error instanceof CliUsageError) {
+      stderr.write(humanErrorText(usageHuman(error.message)));
+      return EXIT_CONFIG;
+    }
+    if (error instanceof ProfileError) {
+      stderr.write(humanErrorText(usageHuman(error.message)));
+      return EXIT_CONFIG;
+    }
+    stderr.write(`Error: ${errorMessage(error)}\n`);
+    return 1;
+  }
+}
+
 /**
  * Runs the headless CLI and returns a stable exit code. The caller (the
  * dist/headless.js wrapper) maps it to process.exitCode.
@@ -1251,8 +1406,28 @@ export async function runCli(
       return await runListChatsCommand(parsed.json, deps, stdout, stderr);
     }
 
+    if (command === "list-profiles") {
+      const parsed = parseListProfilesCommand(rest);
+      if (parsed.kind === "help") {
+        stdout.write(helpText());
+        return EXIT_SUCCESS;
+      }
+      if (parsed.kind === "version") {
+        stdout.write(`${readVersion()}\n`);
+        return EXIT_SUCCESS;
+      }
+      return await runListProfilesCommand(
+        parsed.json,
+        parsed.profiles,
+        stdout,
+        stderr,
+        cwd,
+      );
+    }
+
     throw new CliUsageError(
-      `Unknown command: ${command}. Expected "export" or "list-chats".`,
+      `Unknown command: ${command}. Expected "export", "list-chats" or ` +
+        `"list-profiles".`,
     );
   } catch (error) {
     if (error instanceof CliUsageError) {
