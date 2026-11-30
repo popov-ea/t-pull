@@ -18,6 +18,7 @@ import {
 import { effectiveBudget } from "../../core/tokenizer.js";
 import { Layout } from "../components/Layout.js";
 import { Loading } from "../components/Spinner.js";
+import type { ExportMode } from "../mode.js";
 import { theme } from "../theme.js";
 
 interface ReviewScreenProps {
@@ -34,6 +35,7 @@ interface ReviewScreenProps {
   threading: ThreadingMode;
   chunking: ChunkingSettings;
   chunked: boolean;
+  mode: ExportMode;
   busy?: boolean;
   error?: string | null;
   onStart: () => void;
@@ -70,11 +72,13 @@ export function ReviewScreen({
   threading,
   chunking,
   chunked,
+  mode,
   busy = false,
   error,
   onStart,
   onBack,
 }: ReviewScreenProps) {
+  const incremental = mode === "incremental";
   const selectedFormat = formatOption(format);
   const compressionText =
     format !== "sqlite" && compression !== "none"
@@ -120,16 +124,32 @@ export function ReviewScreen({
   return (
     <Layout
       account={account}
-      hints={busy ? "Checking for an unfinished export..." : "Enter start export · Esc back"}
+      hints={
+        busy
+          ? incremental
+            ? "Checking the completed output..."
+            : "Checking for an unfinished export..."
+          : "Enter start export · Esc back"
+      }
     >
       <Text bold color={theme.accent}>
         Review export
       </Text>
-      <Text dimColor>
+      <Text dimColor wrap="wrap">
         {busy
-          ? "Checking the state database and the partial output before starting."
-          : "Nothing has been written yet. Starting creates the output or resumes an unfinished single-file JSONL or SQLite export."}
+          ? incremental
+            ? "Checking the completed output and the export state before starting."
+            : "Checking the state database and the partial output before starting."
+          : incremental
+            ? "Starting appends only new messages to the completed output."
+            : "Nothing has been written yet. Starting creates the output or resumes an unfinished single-file JSONL or SQLite export."}
       </Text>
+      {incremental ? (
+        <Text dimColor wrap="wrap">
+          Requires a completed export at this path with the same chat and settings.
+          Edited messages are skipped until edit history exists.
+        </Text>
+      ) : null}
 
       <Box
         flexDirection="column"
@@ -172,10 +192,20 @@ export function ReviewScreen({
           </Box>
         </Box>
         <Box>
+          <Text dimColor>Mode: </Text>
+          <Text>{incremental ? "Incremental append" : "Full export"}</Text>
+        </Box>
+        <Box>
           <Text dimColor>{chunked ? "Folder: " : "Output: "}</Text>
           <Text>{output}</Text>
         </Box>
-        {overwrite ? (
+        {incremental ? (
+          <Box>
+            <Text color={theme.warning}>
+              Existing output will be extended; messages already written are kept.
+            </Text>
+          </Box>
+        ) : overwrite ? (
           <Box>
             <Text color={theme.warning}>
               {chunked
@@ -188,9 +218,19 @@ export function ReviewScreen({
 
       <Box marginTop={1}>
         {busy ? (
-          <Loading label="Checking for an unfinished export..." />
+          <Loading
+            label={
+              incremental
+                ? "Checking the completed output..."
+                : "Checking for an unfinished export..."
+            }
+          />
         ) : (
-          <Text dimColor>Press Enter to begin. You can cancel while it runs.</Text>
+          <Text dimColor>
+            {incremental
+              ? "Press Enter to check the output and append new messages. You can cancel while it runs."
+              : "Press Enter to begin. You can cancel while it runs."}
+          </Text>
         )}
       </Box>
 

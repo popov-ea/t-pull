@@ -18,6 +18,11 @@ import {
 } from "../core/config.js";
 import { describeError } from "../core/errors.js";
 import {
+  findIncrementalPlan,
+  supportsIncremental,
+  type IncrementalPlan,
+} from "../core/incremental.js";
+import {
   discardResume,
   findResumePlan,
   supportsResume,
@@ -47,6 +52,7 @@ import {
   DEFAULT_THREADING,
   outputExtension,
 } from "../core/types.js";
+import { incrementalUnsupportedReason, type ExportMode } from "./mode.js";
 import { AccountScreen } from "./screens/AccountScreen.js";
 import { BootScreen } from "./screens/BootScreen.js";
 import { ChunkingScreen } from "./screens/ChunkingScreen.js";
@@ -56,6 +62,7 @@ import { GroupsScreen } from "./screens/GroupsScreen.js";
 import { HelpScreen } from "./screens/HelpScreen.js";
 import { HomeScreen } from "./screens/HomeScreen.js";
 import { LoginScreen } from "./screens/LoginScreen.js";
+import { ModeScreen } from "./screens/ModeScreen.js";
 import { OutputScreen } from "./screens/OutputScreen.js";
 import { RangeScreen } from "./screens/RangeScreen.js";
 import { ResultScreen } from "./screens/ResultScreen.js";
@@ -79,6 +86,7 @@ type Stage =
   | "threading"
   | "chunking"
   | "output"
+  | "mode"
   | "review"
   | "resume"
   | "running"
@@ -94,6 +102,7 @@ const EXPORT_STAGES = new Set<Stage>([
   "threading",
   "chunking",
   "output",
+  "mode",
   "review",
   "resume",
   "running",
@@ -122,6 +131,7 @@ export function App() {
   const [range, setRange] = useState<ExportRange>({});
   const [output, setOutput] = useState("");
   const [overwrite, setOverwrite] = useState(false);
+  const [mode, setMode] = useState<ExportMode>("full");
   const [outcome, setOutcome] = useState<ExportOutcome | null>(null);
 
   const [resumePlan, setResumePlan] = useState<ResumeLookup | null>(null);
@@ -129,6 +139,11 @@ export function App() {
   const [resumeBusy, setResumeBusy] = useState(false);
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [runResume, setRunResume] = useState<ResumePlan | null>(null);
+  const [runIncremental, setRunIncremental] = useState<IncrementalPlan | null>(
+    null,
+  );
+  const [incrementalChecking, setIncrementalChecking] = useState(false);
+  const [incrementalError, setIncrementalError] = useState<string | null>(null);
   const resumeCheckToken = useRef(0);
   const resumeCheckInFlight = useRef(false);
   const resumeActionInFlight = useRef(false);
@@ -268,6 +283,10 @@ export function App() {
     setResumeBusy(false);
     setResumeError(null);
     setRunResume(null);
+    setRunIncremental(null);
+    setIncrementalChecking(false);
+    setIncrementalError(null);
+    setMode("full");
     setGroup(null);
     setTopicId(null);
     setTopicLabel("Entire group");
@@ -293,6 +312,8 @@ export function App() {
 
   const handleFields = useCallback(
     (next: Field[]) => {
+      setIncrementalError(null);
+      setRunIncremental(null);
       setFields(next);
       if (config) {
         const nextConfig: AppConfig = {
@@ -312,12 +333,16 @@ export function App() {
   );
 
   const handleRange = useCallback((next: ExportRange) => {
+    setIncrementalError(null);
+    setRunIncremental(null);
     setRange(next);
     setStage("format");
   }, []);
 
   const handleFormat = useCallback(
     (nextFormat: ExportFormat, nextCompression: Compression) => {
+      setIncrementalError(null);
+      setRunIncremental(null);
       if (nextFormat !== format || nextCompression !== compression) {
         setOutput("");
       }
@@ -342,6 +367,8 @@ export function App() {
 
   const handleThreading = useCallback(
     (next: ThreadingMode) => {
+      setIncrementalError(null);
+      setRunIncremental(null);
       setThreading(next);
       if (config) {
         const nextConfig: AppConfig = {
@@ -362,6 +389,8 @@ export function App() {
 
   const handleChunking = useCallback(
     (next: ChunkingSettings) => {
+      setIncrementalError(null);
+      setRunIncremental(null);
       if (next.enabled !== chunking.enabled) {
         setOutput("");
       }
@@ -388,6 +417,8 @@ export function App() {
       setResumePlan(null);
       setResumeError(null);
       setRunResume(null);
+      setRunIncremental(null);
+      setIncrementalError(null);
       setOutput(next.output);
       setOverwrite(next.overwrite);
       if (config) {
@@ -402,15 +433,27 @@ export function App() {
         setConfig(nextConfig);
         void saveConfig(nextConfig).catch(() => undefined);
       }
-      setStage("review");
+      setStage("mode");
     },
     [config, fields, format, compression, threading, chunking],
   );
 
-  const handleDone = useCallback((result: ExportOutcome) => {
+  const handleMode = useCallback((next: ExportMode) => {
+    setMode(next);
+    setRunIncremental(null);
     setRunResume(null);
     setResumePlan(null);
+    setIncrementalError(null);
     setResumeError(null);
+    setStage("review");
+  }, []);
+
+  const handleDone = useCallback((result: ExportOutcome) => {
+    setRunResume(null);
+    setRunIncremental(null);
+    setResumePlan(null);
+    setResumeError(null);
+    setIncrementalError(null);
     setOutcome(result);
     setStage("result");
   }, []);
@@ -459,6 +502,61 @@ export function App() {
     if (!settings || resumeCheckInFlight.current) return;
 
     setResumeError(null);
+    setIncrementalError(null);
+
+    if (mode === "incremental") {
+      setResumePlan(null);
+      setRunResume(null);
+      setRunIncremental(null);
+
+      if (!supportsIncremental(settings)) {
+        setIncrementalChecking(false);
+        setIncrementalError(
+          "Incremental exports require an uncompressed single-file output with chunking disabled.",
+        );
+        return;
+      }
+
+      const token = resumeCheckToken.current + 1;
+      resumeCheckToken.current = token;
+      resumeCheckInFlight.current = true;
+      setIncrementalChecking(true);
+
+      void (async () => {
+        try {
+          const plan = await findIncrementalPlan(settings, settings.output);
+          if (resumeCheckToken.current !== token) return;
+          if (!plan) {
+            setIncrementalError(
+              "No completed export was found for this output. Run a full export first.",
+            );
+            return;
+          }
+          if (!plan.available) {
+            setRunIncremental(null);
+            setIncrementalError(
+              [plan.reason, ...plan.warnings].filter(Boolean).join("\n"),
+            );
+            return;
+          }
+          setRunIncremental(plan);
+          setResumePlan(null);
+          setRunResume(null);
+          setStage("running");
+        } catch (error) {
+          if (resumeCheckToken.current !== token) return;
+          setIncrementalError(describeError(error).message);
+        } finally {
+          if (resumeCheckToken.current === token) {
+            resumeCheckInFlight.current = false;
+            setIncrementalChecking(false);
+          }
+        }
+      })();
+      return;
+    }
+
+    setRunIncremental(null);
     if (!supportsResume(settings)) {
       setResumePlan(null);
       setRunResume(null);
@@ -493,7 +591,7 @@ export function App() {
         }
       }
     })();
-  }, [settings]);
+  }, [settings, mode]);
 
   const handleResume = useCallback(() => {
     if (!resumePlan || resumePlan.status !== "available") return;
@@ -663,6 +761,23 @@ export function App() {
             onBack={() => setStage("chunking")}
           />
         );
+      case "mode": {
+        const unsupportedReason = incrementalUnsupportedReason({
+          format,
+          compression,
+          chunking,
+        });
+        return (
+          <ModeScreen
+            account={account}
+            initial={mode}
+            supported={unsupportedReason === null}
+            unsupportedReason={unsupportedReason ?? undefined}
+            onNext={handleMode}
+            onBack={() => setStage("output")}
+          />
+        );
+      }
       case "review":
         if (!group) return null;
         return (
@@ -680,10 +795,11 @@ export function App() {
             threading={threading}
             chunking={chunking}
             chunked={chunked}
-            busy={resumeChecking}
-            error={resumeError}
+            mode={mode}
+            busy={resumeChecking || incrementalChecking}
+            error={mode === "incremental" ? incrementalError : resumeError}
             onStart={handleReviewStart}
-            onBack={() => setStage("output")}
+            onBack={() => setStage("mode")}
           />
         );
       case "resume":
@@ -706,7 +822,10 @@ export function App() {
             service={service}
             account={account}
             settings={settings}
-            resume={runResume ?? undefined}
+            resume={mode === "full" ? runResume ?? undefined : undefined}
+            incremental={
+              mode === "incremental" ? runIncremental ?? undefined : undefined
+            }
             onDone={handleDone}
           />
         );
@@ -720,6 +839,7 @@ export function App() {
             compression={compression}
             chunking={chunking}
             chunked={chunked}
+            mode={mode}
             onHome={() => setStage("home")}
             onAgain={beginExport}
             onQuit={quit}

@@ -55,7 +55,7 @@ The directory is created with mode `0700`, and the files with mode `0600`. Set `
 The flow is:
 
 ```
-Home → Group → Topic (forums only) → Fields → Range → Format → Threading → Chunking → Output → Review → Running → Result
+Home → Group → Topic (forums only) → Fields → Range → Format → Threading → Chunking → Output → Mode → Review → Running → Result
 ```
 
 - **Group** lists groups and supergroups, including archived ones. Type to filter by title, username, or ID.
@@ -66,7 +66,8 @@ Home → Group → Topic (forums only) → Fields → Range → Format → Threa
 - **Threading** chooses Flat (current behavior), Nested or Both. Nested/Both add automatic thread fields to structured formats and quote immediate parents in Markdown.
 - **Chunking** optionally splits text exports under a token budget, repeats the last N messages for context, and writes a manifest for RAG.
 - **Output** sets the file or folder path; the extension follows the selected format. `~` expands to your home directory, and missing folders are created. If the path already exists, the app asks before replacing it.
-- **Review** shows the full configuration. Nothing is written until you press Enter.
+- **Mode** chooses Full export or Incremental append. Incremental append requires an uncompressed single-file output with chunking off and a completed export with the same chat, settings and path. Edited messages are skipped until edit history exists.
+- **Review** shows the full configuration, including the mode. Nothing is written until you press Enter.
 - **Running** shows progress and can be cancelled with Esc or Ctrl+C.
 
 ## Headless CLI
@@ -208,7 +209,7 @@ Single-file JSONL exports without compression and SQLite exports can be resumed.
 
 ### Incremental exports
 
-`--incremental` appends messages that arrived after the last completed run to a finished single-file output. It supports JSONL, TOON, Markdown and SQLite, requires the same chat, fields, threading, range, format and output path as the completed run, and never runs a full export by itself: without a completed base it exits 2 with `Run a full export first.`
+`--incremental` appends messages that arrived after the last completed run to a finished single-file output. It supports JSONL, TOON, Markdown and SQLite, requires the same chat, fields, threading, range, format and output path as the completed run, and never runs a full export by itself: without a completed base it exits 2 with `Run a full export first.` The interactive app offers the same choice on the Mode screen and checks for a completed output before starting.
 
 - JSONL appends to the final file; a torn trailing line is removed first. The next run treats the file as the source of truth.
 - Markdown and TOON stage new records in `<output>.partial` and merge them into the final file only on success. Markdown adds an `## Incremental run · <timestamp> · <export_id>` separator and keeps the original bytes as a prefix. TOON updates `message_count` and adds `updated_at` and `last_run_id`, preserving `exported_at` and the original rows.
@@ -567,4 +568,4 @@ Only messages accessible to the signed-in account through Telegram's history API
 
 Exports can contain personal or confidential data. Secure the files, respect participant privacy, and consider your obligations before uploading them to an LLM provider. Large exports may exceed a model's context window; use token chunking to split them. Semantic summarization is outside this tool.
 
-Run `npm test` for the tokenizer, chunking, threading, resume and headless CLI tests. The CLI tests use a mocked Telegram client and temporary state databases; they do not open network connections. A live export requires your own Telegram account and credentials.
+Run `npm test` for the tokenizer, chunking, threading, resume, TUI and headless CLI tests. The CLI tests use a mocked Telegram client and temporary state databases; they do not open network connections. A live export requires your own Telegram account and credentials.

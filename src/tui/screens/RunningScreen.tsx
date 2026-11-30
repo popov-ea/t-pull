@@ -2,6 +2,7 @@ import { Box, Text, useInput } from "ink";
 import { useEffect, useRef, useState } from "react";
 import { describeError } from "../../core/errors.js";
 import { ExportFailure, runExport } from "../../core/export.js";
+import type { IncrementalPlan } from "../../core/incremental.js";
 import type { ResumePlan } from "../../core/resume.js";
 import {
   formatBytes,
@@ -18,7 +19,7 @@ import type {
   ExportProgress,
   ExportSettings,
 } from "../../core/types.js";
-import { formatTokens, tokenProfileLabel } from "../../core/types.js";
+import { formatOption, formatTokens, tokenProfileLabel } from "../../core/types.js";
 import { Layout } from "../components/Layout.js";
 import { ProgressBar } from "../components/ProgressBar.js";
 import { Loading } from "../components/Spinner.js";
@@ -30,6 +31,7 @@ interface RunningScreenProps {
   account: Account;
   settings: ExportSettings;
   resume?: ResumePlan;
+  incremental?: IncrementalPlan;
   onDone: (outcome: ExportOutcome) => void;
 }
 
@@ -52,16 +54,20 @@ export function RunningScreen({
   account,
   settings,
   resume,
+  incremental,
   onDone,
 }: RunningScreenProps) {
-  const [phase, setPhase] = useState<ExportPhase | "estimating">("estimating");
+  const [phase, setPhase] = useState<ExportPhase | "estimating">(
+    incremental ? "preparing" : "estimating",
+  );
   const [progress, setProgress] = useState<ExportProgress>({
-    written: resume?.messageCount ?? 0,
-    bytes: resume?.bytes ?? 0,
-    tokens: resume?.tokens,
+    written: incremental?.messageCount ?? resume?.messageCount ?? 0,
+    bytes: incremental?.bytes ?? resume?.bytes ?? 0,
+    tokens: incremental?.tokens ?? resume?.tokens,
     elapsedMs: 0,
-    firstDate: resume?.firstDate,
-    lastDate: resume?.lastMessageDate ?? undefined,
+    firstDate: incremental?.firstDate ?? resume?.firstDate,
+    lastDate:
+      incremental?.lastMessageDate ?? resume?.lastMessageDate ?? undefined,
   });
   const [cancelling, setCancelling] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
@@ -87,22 +93,29 @@ export function RunningScreen({
 
     void (async () => {
       try {
-        const total = await service.estimate(settings.group, settings.topicId);
-        if (controller.signal.aborted) {
-          finish({ status: "cancelled", partialPath: "", progress: progressRef.current });
-          return;
+        let total: number | undefined;
+        if (!incremental) {
+          total = await service.estimate(settings.group, settings.topicId);
+          if (controller.signal.aborted) {
+            finish({ status: "cancelled", partialPath: "", progress: progressRef.current });
+            return;
+          }
         }
 
         setPhase("preparing");
         const outcome = await runExport(
           service,
-          { ...settings, estimatedTotal: total },
+          incremental ? settings : { ...settings, estimatedTotal: total },
           controller.signal,
           (event) => {
             if (event.type === "phase") setPhase(event.phase);
             else setProgress(event.progress);
           },
-          resume ? { resume } : undefined,
+          incremental
+            ? { incremental }
+            : resume
+              ? { resume }
+              : undefined,
         );
         finish(outcome);
       } catch (runError) {
@@ -161,6 +174,15 @@ export function RunningScreen({
           already written
         </Text>
       ) : null}
+      {incremental ? (
+        <Text color={theme.accent} wrap="truncate">
+          Extending {formatOption(incremental.kind).label}{" "}
+          {incremental.lastMessageId !== null
+            ? `after message #${incremental.lastMessageId}`
+            : "from the start"}{" "}
+          · {incremental.messageCount} messages already in the output
+        </Text>
+      ) : null}
 
       <Box marginTop={1}>
         <Loading label={phaseLabel(phase, cancelling)} />
@@ -193,8 +215,9 @@ export function RunningScreen({
       {cancelling ? (
         <Box marginTop={1}>
           <Text color={theme.warning}>
-            Cancelling. The partial {chunked ? "folder" : "file"} is kept so nothing already
-            written is lost.
+            {incremental
+              ? "Cancelling. Messages already added are kept in the output."
+              : `Cancelling. The partial ${chunked ? "folder" : "file"} is kept so nothing already written is lost.`}
           </Text>
         </Box>
       ) : null}

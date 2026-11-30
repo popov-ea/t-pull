@@ -12,6 +12,8 @@ import {
   type ExportOutcome,
 } from "../../core/types.js";
 import { Layout } from "../components/Layout.js";
+import { useTerminalSize } from "../hooks/useTerminalSize.js";
+import type { ExportMode } from "../mode.js";
 import { theme } from "../theme.js";
 
 interface ResultScreenProps {
@@ -21,9 +23,16 @@ interface ResultScreenProps {
   compression: Compression;
   chunking: ChunkingSettings;
   chunked: boolean;
+  mode: ExportMode;
   onHome: () => void;
   onAgain: () => void;
   onQuit: () => void;
+}
+
+const MAX_WARNINGS = 3;
+
+function warningLabel(warning: string, limit: number): string {
+  return warning.length > limit ? `${warning.slice(0, limit - 1)}…` : warning;
 }
 
 function formatHint(format: ExportFormat): string {
@@ -46,10 +55,12 @@ export function ResultScreen({
   compression,
   chunking,
   chunked,
+  mode,
   onHome,
   onAgain,
   onQuit,
 }: ResultScreenProps) {
+  const { columns } = useTerminalSize();
   const selectedFormat = formatOption(format);
   const compressionText =
     format !== "sqlite" && compression !== "none"
@@ -59,6 +70,25 @@ export function ResultScreen({
     chunked || (outcome.status !== "done" && outcome.partialKind === "directory")
       ? "folder"
       : "file";
+  const incremental =
+    outcome.status === "done" && outcome.result.mode === "incremental";
+  const added = outcome.status === "done" ? outcome.result.added : undefined;
+  const nothingNew = incremental && added === 0;
+  const skippedEdits =
+    outcome.status === "done" ? outcome.result.skippedEdits : undefined;
+  const warnings =
+    outcome.status === "done" ? (outcome.result.warnings ?? []) : [];
+  const warningLimit = Math.max(24, columns - 4);
+  const shownWarnings = warnings
+    .slice(0, MAX_WARNINGS)
+    .map((warning) => warningLabel(warning, warningLimit));
+  const hiddenWarnings = warnings.length - shownWarnings.length;
+  // Incremental JSONL and SQLite append to the final file. TOON and Markdown
+  // still stage a .partial file, so the existing partial wording stays.
+  const incrementalOutput =
+    mode === "incremental" &&
+    !chunked &&
+    (format === "jsonl" || format === "sqlite");
 
   useInput((input, key) => {
     if (key.escape || key.return) {
@@ -77,8 +107,15 @@ export function ResultScreen({
       {outcome.status === "done" ? (
         <>
           <Text bold color={theme.success}>
-            Export complete
+            {incremental ? "Incremental export complete" : "Export complete"}
           </Text>
+          {nothingNew ? (
+            <Box marginTop={1}>
+              <Text bold color={theme.success}>
+                Nothing new; the output was unchanged.
+              </Text>
+            </Box>
+          ) : null}
           <Box
             flexDirection="column"
             marginTop={1}
@@ -89,6 +126,9 @@ export function ResultScreen({
             <Text>{outcome.result.path}</Text>
             <Text dimColor>
               {outcome.result.count} messages
+              {incremental && added !== undefined && added > 0
+                ? ` · ${added} new ${added === 1 ? "message" : "messages"}`
+                : ""}
               {outcome.result.tokens !== undefined
                 ? ` · ${formatTokens(outcome.result.tokens)} tokens`
                 : ""}
@@ -125,6 +165,30 @@ export function ResultScreen({
                 : ""}
             </Text>
           </Box>
+          {skippedEdits !== undefined && skippedEdits > 0 ? (
+            <Box marginTop={1}>
+              <Text color={theme.warning} wrap="wrap">
+                Skipped {skippedEdits} edited{" "}
+                {skippedEdits === 1 ? "message" : "messages"}. Edit history is not
+                exported yet.
+              </Text>
+            </Box>
+          ) : null}
+          {shownWarnings.length > 0 ? (
+            <Box flexDirection="column" marginTop={1}>
+              {shownWarnings.map((warning, index) => (
+                <Text key={`${index}-${warning}`} color={theme.warning} wrap="wrap">
+                  {warning}
+                </Text>
+              ))}
+              {hiddenWarnings > 0 ? (
+                <Text dimColor>
+                  …and {hiddenWarnings} more{" "}
+                  {hiddenWarnings === 1 ? "warning" : "warnings"}.
+                </Text>
+              ) : null}
+            </Box>
+          ) : null}
         </>
       ) : outcome.status === "cancelled" ? (
         <>
@@ -138,15 +202,21 @@ export function ResultScreen({
             borderColor={theme.warning}
             paddingX={1}
           >
-            <Text>{outcome.progress.written} messages were written before stopping.</Text>
+            <Text>
+              {incrementalOutput
+                ? `${outcome.progress.written} messages are in the output.`
+                : `${outcome.progress.written} messages were written before stopping.`}
+            </Text>
             {outcome.partialPath ? (
               <>
                 <Text dimColor>
-                  Partial {partialLabel}: {outcome.partialPath}
+                  {incrementalOutput ? "Output: " : `Partial ${partialLabel}: `}
+                  {outcome.partialPath}
                 </Text>
                 <Text dimColor>
-                  Delete it before exporting to the same path again. The partial{" "}
-                  {partialLabel} is not renamed to the final output path.
+                  {incrementalOutput
+                    ? "Messages added before cancelling are kept. Run incremental append again to continue, or a full export to replace the file."
+                    : `Delete it before exporting to the same path again. The partial ${partialLabel} is not renamed to the final output path.`}
                 </Text>
               </>
             ) : (
@@ -173,7 +243,13 @@ export function ResultScreen({
             {outcome.error.code ? <Text dimColor>Code: {outcome.error.code}</Text> : null}
             {outcome.partialPath ? (
               <Text dimColor>
-                Partial {partialLabel} kept at: {outcome.partialPath}
+                {incrementalOutput ? "Output: " : `Partial ${partialLabel} kept at: `}
+                {outcome.partialPath}
+              </Text>
+            ) : null}
+            {incrementalOutput ? (
+              <Text dimColor>
+                The output may contain messages added before the failure.
               </Text>
             ) : null}
           </Box>
