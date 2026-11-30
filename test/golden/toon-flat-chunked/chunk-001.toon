@@ -1,0 +1,10 @@
+meta:
+  group: Golden Test Group
+  scope: Entire group
+  exported_at: <TIMESTAMP>
+  format_version: 1
+  message_count: 2
+  chunk_index: 1
+messages[2]{text,id,date,sender_id,sender_name,reply_to_id,edited_at}:
+  "Root message: the release is scheduled for Friday morning.",1,"2026-01-15T10:00:00.000Z","1001",Alex,null,null
+  "Second level: I will prepare the notes for the meeting.",2,"2026-01-15T10:01:00.000Z","1002",Maria,1,null

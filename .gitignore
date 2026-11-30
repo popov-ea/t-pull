@@ -1,6 +1,7 @@
 node_modules/
 dist/
 *.jsonl
+!test/golden/**/*.jsonl
 *.jsonl.partial
 *.partial
 chat*.json

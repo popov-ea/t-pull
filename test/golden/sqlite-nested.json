@@ -1,0 +1,262 @@
+{
+  "meta": {
+    "exported_at": "<TIMESTAMP>",
+    "fields": "[\"id\",\"date\",\"sender_id\",\"sender_name\",\"reply_to_id\",\"edited_at\"]",
+    "format_version": "1",
+    "group": "Golden Test Group",
+    "group_id": "-1001",
+    "message_count": "5",
+    "safety_margin": "0",
+    "scope": "Entire group",
+    "threading": "nested",
+    "token_estimation": "approximate",
+    "token_profile": "generic",
+    "tokenizer": "generic",
+    "topic_id": "",
+    "total_tokens": "75"
+  },
+  "schema": {
+    "metaColumns": [
+      {
+        "cid": 0,
+        "name": "key",
+        "type": "TEXT",
+        "notnull": 0,
+        "dflt_value": null,
+        "pk": 1
+      },
+      {
+        "cid": 1,
+        "name": "value",
+        "type": "TEXT",
+        "notnull": 1,
+        "dflt_value": null,
+        "pk": 0
+      }
+    ],
+    "columns": [
+      {
+        "cid": 0,
+        "name": "id",
+        "type": "INTEGER",
+        "notnull": 0,
+        "dflt_value": null,
+        "pk": 0
+      },
+      {
+        "cid": 1,
+        "name": "date",
+        "type": "TEXT",
+        "notnull": 0,
+        "dflt_value": null,
+        "pk": 0
+      },
+      {
+        "cid": 2,
+        "name": "sender_id",
+        "type": "TEXT",
+        "notnull": 0,
+        "dflt_value": null,
+        "pk": 0
+      },
+      {
+        "cid": 3,
+        "name": "sender_name",
+        "type": "TEXT",
+        "notnull": 0,
+        "dflt_value": null,
+        "pk": 0
+      },
+      {
+        "cid": 4,
+        "name": "reply_to_id",
+        "type": "INTEGER",
+        "notnull": 0,
+        "dflt_value": null,
+        "pk": 0
+      },
+      {
+        "cid": 5,
+        "name": "reply_to_exported",
+        "type": "INTEGER",
+        "notnull": 0,
+        "dflt_value": null,
+        "pk": 0
+      },
+      {
+        "cid": 6,
+        "name": "thread_root_id",
+        "type": "INTEGER",
+        "notnull": 0,
+        "dflt_value": null,
+        "pk": 0
+      },
+      {
+        "cid": 7,
+        "name": "edited_at",
+        "type": "TEXT",
+        "notnull": 0,
+        "dflt_value": null,
+        "pk": 0
+      },
+      {
+        "cid": 8,
+        "name": "text",
+        "type": "TEXT",
+        "notnull": 1,
+        "dflt_value": null,
+        "pk": 0
+      }
+    ],
+    "indexes": [
+      {
+        "name": "messages_reply_to_id_idx",
+        "unique": 0,
+        "origin": "c",
+        "partial": 0
+      },
+      {
+        "name": "messages_thread_root_id_idx",
+        "unique": 0,
+        "origin": "c",
+        "partial": 0
+      }
+    ],
+    "objects": [
+      {
+        "type": "index",
+        "name": "messages_reply_to_id_idx",
+        "sql": "CREATE INDEX messages_reply_to_id_idx ON messages(reply_to_id)"
+      },
+      {
+        "type": "index",
+        "name": "messages_thread_root_id_idx",
+        "sql": "CREATE INDEX messages_thread_root_id_idx ON messages(thread_root_id)"
+      },
+      {
+        "type": "table",
+        "name": "export_meta",
+        "sql": "CREATE TABLE export_meta (\n        key TEXT PRIMARY KEY,\n        value TEXT NOT NULL\n      )"
+      },
+      {
+        "type": "table",
+        "name": "messages",
+        "sql": "CREATE TABLE messages (\n        id INTEGER,\n        date TEXT,\n        sender_id TEXT,\n        sender_name TEXT,\n        reply_to_id INTEGER,\n        reply_to_exported INTEGER,\n        thread_root_id INTEGER,\n        edited_at TEXT,\n        text TEXT NOT NULL\n      )"
+      },
+      {
+        "type": "table",
+        "name": "messages_fts",
+        "sql": "CREATE VIRTUAL TABLE messages_fts USING fts5(text, sender_name)"
+      },
+      {
+        "type": "view",
+        "name": "threads",
+        "sql": "CREATE VIEW threads AS\n      SELECT\n        m.thread_root_id AS root_id,\n        COUNT(*) AS message_count,\n        MIN(m.date) AS started_at,\n        EXISTS (\n          SELECT 1 FROM messages r WHERE r.id = m.thread_root_id\n        ) AS root_exported\n      FROM messages m\n      WHERE m.thread_root_id IS NOT NULL\n      GROUP BY m.thread_root_id"
+      }
+    ]
+  },
+  "messages": [
+    {
+      "id": 1,
+      "date": "2026-01-15T10:00:00.000Z",
+      "sender_id": "1001",
+      "sender_name": "Alex",
+      "reply_to_id": null,
+      "reply_to_exported": null,
+      "thread_root_id": 1,
+      "edited_at": null,
+      "text": "Root message: the release is scheduled for Friday morning."
+    },
+    {
+      "id": 2,
+      "date": "2026-01-15T10:01:00.000Z",
+      "sender_id": "1002",
+      "sender_name": "Maria",
+      "reply_to_id": 1,
+      "reply_to_exported": 1,
+      "thread_root_id": 1,
+      "edited_at": null,
+      "text": "Second level: I will prepare the notes for the meeting."
+    },
+    {
+      "id": 3,
+      "date": "2026-01-15T10:02:00.000Z",
+      "sender_id": "1001",
+      "sender_name": "Alex",
+      "reply_to_id": 2,
+      "reply_to_exported": 1,
+      "thread_root_id": 1,
+      "edited_at": "2026-01-15T10:20:00.000Z",
+      "text": "Third level: the updated agenda is attached."
+    },
+    {
+      "id": 4,
+      "date": "2026-01-15T10:03:00.000Z",
+      "sender_id": "1003",
+      "sender_name": "Dmitry",
+      "reply_to_id": 999,
+      "reply_to_exported": 0,
+      "thread_root_id": 999,
+      "edited_at": null,
+      "text": "Orphan reply: this thread starts before the exported range."
+    },
+    {
+      "id": 5,
+      "date": "2026-01-15T10:04:00.000Z",
+      "sender_id": "1001",
+      "sender_name": "Alex",
+      "reply_to_id": null,
+      "reply_to_exported": null,
+      "thread_root_id": 5,
+      "edited_at": null,
+      "text": "Another root: \"release\" notes.\nВторая строка — проверка Unicode."
+    }
+  ],
+  "threads": [
+    {
+      "root_id": 1,
+      "message_count": 3,
+      "started_at": "2026-01-15T10:00:00.000Z",
+      "root_exported": 1
+    },
+    {
+      "root_id": 5,
+      "message_count": 1,
+      "started_at": "2026-01-15T10:04:00.000Z",
+      "root_exported": 1
+    },
+    {
+      "root_id": 999,
+      "message_count": 1,
+      "started_at": "2026-01-15T10:03:00.000Z",
+      "root_exported": 0
+    }
+  ],
+  "fts": [
+    {
+      "rowid": 1,
+      "text": "Root message: the release is scheduled for Friday morning.",
+      "sender_name": "Alex"
+    },
+    {
+      "rowid": 2,
+      "text": "Second level: I will prepare the notes for the meeting.",
+      "sender_name": "Maria"
+    },
+    {
+      "rowid": 3,
+      "text": "Third level: the updated agenda is attached.",
+      "sender_name": "Alex"
+    },
+    {
+      "rowid": 4,
+      "text": "Orphan reply: this thread starts before the exported range.",
+      "sender_name": "Dmitry"
+    },
+    {
+      "rowid": 5,
+      "text": "Another root: \"release\" notes.\nВторая строка — проверка Unicode.",
+      "sender_name": "Alex"
+    }
+  ]
+}

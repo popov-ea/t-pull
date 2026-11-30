@@ -9,15 +9,21 @@ import {
   messageCost,
 } from "./chunking.js";
 import { formatIsoDate } from "./format.js";
+import {
+  createFormatter,
+  type Formatter,
+  type FormatterContext,
+  type FormatterMessage,
+} from "./formatters.js";
 import { topicLabel } from "./render.js";
 import type { TokenCounter } from "./tokenizer.js";
 import type {
   ChunkManifestEntry,
   ExportManifest,
   ExportSettings,
+  OutputRecord,
   ThreadInfo,
 } from "./types.js";
-import { createWriter, type ExportWriter, type OutputRecord } from "./writers.js";
 
 interface TailItem {
   message: Api.Message;
@@ -32,7 +38,7 @@ interface ChunkState {
   index: number;
   file: string;
   path: string;
-  writer: ExportWriter;
+  writer: Formatter;
   messages: number;
   newMessages: number;
   tokens: number;
@@ -48,7 +54,8 @@ interface ChunkState {
 
 const CHUNK_PAD = 3;
 
-export class ChunkedWriter implements ExportWriter {
+export class ChunkedWriter implements Formatter {
+  readonly name = "chunked";
   private readonly budget: number;
   private readonly capacity: number;
   private readonly headerReserve: number;
@@ -84,15 +91,18 @@ export class ChunkedWriter implements ExportWriter {
     return this.chunksList.length;
   }
 
-  async open(): Promise<void> {
+  async init(_context: FormatterContext): Promise<void> {
+    // The chunk writer is configured in its constructor; init only creates the output directory.
     await mkdir(this.partialDir);
   }
 
-  async writeHeader(): Promise<void> {
-    // Chunk files have their own headers.
+  async onBatch(messages: FormatterMessage[]): Promise<void> {
+    for (const { message, record, thread } of messages) {
+      await this.append(message, record, thread);
+    }
   }
 
-  async writeMessage(
+  private async append(
     message: Api.Message,
     record: OutputRecord,
     thread?: ThreadInfo,
@@ -122,14 +132,15 @@ export class ChunkedWriter implements ExportWriter {
     const index = this.chunksList.length + 1;
     const file = chunkFileName(index, this.settings.format, this.settings.compression);
     const path = join(this.partialDir, file);
-    const writer = createWriter(
-      { ...this.settings, chunkIndex: index },
-      path,
-      this.counter,
-    );
+    const settings = { ...this.settings, chunkIndex: index };
+    const context: FormatterContext = {
+      settings,
+      outputPath: path,
+      counter: this.counter,
+    };
+    const writer = createFormatter(settings, path, this.counter);
 
-    await writer.open();
-    await writer.writeHeader();
+    await writer.init(context);
 
     const state: ChunkState = {
       index,
@@ -170,7 +181,7 @@ export class ChunkedWriter implements ExportWriter {
     const state = this.current;
     if (!state) throw new Error("Chunk writer is not open.");
 
-    await state.writer.writeMessage(message, record, thread);
+    await state.writer.onBatch([{ message, record, thread }]);
 
     const iso = formatIsoDate(message.date);
     state.messages += 1;
@@ -193,7 +204,9 @@ export class ChunkedWriter implements ExportWriter {
     const state = this.current;
     if (!state) throw new Error("Chunk writer is not open.");
 
-    await state.writer.writeMessage(item.message, item.record, item.thread);
+    await state.writer.onBatch([
+      { message: item.message, record: item.record, thread: item.thread },
+    ]);
 
     state.messages += 1;
     state.tokens += item.cost;
@@ -212,7 +225,7 @@ export class ChunkedWriter implements ExportWriter {
     const state = this.current;
     if (!state) return;
 
-    await state.writer.finish();
+    await state.writer.finalize();
     const fileStat = await stat(state.path);
     const content = await readFile(state.path);
     const sha256 = createHash("sha256").update(content).digest("hex");
@@ -290,7 +303,7 @@ export class ChunkedWriter implements ExportWriter {
     );
   }
 
-  async finish(): Promise<void> {
+  async finalize(): Promise<void> {
     await this.finalizeCurrent();
     await this.writeManifest("complete");
   }

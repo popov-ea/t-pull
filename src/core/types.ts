@@ -1,5 +1,10 @@
 import type { Dialog } from "teleproto/tl/custom/dialog";
 
+export type OutputRecord = Record<
+  string,
+  string | number | boolean | null | undefined
+>;
+
 export type Field =
   | "id"
   | "date"

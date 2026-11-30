@@ -1,0 +1,12 @@
+meta:
+  group: Golden Test Group
+  scope: Entire group
+  exported_at: <TIMESTAMP>
+  format_version: 1
+  message_count: 5
+messages[5]{text,id,date,sender_id,sender_name,reply_to_id,edited_at,reply_to_exported,thread_root_id}:
+  "Root message: the release is scheduled for Friday morning.",1,"2026-01-15T10:00:00.000Z","1001",Alex,null,null,null,1
+  "Second level: I will prepare the notes for the meeting.",2,"2026-01-15T10:01:00.000Z","1002",Maria,1,null,true,1
+  "Third level: the updated agenda is attached.",3,"2026-01-15T10:02:00.000Z","1001",Alex,2,"2026-01-15T10:20:00.000Z",true,1
+  "Orphan reply: this thread starts before the exported range.",4,"2026-01-15T10:03:00.000Z","1003",Dmitry,999,null,false,999
+  "Another root: \"release\" notes.\nВторая строка — проверка Unicode.",5,"2026-01-15T10:04:00.000Z","1001",Alex,null,null,null,5

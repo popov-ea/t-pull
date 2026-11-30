@@ -4,11 +4,11 @@ import { formatIsoDate, senderDisplayName } from "./format.js";
 import type {
   ExportSettings,
   Field,
+  OutputRecord,
   ParentPreview,
   ThreadInfo,
   ThreadingMode,
 } from "./types.js";
-import type { OutputRecord } from "./writers.js";
 
 export function topicLabel(settings: ExportSettings): string {
   if (settings.topicId === null) return "Entire group";

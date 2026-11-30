@@ -1,0 +1,2 @@
+{"text":"Orphan reply: this thread starts before the exported range.","id":4,"date":"2026-01-15T10:03:00.000Z","sender_id":"1003","sender_name":"Dmitry","reply_to_id":999,"reply_to_exported":false,"thread_root_id":999}
+{"text":"Another root: \"release\" notes.\nВторая строка — проверка Unicode.","id":5,"date":"2026-01-15T10:04:00.000Z","sender_id":"1001","sender_name":"Alex","reply_to_id":null,"reply_to_exported":null,"thread_root_id":5}

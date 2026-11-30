@@ -1,0 +1,10 @@
+meta:
+  group: Golden Test Group
+  scope: Entire group
+  exported_at: <TIMESTAMP>
+  format_version: 1
+  message_count: 2
+  chunk_index: 3
+messages[2]{text,id,date,sender_id,sender_name,reply_to_id,edited_at}:
+  "Third level: the updated agenda is attached.",3,"2026-01-15T10:02:00.000Z","1001",Alex,2,"2026-01-15T10:20:00.000Z"
+  "Orphan reply: this thread starts before the exported range.",4,"2026-01-15T10:03:00.000Z","1003",Dmitry,999,null

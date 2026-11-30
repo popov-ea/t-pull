@@ -13,9 +13,9 @@ import {
   type Compression,
   type ExportFormat,
   type ExportSettings,
+  type OutputRecord,
   type ThreadInfo,
 } from "./types.js";
-import type { OutputRecord } from "./writers.js";
 
 export function chunkFileName(
   index: number,

@@ -1,0 +1,4 @@
+{"text":"Root message: the release is scheduled for Friday morning.","id":1,"date":"2026-01-15T10:00:00.000Z","sender_id":"1001","sender_name":"Alex","reply_to_id":null,"reply_to_exported":null,"thread_root_id":1}
+{"text":"Second level: I will prepare the notes for the meeting.","id":2,"date":"2026-01-15T10:01:00.000Z","sender_id":"1002","sender_name":"Maria","reply_to_id":1,"reply_to_exported":true,"thread_root_id":1}
+{"text":"Third level: the updated agenda is attached.","id":3,"date":"2026-01-15T10:02:00.000Z","sender_id":"1001","sender_name":"Alex","reply_to_id":2,"edited_at":"2026-01-15T10:20:00.000Z","reply_to_exported":true,"thread_root_id":1}
+{"text":"Orphan reply: this thread starts before the exported range.","id":4,"date":"2026-01-15T10:03:00.000Z","sender_id":"1003","sender_name":"Dmitry","reply_to_id":999,"reply_to_exported":false,"thread_root_id":999}

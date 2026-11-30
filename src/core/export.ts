@@ -13,6 +13,11 @@ import { Api } from "teleproto";
 import { ChunkedWriter } from "./chunk-writer.js";
 import { pathExists } from "./config.js";
 import { formatIsoDate, formatMessage, isGeneralTopicMessage } from "./format.js";
+import {
+  createFormatter,
+  type Formatter,
+  type FormatterContext,
+} from "./formatters.js";
 import type { TelegramService } from "./telegram.js";
 import { ThreadIndex } from "./threading.js";
 import { createTokenCounter } from "./tokenizer.js";
@@ -24,7 +29,6 @@ import {
   type ExportSettings,
   type PartialKind,
 } from "./types.js";
-import { createWriter, type ExportWriter } from "./writers.js";
 
 export class ExportFailure extends Error {
   constructor(
@@ -51,7 +55,7 @@ export async function runExport(
     threading === settings.threading ? settings : { ...settings, threading };
   const partial = `${output}.partial`;
   const partialKind: PartialKind = chunked ? "directory" : "file";
-  let writer: ExportWriter | undefined;
+  let writer: Formatter | undefined;
   let written = 0;
   let bytes = 0;
   let tokens = 0;
@@ -99,6 +103,11 @@ export async function runExport(
     }
 
     const counter = await createTokenCounter(settings.chunking.tokenProfile);
+    const context: FormatterContext = {
+      settings: effectiveSettings,
+      outputPath: partial,
+      counter,
+    };
 
     if (chunked) {
       if (await pathExists(partial)) {
@@ -116,11 +125,10 @@ export async function runExport(
           );
         }
       }
-      writer = createWriter(effectiveSettings, partial, counter);
+      writer = createFormatter(effectiveSettings, partial, counter);
     }
 
-    await writer.open();
-    await writer.writeHeader();
+    await writer.init(context);
     onEvent({ type: "phase", phase: "exporting" });
 
     const selected = new Set(settings.fields);
@@ -155,7 +163,7 @@ export async function runExport(
 
       const thread = threads?.resolve(raw);
       const record = formatMessage(raw, selected, thread);
-      await writer.writeMessage(raw, record, thread);
+      await writer.onBatch([{ message: raw, record, thread }]);
       bytes = writer.bytes;
       tokens = writer.tokens;
       chunks = writer.chunks ?? 0;
@@ -181,7 +189,7 @@ export async function runExport(
 
     onEvent({ type: "phase", phase: "finalizing" });
     emitProgress(true);
-    await writer.finish();
+    await writer.finalize();
     bytes = writer.bytes;
     tokens = writer.tokens;
     chunks = writer.chunks ?? 0;

@@ -1,0 +1,9 @@
+meta:
+  group: Golden Test Group
+  scope: Entire group
+  exported_at: <TIMESTAMP>
+  format_version: 1
+  message_count: 1
+  chunk_index: 4
+messages[1]{text,id,date,sender_id,sender_name,reply_to_id,edited_at}:
+  "Another root: \"release\" notes.\nВторая строка — проверка Unicode.",5,"2026-01-15T10:04:00.000Z","1001",Alex,null,null

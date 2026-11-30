@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "status": "complete",
+  "export": {
+    "group_id": "-1001",
+    "group_title": "Golden Test Group",
+    "topic_id": null,
+    "topic_label": "Entire group",
+    "exported_at": "<TIMESTAMP>",
+    "fields": [
+      "id",
+      "date",
+      "sender_id",
+      "sender_name",
+      "reply_to_id",
+      "edited_at"
+    ]
+  },
+  "format": "toon",
+  "compression": "none",
+  "threading": "flat",
+  "chunking": {
+    "enabled": true,
+    "budget": 150,
+    "effective_budget": 150,
+    "token_profile": "generic",
+    "tokenizer": "generic",
+    "token_estimation": "approximate",
+    "safety_margin": 0,
+    "overlap_messages": 1
+  },
+  "totals": {
+    "messages": 5,
+    "tokens": 432,
+    "bytes": 1727,
+    "chunks": 4,
+    "overlap_messages": 2
+  },
+  "chunks": [
+    {
+      "chunk_id": "-1001:all:001",
+      "index": 1,
+      "file": "chunk-001.toon",
+      "bytes": 447,
+      "uncompressed_bytes": 447,
+      "tokens": 113,
+      "messages": 2,
+      "new_messages": 2,
+      "overlap_messages": 0,
+      "overlap_message_ids": [],
+      "first_message_id": 1,
+      "first_new_message_id": 1,
+      "last_message_id": 2,
+      "first_date": "2026-01-15T10:00:00.000Z",
+      "last_date": "2026-01-15T10:01:00.000Z",
+      "oversized": false,
+      "over_budget": false,
+      "sha256": "<SHA256>"
+    },
+    {
+      "chunk_id": "-1001:all:002",
+      "index": 2,
+      "file": "chunk-002.toon",
+      "bytes": 452,
+      "uncompressed_bytes": 452,
+      "tokens": 114,
+      "messages": 2,
+      "new_messages": 1,
+      "overlap_messages": 1,
+      "overlap_message_ids": [
+        2
+      ],
+      "first_message_id": 2,
+      "first_new_message_id": 3,
+      "last_message_id": 3,
+      "first_date": "2026-01-15T10:01:00.000Z",
+      "last_date": "2026-01-15T10:02:00.000Z",
+      "oversized": false,
+      "over_budget": false,
+      "sha256": "<SHA256>"
+    },
+    {
+      "chunk_id": "-1001:all:003",
+      "index": 3,
+      "file": "chunk-003.toon",
+      "bytes": 459,
+      "uncompressed_bytes": 459,
+      "tokens": 115,
+      "messages": 2,
+      "new_messages": 1,
+      "overlap_messages": 1,
+      "overlap_message_ids": [
+        3
+      ],
+      "first_message_id": 3,
+      "first_new_message_id": 4,
+      "last_message_id": 4,
+      "first_date": "2026-01-15T10:02:00.000Z",
+      "last_date": "2026-01-15T10:03:00.000Z",
+      "oversized": false,
+      "over_budget": false,
+      "sha256": "<SHA256>"
+    },
+    {
+      "chunk_id": "-1001:all:004",
+      "index": 4,
+      "file": "chunk-004.toon",
+      "bytes": 369,
+      "uncompressed_bytes": 369,
+      "tokens": 90,
+      "messages": 1,
+      "new_messages": 1,
+      "overlap_messages": 0,
+      "overlap_message_ids": [],
+      "first_message_id": 5,
+      "first_new_message_id": 5,
+      "last_message_id": 5,
+      "first_date": "2026-01-15T10:04:00.000Z",
+      "last_date": "2026-01-15T10:04:00.000Z",
+      "oversized": false,
+      "over_budget": false,
+      "sha256": "<SHA256>"
+    }
+  ]
+}
