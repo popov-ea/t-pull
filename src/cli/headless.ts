@@ -95,10 +95,10 @@ export const EXIT_FLOOD = 4;
 export const EXIT_PARTIAL = 5;
 
 const CREDENTIAL_HINT =
-  "Set TELEGRAM_API_ID and TELEGRAM_API_HASH, or run `telegram-export` " +
+  "Set TELEGRAM_API_ID and TELEGRAM_API_HASH, or run `t-pull` " +
   "once to save credentials.";
 const AUTH_HINT =
-  "Sign in once via `telegram-export` (the TUI), then run this command again.";
+  "Sign in once via `t-pull` (the TUI), then run this command again.";
 
 export interface CliWriter {
   write(chunk: string): unknown;
@@ -152,7 +152,7 @@ function helpText(): string {
 ${CLI_NAME} ${readVersion()}
 
 Scriptable, no-TTY Telegram group exporter. The interactive interface is
-\`telegram-export\`; both commands share the same export engine, state store
+\`t-pull\`; both commands share the same export engine, state store
 and resume logic.
 
 Usage:
@@ -219,7 +219,7 @@ Export options:
                                only; message ids, reply ids and thread roots
                                stay numeric for resume and threading.
   --redactions <path>          Redaction map path. Auto-created with mode 0600.
-                               Defaults to ~/.config/telegram-export/redactions.json.
+                               Defaults to ~/.config/t-pull/redactions.json.
                                Allowed without a redaction mode but then unused.
   --media <mode>               none, photos or all. Default none. photos
                                downloads photos only; all downloads photos and
@@ -239,7 +239,7 @@ Export options:
                                environment variables override profile values.
   --profiles <path>            Profiles file path. Requires --profile for
                                export. Defaults to
-                               ~/.config/telegram-export/profiles.json.
+                               ~/.config/t-pull/profiles.json.
   --preset <name>              none, qa, decisions or action-items. Replaces
                                the normal export with a JSONL dataset: a header
                                line with the system prompt, then one item per
@@ -247,7 +247,7 @@ Export options:
                                incremental and chunking are not supported.
   --preset-rules <path>        Preset rules override JSON. Missing file uses
                                the built-in English/Russian cues. Defaults to
-                               ~/.config/telegram-export/presets.json.
+                               ~/.config/t-pull/presets.json.
   --formatter <module>         Custom formatter plugin module: package name,
                                relative path or absolute path. The plugin
                                defines the output format. CLI-only; the TUI
@@ -260,26 +260,26 @@ Export options:
 
 Environment:
   TELEGRAM_API_ID, TELEGRAM_API_HASH   Telegram API credentials.
-  TELEGRAM_EXPORT_STATE_DB             State database path.
-  TELEGRAM_EXPORT_PROFILES             Profiles file path.
-  TELEGRAM_EXPORT_FORMAT               toon, jsonl, markdown or sqlite.
-  TELEGRAM_EXPORT_THREADING            flat, nested or both.
-  TELEGRAM_EXPORT_COMPRESSION          none or zstd.
-  TELEGRAM_EXPORT_FIELDS               all, or a comma-separated field list.
-  TELEGRAM_EXPORT_TOKENIZER            o200k, cl100k, claude, gemini or generic.
-  TELEGRAM_EXPORT_OUTPUT_DIR           Default output directory.
-  TELEGRAM_EXPORT_REDACT               none, basic or strict.
-  TELEGRAM_EXPORT_REDACT_IDS           none, hash or placeholder.
-  TELEGRAM_EXPORT_REDACTIONS           Redaction map path.
-  TELEGRAM_EXPORT_MEDIA                none, photos or all.
-  TELEGRAM_EXPORT_MEDIA_TYPES          Comma-separated media type list.
-  TELEGRAM_EXPORT_MEDIA_MAX_SIZE       Maximum declared media size in bytes.
-  TELEGRAM_EXPORT_MEDIA_DIR            Media directory path.
-  TELEGRAM_EXPORT_PRESET               none, qa, decisions or action-items.
-  TELEGRAM_EXPORT_PRESET_RULES         Preset rules override file path.
-  TELEGRAM_EXPORT_FORMATTER            Formatter plugin module.
-  TELEGRAM_EXPORT_FORMATTER_OPTIONS    JSON options for the formatter plugin.
-  TELEGRAM_EXPORT_FAST                 1/true enables the opt-in fast fetch.
+  T_PULL_STATE_DB             State database path.
+  T_PULL_PROFILES             Profiles file path.
+  T_PULL_FORMAT               toon, jsonl, markdown or sqlite.
+  T_PULL_THREADING            flat, nested or both.
+  T_PULL_COMPRESSION          none or zstd.
+  T_PULL_FIELDS               all, or a comma-separated field list.
+  T_PULL_TOKENIZER            o200k, cl100k, claude, gemini or generic.
+  T_PULL_OUTPUT_DIR           Default output directory.
+  T_PULL_REDACT               none, basic or strict.
+  T_PULL_REDACT_IDS           none, hash or placeholder.
+  T_PULL_REDACTIONS           Redaction map path.
+  T_PULL_MEDIA                none, photos or all.
+  T_PULL_MEDIA_TYPES          Comma-separated media type list.
+  T_PULL_MEDIA_MAX_SIZE       Maximum declared media size in bytes.
+  T_PULL_MEDIA_DIR            Media directory path.
+  T_PULL_PRESET               none, qa, decisions or action-items.
+  T_PULL_PRESET_RULES         Preset rules override file path.
+  T_PULL_FORMATTER            Formatter plugin module.
+  T_PULL_FORMATTER_OPTIONS    JSON options for the formatter plugin.
+  T_PULL_FAST                 1/true enables the opt-in fast fetch.
 
 Presets are deterministic and offline. A preset forces JSONL, all fields,
 nested threading and no chunking; compression none or zstd is allowed. The
@@ -288,7 +288,7 @@ output path must end with .jsonl (or .jsonl.zst). Resume, incremental and
 output. The interactive app selects presets on its Preset screen.
 
 Formatter plugins are loaded with full trust: they run arbitrary local code in
-the exporter process. The v1 contract is the telegram-export/formatter
+the exporter process. The v1 contract is the t-pull/formatter
 subpath. Plugin output is a single-file text format: all fields, nested
 threading, compression none, and no chunking, resume or incremental mode. The
 output path is required because there is no default extension. --preset,
@@ -313,7 +313,7 @@ a hidden .media-index.json. Downloads are resumable through <name>.part and
 deduplicated by file identity. A text-only export started without --media is
 byte-identical to earlier versions.
 
-Fast mode (--fast or TELEGRAM_EXPORT_FAST=1) is an opt-in fetch strategy for
+Fast mode (--fast or T_PULL_FAST=1) is an opt-in fetch strategy for
 full text exports. It opens an MTProto takeout session where possible and
 fetches contiguous id ranges in parallel, deduplicates by id and sorts
 ascending before the normal formatter pipeline. If a takeout session is
@@ -349,7 +349,7 @@ Exit codes:
   1  Unexpected crash.
 
 Progress and errors go to stderr. Export data is written only to the output
-path. Run \`telegram-export\` once to sign in; the CLI never prompts. Chunked
+path. Run \`t-pull\` once to sign in; the CLI never prompts. Chunked
 and zstd-compressed exports cannot be resumed or extended incrementally.
 `;
 }
@@ -684,7 +684,7 @@ async function loadCredentialsOrFail(
   } catch (error) {
     throw new CliUsageError(
       `Could not load Telegram credentials: ${errorMessage(error)} ` +
-        "Run `telegram-export` once to save them.",
+        "Run `t-pull` once to save them.",
     );
   }
 }

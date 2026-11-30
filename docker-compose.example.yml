@@ -3,8 +3,8 @@
 # Copy to docker-compose.yml, set TELEGRAM_API_ID and TELEGRAM_API_HASH in the
 # environment (or an .env file next to this file), then run:
 #
-#   docker compose run --rm telegram-export list-chats
-#   docker compose run --rm telegram-export export --chat "-1001234567890" \
+#   docker compose run --rm t-pull list-chats
+#   docker compose run --rm t-pull export --chat "-1001234567890" \
 #     --output /data/chat.jsonl --format jsonl
 #
 # The bind mount must be writable by UID/GID 10001:
@@ -13,11 +13,11 @@
 # Alternatively replace ./exports with a named volume. Never run this as root.
 
 services:
-  telegram-export:
+  t-pull:
     build: .
-    image: telegram-export:local
+    image: t-pull:local
     # To use a published GHCR image instead, remove `build: .` and use:
-    # image: ghcr.io/popov-ea/telegram-export:latest
+    # image: ghcr.io/popov-ea/t-pull:latest
     user: "10001:10001"
     working_dir: /data
     # Pass-through only: if these are unset on the host they stay unset in the
@@ -27,8 +27,8 @@ services:
       - TELEGRAM_API_HASH
     volumes:
       - ./exports:/data
-      - telegram-export-config:/home/telegram/.config/telegram-export
+      - t-pull-config:/home/telegram/.config/t-pull
     command: ["list-chats"]
 
 volumes:
-  telegram-export-config:
+  t-pull-config:

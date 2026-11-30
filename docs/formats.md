@@ -1,6 +1,6 @@
 # Output formats and examples
 
-> Part of [telegram-export](../README.md). Related: [Chunking](chunking.md), [Threading](threading.md), [Media](media.md), [Headless CLI](cli.md).
+> Part of [t-pull](../README.md). Related: [Chunking](chunking.md), [Threading](threading.md), [Media](media.md), [Headless CLI](cli.md).
 
 ## Supported formats
 

@@ -39,10 +39,10 @@ export interface McpServerHandle {
   source: ExportSource;
 }
 
-export const SERVER_NAME = "telegram-export";
+export const SERVER_NAME = "t-pull";
 
 export const SERVER_INSTRUCTIONS =
-  "This server is read-only. It exposes one existing telegram-export output at a time. " +
+  "This server is read-only. It exposes one existing t-pull output at a time. " +
   "Start with describe_export and respect its capabilities and warnings. Prefer " +
   "search_messages and then get_context or get_thread for a specific result. " +
   "Markdown exports have synthetic IDs and approximate threads; never assume they " +
@@ -550,7 +550,7 @@ export function createMcpServer(
 
   server.registerResource(
     "exports",
-    "telegram-export://exports",
+    "t-pull://exports",
     {
       title: "Exports",
       description: "Completed and running exports, always including the current export.",
@@ -569,7 +569,7 @@ export function createMcpServer(
 
   server.registerResource(
     "export-metadata",
-    "telegram-export://export/metadata",
+    "t-pull://export/metadata",
     {
       title: "Export metadata",
       description: "Metadata and capabilities of the current export.",
@@ -588,7 +588,7 @@ export function createMcpServer(
 
   server.registerResource(
     "export-manifest",
-    "telegram-export://export/manifest",
+    "t-pull://export/manifest",
     {
       title: "Export manifest",
       description:

@@ -56,7 +56,7 @@ async function withTempDir(prefix, run) {
 }
 
 test("state store creates, updates and reopens an export", async () => {
-  await withTempDir("telegram-export-state-", async (dir) => {
+  await withTempDir("t-pull-state-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const store = new StateStore(path);
     let exportId;
@@ -216,7 +216,7 @@ test("state store creates, updates and reopens an export", async () => {
 });
 
 test("exports table contains the roadmap fields and lookup indexes", async () => {
-  await withTempDir("telegram-export-state-schema-", async (dir) => {
+  await withTempDir("t-pull-state-schema-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const store = new StateStore(path);
     store.close();
@@ -292,7 +292,7 @@ test("exports table contains the roadmap fields and lookup indexes", async () =>
 });
 
 test("cancel, fail and abandon keep distinct terminal statuses", async () => {
-  await withTempDir("telegram-export-state-status-", async (dir) => {
+  await withTempDir("t-pull-state-status-", async (dir) => {
     const store = new StateStore(join(dir, "state.sqlite"));
     try {
       const cancelled = store.createExport(
@@ -344,7 +344,7 @@ test("cancel, fail and abandon keep distinct terminal statuses", async () => {
 });
 
 test("recordMessages updates content hashes instead of duplicating rows", async () => {
-  await withTempDir("telegram-export-state-messages-", async (dir) => {
+  await withTempDir("t-pull-state-messages-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const store = new StateStore(path);
     try {
@@ -391,7 +391,7 @@ test("recordMessages updates content hashes instead of duplicating rows", async 
 });
 
 test("incremental mode and first message date round-trip through the state store", async () => {
-  await withTempDir("telegram-export-state-incremental-", async (dir) => {
+  await withTempDir("t-pull-state-incremental-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const output = join(dir, "incremental.jsonl");
     const store = new StateStore(path);
@@ -459,7 +459,7 @@ test("incremental mode and first message date round-trip through the state store
 });
 
 test("a v1 state database migrates to the current schema and preserves rows", async () => {
-  await withTempDir("telegram-export-state-migrate-", async (dir) => {
+  await withTempDir("t-pull-state-migrate-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const db = new Database(path);
     try {
@@ -567,7 +567,7 @@ test("a v1 state database migrates to the current schema and preserves rows", as
 });
 
 test("a v2 state database migrates and adds profile and redaction columns", async () => {
-  await withTempDir("telegram-export-state-migrate-v2-", async (dir) => {
+  await withTempDir("t-pull-state-migrate-v2-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const db = new Database(path);
     try {
@@ -663,7 +663,7 @@ test("a v2 state database migrates and adds profile and redaction columns", asyn
 });
 
 test("profile provenance round-trips through the state store", async () => {
-  await withTempDir("telegram-export-state-profile-", async (dir) => {
+  await withTempDir("t-pull-state-profile-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const store = new StateStore(path);
     try {
@@ -704,7 +704,7 @@ test("profile provenance round-trips through the state store", async () => {
 });
 
 test("a newer state database schema version is rejected", async () => {
-  await withTempDir("telegram-export-state-version-", async (dir) => {
+  await withTempDir("t-pull-state-version-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const db = new Database(path);
     db.pragma("user_version = 7");
@@ -783,11 +783,11 @@ test("content hashes cover normalized message identity", () => {
   );
 });
 
-test("TELEGRAM_EXPORT_STATE_DB overrides the default state path", async () => {
-  await withTempDir("telegram-export-state-env-", async (dir) => {
-    const previous = process.env.TELEGRAM_EXPORT_STATE_DB;
+test("T_PULL_STATE_DB overrides the default state path", async () => {
+  await withTempDir("t-pull-state-env-", async (dir) => {
+    const previous = process.env.T_PULL_STATE_DB;
     const path = join(dir, "custom-state.sqlite");
-    process.env.TELEGRAM_EXPORT_STATE_DB = path;
+    process.env.T_PULL_STATE_DB = path;
     try {
       assert.equal(resolveStateDbPath(), path);
       const store = new StateStore();
@@ -797,16 +797,16 @@ test("TELEGRAM_EXPORT_STATE_DB overrides the default state path", async () => {
         store.close();
       }
     } finally {
-      if (previous === undefined) delete process.env.TELEGRAM_EXPORT_STATE_DB;
-      else process.env.TELEGRAM_EXPORT_STATE_DB = previous;
+      if (previous === undefined) delete process.env.T_PULL_STATE_DB;
+      else process.env.T_PULL_STATE_DB = previous;
     }
   });
 
-  assert.equal(DEFAULT_STATE_DB_PATH.endsWith(".config/telegram-export/state.sqlite"), true);
+  assert.equal(DEFAULT_STATE_DB_PATH.endsWith(".config/t-pull/state.sqlite"), true);
 });
 
 test("a v3 state database migrates to v4 and adds redaction provenance", async () => {
-  await withTempDir("telegram-export-state-migrate-v3-", async (dir) => {
+  await withTempDir("t-pull-state-migrate-v3-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const db = new Database(path);
     try {
@@ -906,7 +906,7 @@ test("a v3 state database migrates to v4 and adds redaction provenance", async (
 });
 
 test("redaction provenance round-trips and settings hashes stay stable", async () => {
-  await withTempDir("telegram-export-state-redaction-", async (dir) => {
+  await withTempDir("t-pull-state-redaction-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const store = new StateStore(path);
     try {

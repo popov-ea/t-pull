@@ -48,14 +48,14 @@ function partialContent(records) {
 
 async function withTempDir(prefix, run) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  const previous = process.env.TELEGRAM_EXPORT_STATE_DB;
+  const previous = process.env.T_PULL_STATE_DB;
   const statePath = join(dir, "state.sqlite");
-  process.env.TELEGRAM_EXPORT_STATE_DB = statePath;
+  process.env.T_PULL_STATE_DB = statePath;
   try {
     return await run({ dir, statePath });
   } finally {
-    if (previous === undefined) delete process.env.TELEGRAM_EXPORT_STATE_DB;
-    else process.env.TELEGRAM_EXPORT_STATE_DB = previous;
+    if (previous === undefined) delete process.env.T_PULL_STATE_DB;
+    else process.env.T_PULL_STATE_DB = previous;
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -138,7 +138,7 @@ function lineCount(content) {
 }
 
 test("a clean JSONL export stays byte-identical to the golden file and has no resume plan", async () => {
-  await withTempDir("telegram-export-resume-golden-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-golden-", async ({ dir }) => {
     const output = join(dir, "clean.jsonl");
     const settings = settingsFor(output);
     await cleanExport(settings, buildConversation());
@@ -153,7 +153,7 @@ test("a clean JSONL export stays byte-identical to the golden file and has no re
 });
 
 test("resume ignores formats, compression and chunking it does not support", async () => {
-  await withTempDir("telegram-export-resume-support-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-support-", async ({ dir }) => {
     for (const overrides of [
       { format: "markdown" },
       { format: "jsonl", compression: "zstd" },
@@ -176,7 +176,7 @@ test("resume ignores formats, compression and chunking it does not support", asy
 });
 
 test("a killed JSONL export resumes after the last file record without duplicates", async () => {
-  await withTempDir("telegram-export-resume-kill-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-kill-", async ({ dir }) => {
     const messages = makeMessages(150);
     const cleanSettings = settingsFor(join(dir, "clean.jsonl"));
     await cleanExport(cleanSettings, messages);
@@ -218,7 +218,7 @@ test("a killed JSONL export resumes after the last file record without duplicate
     const interruptedPartial = await readFile(`${output}.partial`, "utf8");
     assert.equal(lineCount(interruptedPartial), 120);
 
-    const running = openStore(process.env.TELEGRAM_EXPORT_STATE_DB);
+    const running = openStore(process.env.T_PULL_STATE_DB);
     let runningRow;
     try {
       runningRow = running
@@ -257,13 +257,13 @@ test("a killed JSONL export resumes after the last file record without duplicate
     assert.deepEqual(idsFrom(finalContent), Array.from({ length: 150 }, (_, i) => i + 1));
     await assert.rejects(readFile(`${output}.partial`));
 
-    const stateRow = readExport(process.env.TELEGRAM_EXPORT_STATE_DB, runningRow.exportId);
+    const stateRow = readExport(process.env.T_PULL_STATE_DB, runningRow.exportId);
     assert.equal(stateRow.status, "complete");
     assert.equal(stateRow.messageCount, 150);
     assert.equal(stateRow.lastMessageId, 150);
     assert.equal(stateRow.lastMessageDate, formatIsoDate(messages[149].date));
 
-    const afterResume = openStore(process.env.TELEGRAM_EXPORT_STATE_DB);
+    const afterResume = openStore(process.env.T_PULL_STATE_DB);
     try {
       assert.deepEqual(afterResume.listIncompleteExports(), []);
     } finally {
@@ -280,7 +280,7 @@ test("a killed JSONL export resumes after the last file record without duplicate
 });
 
 test("a torn trailing line is truncated before resume", async () => {
-  await withTempDir("telegram-export-resume-torn-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-torn-", async ({ dir }) => {
     const messages = buildConversation();
     const settings = settingsFor(join(dir, "torn.jsonl"));
     const records = recordsFor(settings, messages);
@@ -324,7 +324,7 @@ test("a torn trailing line is truncated before resume", async () => {
 });
 
 test("complete records beyond the state checkpoint are trusted when id is selected", async () => {
-  await withTempDir("telegram-export-resume-extra-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-extra-", async ({ dir }) => {
     const messages = makeMessages(6);
     const cleanSettings = settingsFor(join(dir, "extra-clean.jsonl"));
     await cleanExport(cleanSettings, messages);
@@ -362,7 +362,7 @@ test("complete records beyond the state checkpoint are trusted when id is select
 });
 
 test("state ahead of the partial file is unsafe to resume", async () => {
-  await withTempDir("telegram-export-resume-ahead-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-ahead-", async ({ dir }) => {
     const messages = makeMessages(6);
     const settings = settingsFor(join(dir, "ahead.jsonl"));
     const records = recordsFor(settings, messages);
@@ -384,7 +384,7 @@ test("state ahead of the partial file is unsafe to resume", async () => {
 });
 
 test("without id the partial is truncated to the checkpoint and resumes without duplicates", async () => {
-  await withTempDir("telegram-export-resume-no-id-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-no-id-", async ({ dir }) => {
     const messages = makeMessages(6);
     const fields = ["date", "sender_name"];
     const cleanSettings = settingsFor(join(dir, "no-id-clean.jsonl"), { fields });
@@ -426,9 +426,9 @@ test("without id the partial is truncated to the checkpoint and resumes without 
 });
 
 test("a missing partial is reported as unavailable, not resumed", async () => {
-  await withTempDir("telegram-export-resume-missing-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-missing-", async ({ dir }) => {
     const settings = settingsFor(join(dir, "missing.jsonl"));
-    const store = openStore(process.env.TELEGRAM_EXPORT_STATE_DB);
+    const store = openStore(process.env.T_PULL_STATE_DB);
     try {
       store.createExport({
         chatId: settings.group.id,
@@ -454,10 +454,10 @@ test("a missing partial is reported as unavailable, not resumed", async () => {
 });
 
 test("an existing output without a partial is treated as already finished", async () => {
-  await withTempDir("telegram-export-resume-finished-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-finished-", async ({ dir }) => {
     const messages = makeMessages(2);
     const settings = settingsFor(join(dir, "finished.jsonl"));
-    const store = openStore(process.env.TELEGRAM_EXPORT_STATE_DB);
+    const store = openStore(process.env.T_PULL_STATE_DB);
     try {
       store.createExport({
         chatId: settings.group.id,
@@ -487,7 +487,7 @@ test("an existing output without a partial is treated as already finished", asyn
 });
 
 test("discardJsonlResume abandons the row and removes partial leftovers", async () => {
-  await withTempDir("telegram-export-resume-discard-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-discard-", async ({ dir }) => {
     const messages = makeMessages(4);
     const settings = settingsFor(join(dir, "discard.jsonl"));
     const records = recordsFor(settings, messages);
@@ -507,7 +507,7 @@ test("discardJsonlResume abandons the row and removes partial leftovers", async 
     assert.equal(plan.status, "available");
     await discardJsonlResume(plan);
 
-    const row = readExport(process.env.TELEGRAM_EXPORT_STATE_DB, seeded.exportId);
+    const row = readExport(process.env.T_PULL_STATE_DB, seeded.exportId);
     assert.equal(row.status, "abandoned");
     for (const path of [
       `${settings.output}.partial`,

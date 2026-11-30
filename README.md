@@ -1,8 +1,8 @@
-# telegram-export
+# t-pull
 
 **Export Telegram group chats and forum topics to TOON, JSONL, Markdown or SQLite — for LLM, RAG, data analysis and archival workflows. Interactive TUI and scriptable CLI.**
 
-`telegram-export` is a local-first Telegram chat exporter. It signs in with your own Telegram account through MTProto, reads accessible group history directly from Telegram (no Telegram Desktop required), and writes structured message data for scripts, databases, LLM prompts and RAG pipelines. The interactive terminal app and the no-TTY `telegram-export-cli` share one export engine, state database and resume data.
+`t-pull` is a local-first Telegram chat exporter. It signs in with your own Telegram account through MTProto, reads accessible group history directly from Telegram (no Telegram Desktop required), and writes structured message data for scripts, databases, LLM prompts and RAG pipelines. The interactive terminal app and the no-TTY `t-pull-cli` share one export engine, state database and resume data.
 
 **Jump to:** [Quick start](#quick-start) · [Documentation](#documentation) · [AI and RAG](#ai-llm-and-rag-in-60-seconds) · [FAQ](#faq)
 
@@ -18,7 +18,7 @@
 |---|---|
 | **Telegram input** | Groups, supergroups and forum topics visible to your signed-in account; optional date range and message limit. |
 | **Outputs** | TOON, JSONL, Markdown or SQLite; optional zstd; token-budgeted chunk folders with a manifest. |
-| **Interfaces** | `telegram-export` (interactive TUI) and `telegram-export-cli` (no-TTY CLI). |
+| **Interfaces** | `t-pull` (interactive TUI) and `t-pull-cli` (no-TTY CLI). |
 | **AI / LLM / RAG** | Token profiles, chunk manifests, thread fields, deterministic extraction presets and Qdrant vector push. |
 | **Reliability** | Partial outputs, state checkpoints, resume for JSONL/SQLite, incremental single-file exports. |
 | **Privacy** | Local exports, optional best-effort redaction, opt-in media downloads, no telemetry. |
@@ -29,8 +29,8 @@
 ## Quick start
 
 ```bash
-git clone https://github.com/popov-ea/telegram-export.git
-cd telegram-export
+git clone https://github.com/popov-ea/t-pull.git
+cd t-pull
 npm ci
 npm run build
 npm start
@@ -104,7 +104,7 @@ The README is the overview. The detailed guides live in [`docs/`](docs/):
 | Feed chat history into an LLM context window | Token-chunked TOON or JSONL with `--max-tokens`, `--tokenizer` and optional `--chunk-overlap`; use `manifest.json` |
 | Store and query exported history | SQLite: `--format sqlite`; use `messages`, `messages_fts` and `threads` |
 | Read or share a transcript | Markdown: `--format markdown` |
-| Build a vector index for RAG | SQLite or JSONL export, then `telegram-export-cli push` to Qdrant with OpenAI, Ollama or BYO embeddings |
+| Build a vector index for RAG | SQLite or JSONL export, then `t-pull-cli push` to Qdrant with OpenAI, Ollama or BYO embeddings |
 | Extract QA pairs, decisions or action items | `--preset qa`, `--preset decisions` or `--preset action-items` |
 | Export only new messages after an initial run | `--incremental` on a single-file, uncompressed, non-chunked output |
 | Resume an interrupted export | `--resume` for uncompressed single-file JSONL or SQLite |
@@ -150,7 +150,7 @@ TOON / JSONL / Markdown / SQLite / chunked folder + manifest
 
 Telegram Desktop's built-in export is a good choice for a one-off, non-technical backup. This project is aimed at repeatable, structured and automated workflows.
 
-| Capability | Telegram Desktop export | telegram-export |
+| Capability | Telegram Desktop export | t-pull |
 |---|---|---|
 | Public group and supergroup history | Limited to messages you sent, even after joining, to reduce bulk scraping | Exports accessible public group and supergroup history through MTProto |
 | Public broadcast channels | Limited the same way, even for channels you joined | Not listed by the group picker yet; see [Limitations](docs/limitations.md) |
@@ -173,27 +173,27 @@ The exporter prepares data; it does not call a chat model, summarize conversatio
 
 ```bash
 # 1) Chunked dataset for direct LLM context
-telegram-export-cli export --chat "Product community" \
+t-pull-cli export --chat "Product community" \
   --output ./exports/product-community --format toon --threading nested \
   --max-tokens 8000 --tokenizer o200k --chunk-overlap 1
 
 # 2) SQLite source plus a Qdrant vector index
-telegram-export-cli export --chat "Product community" \
+t-pull-cli export --chat "Product community" \
   --output ./exports/product-community.sqlite --format sqlite --threading nested
-telegram-export-cli push --input ./exports/product-community.sqlite \
+t-pull-cli push --input ./exports/product-community.sqlite \
   --collection product-community --embeddings openai
 ```
 
 Use `--preset qa`, `--preset decisions` or `--preset action-items` for small deterministic JSONL datasets. Use local Ollama or `--embeddings none` when text must not leave your machine.
 
-For Claude Desktop, Cursor or another MCP client, run `telegram-export-mcp --export ./exports/product-community.sqlite` to search and read the existing export over stdio. The server is read-only and never connects to Telegram.
+For Claude Desktop, Cursor or another MCP client, run `t-pull-mcp --export ./exports/product-community.sqlite` to search and read the existing export over stdio. The server is read-only and never connects to Telegram.
 
 [AI and RAG workflows →](docs/ai-rag.md) · [MCP server →](docs/mcp.md) · [Chunking →](docs/chunking.md) · [Presets →](docs/presets.md) · [Vector push →](docs/vector-push.md)
 
 ## Privacy and security
 
 - Exports are written locally. The built-in code has no telemetry and no hosted service.
-- The Telegram session is stored in `~/.config/telegram-export/session` with mode `0600`; it grants account access. Treat it like a password.
+- The Telegram session is stored in `~/.config/t-pull/session` with mode `0600`; it grants account access. Treat it like a password.
 - Redaction is best-effort: `--redact basic` replaces structured PII, `--redact strict` also replaces sender names/usernames seen in the export; `--redact-ids` changes sender IDs. Review the output before sharing.
 - Media files are raw downloads; redaction does not apply to image or document contents. Protect the media directory.
 - `push` sends exported text to the embedding provider you choose and vectors/payloads to Qdrant; formatter plugins run with full trust and can make their own network calls.
@@ -262,7 +262,7 @@ Report vulnerabilities privately through GitHub Security Advisories. Never open 
 
 MIT. See [LICENSE](LICENSE).
 
-Copyright (c) 2026 telegram-export contributors.
+Copyright (c) 2026 t-pull contributors.
 
 ## Credits
 

@@ -58,7 +58,7 @@ async function runCustom(key, messages, settings) {
   const dir = await mkdtemp(join(root, `${key}-`));
   TEMP_DIRS.push(dir);
   const stateDb = join(dir, "state.sqlite");
-  process.env.TELEGRAM_EXPORT_STATE_DB = stateDb;
+  process.env.T_PULL_STATE_DB = stateDb;
   const output = join(dir, `${key}.jsonl`);
   const outcome = await runExport(
     makeService(messages),
@@ -76,7 +76,7 @@ async function runSqliteWithoutIds() {
   const dir = await mkdtemp(join(root, "sqlite-no-ids-"));
   TEMP_DIRS.push(dir);
   const stateDb = join(dir, "state.sqlite");
-  process.env.TELEGRAM_EXPORT_STATE_DB = stateDb;
+  process.env.T_PULL_STATE_DB = stateDb;
   const output = join(dir, "no-ids.sqlite");
   const outcome = await runExport(
     makeService(buildConversation()),
@@ -115,8 +115,8 @@ function makeMessages(count, longFirst = false) {
 }
 
 before(async () => {
-  root = await mkdtemp(join(tmpdir(), "telegram-export-mcp-test-"));
-  process.env.TELEGRAM_EXPORT_STATE_DB = join(root, "never-default.sqlite");
+  root = await mkdtemp(join(tmpdir(), "t-pull-mcp-test-"));
+  process.env.T_PULL_STATE_DB = join(root, "never-default.sqlite");
 
   await runFixture("sqlite-nested", "sqlite");
   await runFixture("jsonl-flat", "jsonl");
@@ -133,7 +133,7 @@ before(async () => {
   await runSqliteWithoutIds();
 
   // Extra state-database rows used by list_exports/list_chats/list_topics.
-  process.env.TELEGRAM_EXPORT_STATE_DB = FIXTURES.jsonl.stateDb;
+  process.env.T_PULL_STATE_DB = FIXTURES.jsonl.stateDb;
   const topicOutput = join(FIXTURES.jsonl.dir, "announcements.jsonl");
   const topicOutcome = await runExport(
     makeService(buildConversation()),
@@ -764,18 +764,18 @@ test("resources expose exports, metadata and a manifest or sidecar", async () =>
     assert.deepEqual(
       list.resources.map((resource) => resource.uri).sort(),
       [
-        "telegram-export://export/manifest",
-        "telegram-export://export/metadata",
-        "telegram-export://exports",
+        "t-pull://export/manifest",
+        "t-pull://export/metadata",
+        "t-pull://exports",
       ],
     );
     const exportsResource = await client.readResource({
-      uri: "telegram-export://exports",
+      uri: "t-pull://exports",
     });
     assert.ok(JSON.parse(exportsResource.contents[0].text).length >= 1);
 
     const metadataResource = await client.readResource({
-      uri: "telegram-export://export/metadata",
+      uri: "t-pull://export/metadata",
     });
     assert.equal(
       JSON.parse(metadataResource.contents[0].text).chatTitle,
@@ -783,7 +783,7 @@ test("resources expose exports, metadata and a manifest or sidecar", async () =>
     );
 
     const manifestResource = await client.readResource({
-      uri: "telegram-export://export/manifest",
+      uri: "t-pull://export/manifest",
     });
     const manifest = JSON.parse(manifestResource.contents[0].text);
     assert.equal(manifest.format, "jsonl");
@@ -792,7 +792,7 @@ test("resources expose exports, metadata and a manifest or sidecar", async () =>
 
   await withSource("jsonl", async ({ client }) => {
     const resource = await client.readResource({
-      uri: "telegram-export://export/manifest",
+      uri: "t-pull://export/manifest",
     });
     const sidecar = JSON.parse(resource.contents[0].text);
     assert.equal(sidecar.schema_version, 1);
@@ -803,7 +803,7 @@ test("resources expose exports, metadata and a manifest or sidecar", async () =>
     await assert.rejects(
       () =>
         client.readResource({
-          uri: "telegram-export://export/manifest",
+          uri: "t-pull://export/manifest",
         }),
       /manifest|sidecar/i,
     );
@@ -878,7 +878,7 @@ test("SQLite export is not modified by read-only calls", async () => {
     await call(client, "get_context", { id: "2" });
     await call(client, "get_thread", { id: "1" });
     await call(client, "list_exports");
-    await client.readResource({ uri: "telegram-export://export/metadata" });
+    await client.readResource({ uri: "t-pull://export/metadata" });
   });
 
   const afterContent = await readFile(path);
@@ -938,7 +938,7 @@ test("invalid, empty, unsupported and corrupt exports fail clearly", async () =>
 test("CLI prints help and version and exits 2 without a usable export", async () => {
   const help = spawnSync(process.execPath, [MCP_ENTRY, "--help"], {
     encoding: "utf8",
-    env: { ...process.env, TELEGRAM_EXPORT_STATE_DB: join(root, "cli-state.sqlite") },
+    env: { ...process.env, T_PULL_STATE_DB: join(root, "cli-state.sqlite") },
   });
   assert.equal(help.status, 0);
   assert.match(help.stdout, /Read-only MCP server/);
@@ -953,7 +953,7 @@ test("CLI prints help and version and exits 2 without a usable export", async ()
 
   const missing = spawnSync(process.execPath, [MCP_ENTRY], {
     encoding: "utf8",
-    env: { ...process.env, TELEGRAM_EXPORT_STATE_DB: join(root, "cli-state.sqlite") },
+    env: { ...process.env, T_PULL_STATE_DB: join(root, "cli-state.sqlite") },
   });
   assert.equal(missing.status, 2);
   assert.match(missing.stderr, /--export is required/);
@@ -964,7 +964,7 @@ test("CLI prints help and version and exits 2 without a usable export", async ()
     [MCP_ENTRY, "--export", join(root, "no-such-export.jsonl")],
     {
       encoding: "utf8",
-      env: { ...process.env, TELEGRAM_EXPORT_STATE_DB: join(root, "cli-state.sqlite") },
+      env: { ...process.env, T_PULL_STATE_DB: join(root, "cli-state.sqlite") },
     },
   );
   assert.equal(missingFile.status, 2);
@@ -977,7 +977,7 @@ test("CLI prints help and version and exits 2 without a usable export", async ()
     [MCP_ENTRY, "--export", unsupported],
     {
       encoding: "utf8",
-      env: { ...process.env, TELEGRAM_EXPORT_STATE_DB: join(root, "cli-state.sqlite") },
+      env: { ...process.env, T_PULL_STATE_DB: join(root, "cli-state.sqlite") },
     },
   );
   assert.equal(unsupportedResult.status, 2);

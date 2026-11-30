@@ -22,7 +22,7 @@ export function BootScreen({ status, error, onRetry, onQuit }: BootScreenProps) 
   );
 
   return (
-    <Layout hints={error ? "r retry · q quit" : "starting telegram-export"}>
+    <Layout hints={error ? "r retry · q quit" : "starting t-pull"}>
       {error ? (
         <Box flexDirection="column" borderStyle="round" borderColor={theme.danger} paddingX={1}>
           <Text bold color={theme.danger}>

@@ -33,7 +33,7 @@ export function Layout({ account, hints, children }: LayoutProps) {
       <Box flexShrink={0} width={contentWidth}>
         <Text wrap="truncate">
           <Text bold color={theme.accent}>
-            telegram-export
+            t-pull
           </Text>
           <Text dimColor> · {accountLabel}</Text>
         </Text>

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CONFIG_DIR, expandPath } from "./config.js";
+import { CONFIG_DIR, envValue, expandPath } from "./config.js";
 
 /**
  * Structured extraction presets.
@@ -200,14 +200,14 @@ function jsonErrorPosition(error: unknown): string {
 }
 
 /**
- * Explicit path > TELEGRAM_EXPORT_PRESET_RULES > the default config location.
+ * Explicit path > T_PULL_PRESET_RULES > the default config location.
  * Relative paths resolve against cwd and `~` expands to the home directory.
  */
 export function resolvePresetRulesPath(
   explicit?: string,
   cwd: string = process.cwd(),
 ): string {
-  const fromEnv = process.env.TELEGRAM_EXPORT_PRESET_RULES?.trim();
+  const fromEnv = envValue("T_PULL_PRESET_RULES")?.trim();
   const requested = explicit?.trim() || fromEnv;
   return requested ? expandPath(requested, cwd) : DEFAULT_PRESET_RULES_PATH;
 }

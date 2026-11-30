@@ -1,6 +1,6 @@
 # Limitations
 
-> Part of [telegram-export](../README.md). Related: [Privacy](privacy.md), [Formats](formats.md), [Docker](docker.md).
+> Part of [t-pull](../README.md). Related: [Privacy](privacy.md), [Formats](formats.md), [Docker](docker.md).
 
 - **Only accessible messages.** Deleted or inaccessible messages cannot be recovered. History visibility, group migrations, admin restrictions and Telegram API behavior can limit completeness. Private groups require membership; broadcast channels are not the target workflow, and public-channel export without login is not implemented.
 - **Text and captions.** Messages without text are skipped unless media is enabled. Service messages are skipped. There is no OCR, transcription, summarization or image understanding.

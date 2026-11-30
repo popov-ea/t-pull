@@ -40,18 +40,18 @@ import { settingsFor } from "./golden-fixture.mjs";
 for (const key of [
   "TELEGRAM_API_ID",
   "TELEGRAM_API_HASH",
-  "TELEGRAM_EXPORT_PROFILES",
-  "TELEGRAM_EXPORT_FORMAT",
-  "TELEGRAM_EXPORT_THREADING",
-  "TELEGRAM_EXPORT_COMPRESSION",
-  "TELEGRAM_EXPORT_FIELDS",
-  "TELEGRAM_EXPORT_TOKENIZER",
-  "TELEGRAM_EXPORT_OUTPUT_DIR",
-  "TELEGRAM_EXPORT_REDACT",
-  "TELEGRAM_EXPORT_REDACT_IDS",
-  "TELEGRAM_EXPORT_REDACTIONS",
-  "TELEGRAM_EXPORT_PRESET",
-  "TELEGRAM_EXPORT_PRESET_RULES",
+  "T_PULL_PROFILES",
+  "T_PULL_FORMAT",
+  "T_PULL_THREADING",
+  "T_PULL_COMPRESSION",
+  "T_PULL_FIELDS",
+  "T_PULL_TOKENIZER",
+  "T_PULL_OUTPUT_DIR",
+  "T_PULL_REDACT",
+  "T_PULL_REDACT_IDS",
+  "T_PULL_REDACTIONS",
+  "T_PULL_PRESET",
+  "T_PULL_PRESET_RULES",
 ]) {
   delete process.env[key];
 }
@@ -164,15 +164,15 @@ function parseJsonl(content) {
 }
 
 async function withStateDir(run) {
-  const dir = await mkdtemp(join(tmpdir(), "telegram-export-preset-"));
-  const previous = process.env.TELEGRAM_EXPORT_STATE_DB;
+  const dir = await mkdtemp(join(tmpdir(), "t-pull-preset-"));
+  const previous = process.env.T_PULL_STATE_DB;
   const statePath = join(dir, "state.sqlite");
-  process.env.TELEGRAM_EXPORT_STATE_DB = statePath;
+  process.env.T_PULL_STATE_DB = statePath;
   try {
     return await run({ dir, statePath });
   } finally {
-    if (previous === undefined) delete process.env.TELEGRAM_EXPORT_STATE_DB;
-    else process.env.TELEGRAM_EXPORT_STATE_DB = previous;
+    if (previous === undefined) delete process.env.T_PULL_STATE_DB;
+    else process.env.T_PULL_STATE_DB = previous;
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -197,7 +197,7 @@ test("default preset rules are deterministic and hashed canonically", async () =
   changed.decisions.cues.push("\\bmagic\\b");
   assert.notEqual(presetRulesHash(changed), first);
 
-  await withTempDir("telegram-export-preset-rules-missing-", async (dir) => {
+  await withTempDir("t-pull-preset-rules-missing-", async (dir) => {
     assert.deepEqual(
       loadPresetRules(join(dir, "missing.json")),
       defaultPresetRules(),
@@ -206,7 +206,7 @@ test("default preset rules are deterministic and hashed canonically", async () =
 });
 
 test("preset rule overrides replace arrays and preserve other defaults", async () => {
-  await withTempDir("telegram-export-preset-rules-", async (dir) => {
+  await withTempDir("t-pull-preset-rules-", async (dir) => {
     const path = join(dir, "presets.json");
     await writeFile(
       path,
@@ -325,7 +325,7 @@ test("preset rule files reject unknown keys, bad regexes and windows", async () 
     );
   }
 
-  await withTempDir("telegram-export-preset-rules-bad-json-", async (dir) => {
+  await withTempDir("t-pull-preset-rules-bad-json-", async (dir) => {
     const path = join(dir, "presets.json");
     await writeFile(path, '{"schema_version": 1, "presets": {');
     assert.throws(
@@ -336,24 +336,24 @@ test("preset rule files reject unknown keys, bad regexes and windows", async () 
 });
 
 test("preset rules path precedence is explicit, env, default", async () => {
-  await withTempDir("telegram-export-preset-rules-path-", async (dir) => {
+  await withTempDir("t-pull-preset-rules-path-", async (dir) => {
     const explicit = join(dir, "explicit.json");
     const fromEnv = join(dir, "env.json");
-    const previous = process.env.TELEGRAM_EXPORT_PRESET_RULES;
+    const previous = process.env.T_PULL_PRESET_RULES;
     try {
-      process.env.TELEGRAM_EXPORT_PRESET_RULES = fromEnv;
+      process.env.T_PULL_PRESET_RULES = fromEnv;
       assert.equal(resolvePresetRulesPath(explicit, dir), explicit);
       assert.equal(resolvePresetRulesPath(undefined, dir), fromEnv);
-      delete process.env.TELEGRAM_EXPORT_PRESET_RULES;
+      delete process.env.T_PULL_PRESET_RULES;
       assert.equal(
         resolvePresetRulesPath(undefined, dir).endsWith(
-          join(".config", "telegram-export", "presets.json"),
+          join(".config", "t-pull", "presets.json"),
         ),
         true,
       );
     } finally {
-      if (previous === undefined) delete process.env.TELEGRAM_EXPORT_PRESET_RULES;
-      else process.env.TELEGRAM_EXPORT_PRESET_RULES = previous;
+      if (previous === undefined) delete process.env.T_PULL_PRESET_RULES;
+      else process.env.T_PULL_PRESET_RULES = previous;
     }
   });
 });
@@ -758,7 +758,7 @@ test("a failed preset export keeps a parseable partial with flushed items", asyn
 });
 
 test("preset formatter writes one compact JSON object per line", async () => {
-  await withTempDir("telegram-export-preset-formatter-", async (dir) => {
+  await withTempDir("t-pull-preset-formatter-", async (dir) => {
     const output = join(dir, "manual.jsonl");
     const settings = presetSettings(output, "qa");
     const counter = await createTokenCounter("generic");
@@ -878,7 +878,7 @@ test("profiles validate and hash preset settings", () => {
 });
 
 test("state v6 records preset provenance and migrates v5 rows", async () => {
-  await withTempDir("telegram-export-preset-state-", async (dir) => {
+  await withTempDir("t-pull-preset-state-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const store = new StateStore(path);
     let record;
@@ -1110,14 +1110,14 @@ async function invoke(argv, options) {
 
 async function withCliTempState(prefix, run) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  const previous = process.env.TELEGRAM_EXPORT_STATE_DB;
+  const previous = process.env.T_PULL_STATE_DB;
   const statePath = join(dir, "state.sqlite");
-  process.env.TELEGRAM_EXPORT_STATE_DB = statePath;
+  process.env.T_PULL_STATE_DB = statePath;
   try {
     return await run({ dir, statePath });
   } finally {
-    if (previous === undefined) delete process.env.TELEGRAM_EXPORT_STATE_DB;
-    else process.env.TELEGRAM_EXPORT_STATE_DB = previous;
+    if (previous === undefined) delete process.env.T_PULL_STATE_DB;
+    else process.env.T_PULL_STATE_DB = previous;
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -1127,7 +1127,7 @@ function headerOf(content) {
 }
 
 test("CLI --preset writes JSONL, records provenance and reports the preset", async () => {
-  await withCliTempState("telegram-export-cli-preset-", async ({ dir, statePath }) => {
+  await withCliTempState("t-pull-cli-preset-", async ({ dir, statePath }) => {
     const output = join(dir, "qa.jsonl");
     const result = await invoke(
       [
@@ -1176,7 +1176,7 @@ test("CLI --preset writes JSONL, records provenance and reports the preset", asy
 });
 
 test("CLI preset validation exits 2 before connecting", async () => {
-  await withCliTempState("telegram-export-cli-preset-errors-", async ({ dir }) => {
+  await withCliTempState("t-pull-cli-preset-errors-", async ({ dir }) => {
     const output = join(dir, "out.jsonl");
     let created = 0;
     const run = (argv, config) =>
@@ -1298,7 +1298,7 @@ test("CLI preset validation exits 2 before connecting", async () => {
 });
 
 test("CLI preset env and profiles apply the preset and rules file", async () => {
-  await withCliTempState("telegram-export-cli-preset-env-", async ({ dir }) => {
+  await withCliTempState("t-pull-cli-preset-env-", async ({ dir }) => {
     const rulesPath = join(dir, "rules.json");
     await writeFile(
       rulesPath,
@@ -1309,8 +1309,8 @@ test("CLI preset env and profiles apply the preset and rules file", async () => 
     );
     const output = join(dir, "env.jsonl");
 
-    process.env.TELEGRAM_EXPORT_PRESET = "qa";
-    process.env.TELEGRAM_EXPORT_PRESET_RULES = rulesPath;
+    process.env.T_PULL_PRESET = "qa";
+    process.env.T_PULL_PRESET_RULES = rulesPath;
     try {
       const fromEnv = await invoke(
         ["export", "--chat", "-1001", "--output", output],
@@ -1324,11 +1324,11 @@ test("CLI preset env and profiles apply the preset and rules file", async () => 
         presetRulesHash(loadPresetRules(rulesPath)),
       );
     } finally {
-      delete process.env.TELEGRAM_EXPORT_PRESET;
-      delete process.env.TELEGRAM_EXPORT_PRESET_RULES;
+      delete process.env.T_PULL_PRESET;
+      delete process.env.T_PULL_PRESET_RULES;
     }
 
-    process.env.TELEGRAM_EXPORT_PRESET = "xml";
+    process.env.T_PULL_PRESET = "xml";
     try {
       let created = 0;
       const invalid = await invoke(
@@ -1342,10 +1342,10 @@ test("CLI preset env and profiles apply the preset and rules file", async () => 
         },
       );
       assert.equal(invalid.code, 2);
-      assert.match(invalid.stderr, /TELEGRAM_EXPORT_PRESET/);
+      assert.match(invalid.stderr, /T_PULL_PRESET/);
       assert.equal(created, 0);
     } finally {
-      delete process.env.TELEGRAM_EXPORT_PRESET;
+      delete process.env.T_PULL_PRESET;
     }
 
     const profilePath = join(dir, "profiles.json");
@@ -1383,7 +1383,7 @@ test("CLI preset env and profiles apply the preset and rules file", async () => 
 });
 
 test("CLI preset redaction applies to item text and stderr keeps no PII", async () => {
-  await withCliTempState("telegram-export-cli-preset-redact-", async ({ dir }) => {
+  await withCliTempState("t-pull-cli-preset-redact-", async ({ dir }) => {
     const output = join(dir, "redacted.jsonl");
     const redactions = join(dir, "redactions.json");
     const messages = [
@@ -1423,7 +1423,7 @@ test("CLI preset redaction applies to item text and stderr keeps no PII", async 
 });
 
 test("CLI preset default output uses .jsonl and zstd uses .jsonl.zst", async () => {
-  await withCliTempState("telegram-export-cli-preset-output-", async ({ dir }) => {
+  await withCliTempState("t-pull-cli-preset-output-", async ({ dir }) => {
     const plain = await invoke(
       ["export", "--chat", "-1001", "--preset", "qa"],
       { dir, service: cliService(presetConversation()), config: baseConfig(dir) },
@@ -1461,7 +1461,7 @@ test("CLI preset default output uses .jsonl and zstd uses .jsonl.zst", async () 
 });
 
 test("CLI --restart discards a preset partial", async () => {
-  await withCliTempState("telegram-export-cli-preset-restart-", async ({ dir }) => {
+  await withCliTempState("t-pull-cli-preset-restart-", async ({ dir }) => {
     const output = join(dir, "restart.jsonl");
     await writeFile(`${output}.partial`, "not a dataset\n");
     const result = await invoke(

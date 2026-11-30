@@ -4,12 +4,12 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { expandPath } from "./core/config.js";
+import { envValue, expandPath } from "./core/config.js";
 import { DEFAULT_STATE_DB_PATH } from "./core/state.js";
 import { createMcpServer, type McpServerHandle } from "./mcp/server.js";
 import { McpSourceError } from "./mcp/types.js";
 
-const CLI_NAME = "telegram-export-mcp";
+const CLI_NAME = "t-pull-mcp";
 
 function readVersion(): string {
   try {
@@ -28,7 +28,7 @@ function helpText(): string {
   return `\
 ${CLI_NAME} ${readVersion()}
 
-Read-only MCP server for an existing telegram-export output.
+Read-only MCP server for an existing t-pull output.
 
 Usage:
   ${CLI_NAME} --export <path> [--state-db <path>] [--verbose]
@@ -39,8 +39,8 @@ Options:
   --export <path>     Export file or chunked folder with manifest.json. Required.
                       Supports SQLite, JSONL, TOON, Markdown and chunked folders.
   --state-db <path>   Read-only state database used by list_exports.
-                      Default: TELEGRAM_EXPORT_STATE_DB or
-                      ~/.config/telegram-export/state.sqlite
+                      Default: T_PULL_STATE_DB or
+                      ~/.config/t-pull/state.sqlite
   --verbose           Log startup information to stderr.
   -h, --help          Print this help.
   -v, --version       Print the version.
@@ -58,7 +58,7 @@ function errorMessage(error: unknown): string {
 }
 
 function defaultStateDbPath(cwd: string): string {
-  const configured = process.env.TELEGRAM_EXPORT_STATE_DB?.trim();
+  const configured = envValue("T_PULL_STATE_DB")?.trim();
   if (configured) return expandPath(configured, cwd);
   return DEFAULT_STATE_DB_PATH;
 }

@@ -21,14 +21,14 @@ function readVersion(): string {
 
 function printHelp(): void {
   process.stdout.write(
-    `telegram-export ${readVersion()}\n\n` +
+    `t-pull ${readVersion()}\n\n` +
       "Interactive terminal app that exports Telegram group text to JSONL.\n\n" +
       "Usage:\n" +
-      "  telegram-export              start the interactive interface\n" +
-      "  telegram-export-cli          scriptable export commands\n" +
-      "                               (see telegram-export-cli --help)\n" +
-      "  telegram-export --help       show this message\n" +
-      "  telegram-export --version    print the version\n\n" +
+      "  t-pull              start the interactive interface\n" +
+      "  t-pull-cli          scriptable export commands\n" +
+      "                               (see t-pull-cli --help)\n" +
+      "  t-pull --help       show this message\n" +
+      "  t-pull --version    print the version\n\n" +
       "Exports are configured inside the app. It must run in a real terminal.\n",
   );
 }
@@ -47,14 +47,14 @@ async function main(): Promise<void> {
   }
 
   if (args.length > 0) {
-    process.stderr.write(`Unknown argument: ${args[0]}\nRun telegram-export --help for usage.\n`);
+    process.stderr.write(`Unknown argument: ${args[0]}\nRun t-pull --help for usage.\n`);
     process.exitCode = 1;
     return;
   }
 
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     process.stderr.write(
-      "telegram-export is an interactive app and must run in a real terminal.\n",
+      "t-pull is an interactive app and must run in a real terminal.\n",
     );
     process.exitCode = 1;
     return;

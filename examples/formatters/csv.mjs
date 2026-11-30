@@ -1,8 +1,8 @@
-// Example third-party formatter plugin for telegram-export.
+// Example third-party formatter plugin for t-pull.
 //
 // A plugin installed from npm can import the public contract by subpath:
 //
-//   import { defineFormatter } from "telegram-export/formatter";
+//   import { defineFormatter } from "t-pull/formatter";
 //
 // This repository example imports the built output directly so it runs from a
 // checkout without publishing. Run `npm run build` first.

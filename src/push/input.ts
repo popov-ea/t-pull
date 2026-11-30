@@ -329,7 +329,7 @@ function readSqlite(
     if (!table) {
       throw new PushInputError(
         "The SQLite input has no messages table. Push a SQLite export " +
-          "created by telegram-export.",
+          "created by t-pull.",
       );
     }
 

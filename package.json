@@ -1,5 +1,5 @@
 {
-  "name": "telegram-export",
+  "name": "t-pull",
   "version": "0.3.0",
   "private": true,
   "type": "module",
@@ -7,10 +7,10 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/popov-ea/telegram-export.git"
+    "url": "git+https://github.com/popov-ea/t-pull.git"
   },
   "bugs": {
-    "url": "https://github.com/popov-ea/telegram-export/issues"
+    "url": "https://github.com/popov-ea/t-pull/issues"
   },
   "exports": {
     ".": {
@@ -24,9 +24,9 @@
     "./package.json": "./package.json"
   },
   "bin": {
-    "telegram-export": "dist/cli.js",
-    "telegram-export-cli": "dist/headless.js",
-    "telegram-export-mcp": "dist/mcp.js"
+    "t-pull": "dist/cli.js",
+    "t-pull-cli": "dist/headless.js",
+    "t-pull-mcp": "dist/mcp.js"
   },
   "scripts": {
     "build": "tsc",

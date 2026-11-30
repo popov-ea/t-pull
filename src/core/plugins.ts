@@ -192,7 +192,7 @@ function validatePlugin(
       actualVersion === undefined ? "no apiVersion" : `apiVersion ${String(actualVersion)}`;
     const hint =
       typeof actualVersion === "number" && actualVersion > FORMATTER_API_VERSION
-        ? " Upgrade telegram-export or use a plugin that supports API version 1."
+        ? " Upgrade t-pull or use a plugin that supports API version 1."
         : "";
     throw new FormatterPluginError(
       `${label} is not compatible: expected ` +

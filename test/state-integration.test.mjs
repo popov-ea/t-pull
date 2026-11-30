@@ -20,15 +20,15 @@ import {
 } from "./golden-fixture.mjs";
 
 async function withStateDir(run) {
-  const dir = await mkdtemp(join(tmpdir(), "telegram-export-state-integration-"));
-  const previous = process.env.TELEGRAM_EXPORT_STATE_DB;
+  const dir = await mkdtemp(join(tmpdir(), "t-pull-state-integration-"));
+  const previous = process.env.T_PULL_STATE_DB;
   const statePath = join(dir, "state.sqlite");
-  process.env.TELEGRAM_EXPORT_STATE_DB = statePath;
+  process.env.T_PULL_STATE_DB = statePath;
   try {
     return await run({ dir, statePath });
   } finally {
-    if (previous === undefined) delete process.env.TELEGRAM_EXPORT_STATE_DB;
-    else process.env.TELEGRAM_EXPORT_STATE_DB = previous;
+    if (previous === undefined) delete process.env.T_PULL_STATE_DB;
+    else process.env.T_PULL_STATE_DB = previous;
     await rm(dir, { recursive: true, force: true });
   }
 }

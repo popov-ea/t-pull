@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "telegram-export profiles",
-  "description": "Named export defaults for telegram-export-cli. Runtime validation is implemented by src/core/profiles.ts; keep this schema in sync with it.",
+  "title": "t-pull profiles",
+  "description": "Named export defaults for t-pull-cli. Runtime validation is implemented by src/core/profiles.ts; keep this schema in sync with it.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "profiles"],

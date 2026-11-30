@@ -63,14 +63,14 @@ function makeThreadedMessages(count) {
 
 async function withTempDir(prefix, run) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  const previous = process.env.TELEGRAM_EXPORT_STATE_DB;
+  const previous = process.env.T_PULL_STATE_DB;
   const statePath = join(dir, "state.sqlite");
-  process.env.TELEGRAM_EXPORT_STATE_DB = statePath;
+  process.env.T_PULL_STATE_DB = statePath;
   try {
     return await run({ dir, statePath });
   } finally {
-    if (previous === undefined) delete process.env.TELEGRAM_EXPORT_STATE_DB;
-    else process.env.TELEGRAM_EXPORT_STATE_DB = previous;
+    if (previous === undefined) delete process.env.T_PULL_STATE_DB;
+    else process.env.T_PULL_STATE_DB = previous;
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -223,7 +223,7 @@ function createDuplicatePartial(path) {
 }
 
 test("SQLite resume is limited to single-file exports", async () => {
-  await withTempDir("telegram-export-resume-sqlite-support-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-sqlite-support-", async ({ dir }) => {
     const output = join(dir, "support.sqlite");
     const chunked = settingsFor(output, {
       format: "sqlite",
@@ -242,7 +242,7 @@ test("SQLite resume is limited to single-file exports", async () => {
 });
 
 test("a killed SQLite export resumes from the partial database without duplicates", async () => {
-  await withTempDir("telegram-export-resume-sqlite-kill-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-sqlite-kill-", async ({ dir }) => {
     const messages = makeMessages(150);
     const cleanSettings = settingsFor(join(dir, "clean.sqlite"), {
       format: "sqlite",
@@ -256,7 +256,7 @@ test("a killed SQLite export resumes from the partial database without duplicate
     const interrupted = await interruptAfter(settings, messages, 120);
     assert.equal(interrupted.status, "cancelled");
 
-    const running = openStore(process.env.TELEGRAM_EXPORT_STATE_DB);
+    const running = openStore(process.env.T_PULL_STATE_DB);
     let runningRow;
     try {
       runningRow = running
@@ -322,7 +322,7 @@ test("a killed SQLite export resumes from the partial database without duplicate
     await assert.rejects(readFile(`${output}.partial`));
 
     const stateRow = readExport(
-      process.env.TELEGRAM_EXPORT_STATE_DB,
+      process.env.T_PULL_STATE_DB,
       runningRow.exportId,
     );
     assert.equal(stateRow.status, "complete");
@@ -332,11 +332,11 @@ test("a killed SQLite export resumes from the partial database without duplicate
     assert.equal(stateRow.tokens, Number(cleanSnapshot.meta.total_tokens));
     assert.equal(stateRow.bytes, (await stat(output)).size);
     assert.equal(
-      countExportsForOutput(process.env.TELEGRAM_EXPORT_STATE_DB, output),
+      countExportsForOutput(process.env.T_PULL_STATE_DB, output),
       1,
     );
 
-    const afterResume = openStore(process.env.TELEGRAM_EXPORT_STATE_DB);
+    const afterResume = openStore(process.env.T_PULL_STATE_DB);
     try {
       assert.deepEqual(afterResume.listIncompleteExports(), []);
     } finally {
@@ -346,7 +346,7 @@ test("a killed SQLite export resumes from the partial database without duplicate
 });
 
 test("the SQLite database wins over a lagging state checkpoint", async () => {
-  await withTempDir("telegram-export-resume-sqlite-db-ahead-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-sqlite-db-ahead-", async ({ dir }) => {
     const messages = makeMessages(30);
     const output = join(dir, "ahead.sqlite");
     const settings = settingsFor(output, { format: "sqlite" });
@@ -354,7 +354,7 @@ test("the SQLite database wins over a lagging state checkpoint", async () => {
     const interrupted = await interruptAfter(settings, messages, 20);
     assert.equal(interrupted.status, "cancelled");
 
-    const store = openStore(process.env.TELEGRAM_EXPORT_STATE_DB);
+    const store = openStore(process.env.T_PULL_STATE_DB);
     let runningRow;
     try {
       runningRow = store
@@ -383,12 +383,12 @@ test("the SQLite database wins over a lagging state checkpoint", async () => {
     assert.equal(resumed.status, "done");
     assert.equal(resumed.result.count, 30);
     assert.equal(snapshotSqlite(output).messages.length, 30);
-    assert.equal(readExport(process.env.TELEGRAM_EXPORT_STATE_DB, runningRow.exportId).status, "complete");
+    assert.equal(readExport(process.env.T_PULL_STATE_DB, runningRow.exportId).status, "complete");
   });
 });
 
 test("a state checkpoint ahead of the SQLite database is unsafe to resume", async () => {
-  await withTempDir("telegram-export-resume-sqlite-state-ahead-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-sqlite-state-ahead-", async ({ dir }) => {
     const messages = makeMessages(5);
     const cleanSettings = settingsFor(join(dir, "clean.sqlite"), {
       format: "sqlite",
@@ -413,7 +413,7 @@ test("a state checkpoint ahead of the SQLite database is unsafe to resume", asyn
 });
 
 test("a missing SQLite partial is unavailable and a final database means finished", async () => {
-  await withTempDir("telegram-export-resume-sqlite-missing-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-sqlite-missing-", async ({ dir }) => {
     const missingSettings = settingsFor(join(dir, "missing.sqlite"), {
       format: "sqlite",
     });
@@ -449,7 +449,7 @@ test("a missing SQLite partial is unavailable and a final database means finishe
 });
 
 test("a corrupt SQLite partial is blocked as unavailable", async () => {
-  await withTempDir("telegram-export-resume-sqlite-corrupt-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-sqlite-corrupt-", async ({ dir }) => {
     const output = join(dir, "corrupt.sqlite");
     const settings = settingsFor(output, { format: "sqlite" });
     await writeFile(`${output}.partial`, "this is not a SQLite database");
@@ -470,7 +470,7 @@ test("a corrupt SQLite partial is blocked as unavailable", async () => {
 });
 
 test("duplicate message ids in the SQLite partial are unsafe to resume", async () => {
-  await withTempDir("telegram-export-resume-sqlite-duplicates-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-sqlite-duplicates-", async ({ dir }) => {
     const output = join(dir, "duplicates.sqlite");
     const settings = settingsFor(output, { format: "sqlite" });
     createDuplicatePartial(`${output}.partial`);
@@ -488,7 +488,7 @@ test("duplicate message ids in the SQLite partial are unsafe to resume", async (
 });
 
 test("nested SQLite resume preserves thread columns across the checkpoint", async () => {
-  await withTempDir("telegram-export-resume-sqlite-nested-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-sqlite-nested-", async ({ dir }) => {
     const messages = makeThreadedMessages(150);
     const cleanSettings = settingsFor(join(dir, "clean.sqlite"), {
       format: "sqlite",
@@ -520,7 +520,7 @@ test("nested SQLite resume preserves thread columns across the checkpoint", asyn
 });
 
 test("SQLite resume without the id field continues when the database matches the checkpoint", async () => {
-  await withTempDir("telegram-export-resume-sqlite-no-id-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-sqlite-no-id-", async ({ dir }) => {
     const messages = makeMessages(120);
     const fields = ["date", "sender_name"];
     const cleanSettings = settingsFor(join(dir, "clean.sqlite"), {
@@ -554,7 +554,7 @@ test("SQLite resume without the id field continues when the database matches the
 });
 
 test("without the id field a SQLite database ahead of the checkpoint is unsafe", async () => {
-  await withTempDir("telegram-export-resume-sqlite-no-id-ahead-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-sqlite-no-id-ahead-", async ({ dir }) => {
     const messages = makeMessages(30);
     const output = join(dir, "no-id-ahead.sqlite");
     const settings = settingsFor(output, {
@@ -572,7 +572,7 @@ test("without the id field a SQLite database ahead of the checkpoint is unsafe",
 });
 
 test("discardResume removes SQLite leftovers and keeps the final output", async () => {
-  await withTempDir("telegram-export-resume-sqlite-discard-", async ({ dir }) => {
+  await withTempDir("t-pull-resume-sqlite-discard-", async ({ dir }) => {
     const messages = makeMessages(4);
     const cleanSettings = settingsFor(join(dir, "clean.sqlite"), {
       format: "sqlite",
@@ -605,7 +605,7 @@ test("discardResume removes SQLite leftovers and keeps the final output", async 
     await discardResume(plan);
 
     const row = readExport(
-      process.env.TELEGRAM_EXPORT_STATE_DB,
+      process.env.T_PULL_STATE_DB,
       seeded.exportId,
     );
     assert.equal(row.status, "abandoned");

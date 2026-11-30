@@ -11,8 +11,8 @@ import { ThreadIndex } from "../dist/core/threading.js";
 import { ALL_FIELDS } from "../dist/core/types.js";
 
 // Keep the central state database out of the developer's home directory.
-const STATE_DIR = await mkdtemp(join(tmpdir(), "telegram-export-state-"));
-process.env.TELEGRAM_EXPORT_STATE_DB = join(STATE_DIR, "state.sqlite");
+const STATE_DIR = await mkdtemp(join(tmpdir(), "t-pull-state-"));
+process.env.T_PULL_STATE_DB = join(STATE_DIR, "state.sqlite");
 test.after(async () => {
   await rm(STATE_DIR, { recursive: true, force: true });
 });
@@ -130,7 +130,7 @@ test("ThreadIndex propagates an orphan root through replies", () => {
 });
 
 test("nested JSONL adds thread fields after selected fields", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "telegram-export-threading-"));
+  const dir = await mkdtemp(join(tmpdir(), "t-pull-threading-"));
   try {
     const output = await exportTo(dir, "nested.jsonl");
     const rows = readJsonl(await readFile(output, "utf8"));
@@ -186,7 +186,7 @@ test("nested JSONL adds thread fields after selected fields", async () => {
 });
 
 test("nested TOON uses one uniform thread column list", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "telegram-export-threading-"));
+  const dir = await mkdtemp(join(tmpdir(), "t-pull-threading-"));
   try {
     const output = await exportTo(dir, "nested.toon", { format: "toon" });
     const content = await readFile(output, "utf8");
@@ -222,7 +222,7 @@ test("nested TOON uses one uniform thread column list", async () => {
 });
 
 test("nested Markdown quotes the immediate parent and marks orphans", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "telegram-export-threading-"));
+  const dir = await mkdtemp(join(tmpdir(), "t-pull-threading-"));
   try {
     const output = await exportTo(dir, "nested.md", { format: "markdown" });
     const content = await readFile(output, "utf8");
@@ -254,7 +254,7 @@ test("nested Markdown quotes the immediate parent and marks orphans", async () =
 });
 
 test("both Markdown keeps the reply line and adds the parent quote", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "telegram-export-threading-"));
+  const dir = await mkdtemp(join(tmpdir(), "t-pull-threading-"));
   try {
     const output = await exportTo(dir, "both.md", {
       format: "markdown",
@@ -278,7 +278,7 @@ test("both Markdown keeps the reply line and adds the parent quote", async () =>
 });
 
 test("parent quotes use only the selected sender and date fields", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "telegram-export-threading-"));
+  const dir = await mkdtemp(join(tmpdir(), "t-pull-threading-"));
   try {
     const nested = await exportTo(dir, "text-only-nested.md", {
       format: "markdown",
@@ -308,7 +308,7 @@ test("parent quotes use only the selected sender and date fields", async () => {
 });
 
 test("nested SQLite stores thread columns, indexes and the threads view", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "telegram-export-threading-"));
+  const dir = await mkdtemp(join(tmpdir(), "t-pull-threading-"));
   try {
     const output = await exportTo(dir, "nested.sqlite", { format: "sqlite" });
     const opened = new Database(output, { readonly: true });
@@ -375,7 +375,7 @@ test("nested SQLite stores thread columns, indexes and the threads view", async 
 });
 
 test("flat mode keeps the existing output and leaves SQLite threads empty", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "telegram-export-threading-"));
+  const dir = await mkdtemp(join(tmpdir(), "t-pull-threading-"));
   try {
     const jsonl = await exportTo(dir, "flat.jsonl", { threading: "flat" });
     const rows = readJsonl(await readFile(jsonl, "utf8"));
@@ -433,7 +433,7 @@ test("flat mode keeps the existing output and leaves SQLite threads empty", asyn
 });
 
 test("chunked nested TOON keeps thread fields and records the manifest mode", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "telegram-export-threading-"));
+  const dir = await mkdtemp(join(tmpdir(), "t-pull-threading-"));
   try {
     const output = await exportTo(dir, "chunked", {
       format: "toon",

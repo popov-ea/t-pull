@@ -1,14 +1,14 @@
 # Formatter plugins
 
-> Part of [telegram-export](../README.md). Related: [Headless CLI](cli.md), [Formats](formats.md), [Development](development.md).
+> Part of [t-pull](../README.md). Related: [Headless CLI](cli.md), [Formats](formats.md), [Development](development.md).
 
-Formatter plugins are an explicit, opt-in extension point for custom output formats. They are **CLI-only in this version**: the TUI never loads or executes plugin code, and a profile with `formatter` is shown in Profiles but cannot be applied there. Plugin profiles work with `telegram-export-cli export --profile <name>` and with the equivalent flags.
+Formatter plugins are an explicit, opt-in extension point for custom output formats. They are **CLI-only in this version**: the TUI never loads or executes plugin code, and a profile with `formatter` is shown in Profiles but cannot be applied there. Plugin profiles work with `t-pull-cli export --profile <name>` and with the equivalent flags.
 
 > **Full trust.** A formatter plugin is arbitrary local code. It runs inside the exporter process with the same permissions as your user, can read the messages being exported and can access anything else your process can. Only install or reference plugins you would run yourself. The exporter does not sandbox plugins.
 
 ## Public contract
 
-The documented API is the `telegram-export/formatter` subpath of this package:
+The documented API is the `t-pull/formatter` subpath of this package:
 
 ```ts
 import {
@@ -16,7 +16,7 @@ import {
   type FormatterContextV1,
   type FormatterInstanceV1,
   type NormalizedMessage,
-} from "telegram-export/formatter";
+} from "t-pull/formatter";
 
 export const apiVersion = 1;
 export const name = "csv";
@@ -47,7 +47,7 @@ A plugin module may use named exports (`apiVersion`, `name`, `create`) or a defa
 
 ```bash
 npm run build
-telegram-export-cli export \
+t-pull-cli export \
   --chat -1001234567890 \
   --output ./messages.csv \
   --formatter ./examples/formatters/csv.mjs \

@@ -31,16 +31,16 @@ import { buildConversation, makeService, settingsFor } from "./golden-fixture.mj
 for (const key of [
   "TELEGRAM_API_ID",
   "TELEGRAM_API_HASH",
-  "TELEGRAM_EXPORT_PROFILES",
-  "TELEGRAM_EXPORT_FORMAT",
-  "TELEGRAM_EXPORT_THREADING",
-  "TELEGRAM_EXPORT_COMPRESSION",
-  "TELEGRAM_EXPORT_FIELDS",
-  "TELEGRAM_EXPORT_TOKENIZER",
-  "TELEGRAM_EXPORT_OUTPUT_DIR",
-  "TELEGRAM_EXPORT_REDACT",
-  "TELEGRAM_EXPORT_REDACT_IDS",
-  "TELEGRAM_EXPORT_REDACTIONS",
+  "T_PULL_PROFILES",
+  "T_PULL_FORMAT",
+  "T_PULL_THREADING",
+  "T_PULL_COMPRESSION",
+  "T_PULL_FIELDS",
+  "T_PULL_TOKENIZER",
+  "T_PULL_OUTPUT_DIR",
+  "T_PULL_REDACT",
+  "T_PULL_REDACT_IDS",
+  "T_PULL_REDACTIONS",
 ]) {
   delete process.env[key];
 }
@@ -167,14 +167,14 @@ async function withTempDir(prefix, run) {
 
 async function withStateDir(prefix, run) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  const previous = process.env.TELEGRAM_EXPORT_STATE_DB;
+  const previous = process.env.T_PULL_STATE_DB;
   const statePath = join(dir, "state.sqlite");
-  process.env.TELEGRAM_EXPORT_STATE_DB = statePath;
+  process.env.T_PULL_STATE_DB = statePath;
   try {
     return await run({ dir, statePath });
   } finally {
-    if (previous === undefined) delete process.env.TELEGRAM_EXPORT_STATE_DB;
-    else process.env.TELEGRAM_EXPORT_STATE_DB = previous;
+    if (previous === undefined) delete process.env.T_PULL_STATE_DB;
+    else process.env.T_PULL_STATE_DB = previous;
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -203,7 +203,7 @@ function readState(statePath, sql, params = []) {
 }
 
 test("basic redaction removes structured PII and keeps placeholders stable", async () => {
-  await withTempDir("telegram-export-redact-basic-", async (dir) => {
+  await withTempDir("t-pull-redact-basic-", async (dir) => {
     const mapPath = join(dir, "redactions", "redactions.json");
     const redactor = await createRedactor({
       mode: "basic",
@@ -266,7 +266,7 @@ test("basic redaction removes structured PII and keeps placeholders stable", asy
 });
 
 test("strict redaction adds sender names, usernames and @mentions", async () => {
-  await withTempDir("telegram-export-redact-strict-", async (dir) => {
+  await withTempDir("t-pull-redact-strict-", async (dir) => {
     const mapPath = join(dir, "redactions.json");
     const redactor = await createRedactor({
       mode: "strict",
@@ -311,7 +311,7 @@ test("strict redaction adds sender names, usernames and @mentions", async () => 
 });
 
 test("redaction map round-trips, validates and sorts without leaking values", async () => {
-  await withTempDir("telegram-export-redact-map-", async (dir) => {
+  await withTempDir("t-pull-redact-map-", async (dir) => {
     const missing = join(dir, "missing.json");
     const empty = await loadRedactionMap(missing);
     assert.equal(empty.replacements.size, 0);
@@ -398,7 +398,7 @@ test("redaction map round-trips, validates and sorts without leaking values", as
 });
 
 test("explicit map replacements apply in basic mode, case-insensitively", async () => {
-  await withTempDir("telegram-export-redact-explicit-", async (dir) => {
+  await withTempDir("t-pull-redact-explicit-", async (dir) => {
     const mapPath = join(dir, "redactions.json");
     await saveRedactionMap(mapPath, {
       schemaVersion: 1,
@@ -440,7 +440,7 @@ test("explicit map replacements apply in basic mode, case-insensitively", async 
 });
 
 test("redactor creates and reuses the id salt", async () => {
-  await withTempDir("telegram-export-redact-salt-", async (dir) => {
+  await withTempDir("t-pull-redact-salt-", async (dir) => {
     const mapPath = join(dir, "redactions.json");
     const first = await createRedactor({ mode: "none", ids: "hash", mapPath });
     const salt = (await loadRedactionMap(mapPath)).idSalt;
@@ -461,7 +461,7 @@ test("redactor creates and reuses the id salt", async () => {
 });
 
 test("sender ids are redacted but message and thread ids stay numeric", async () => {
-  await withTempDir("telegram-export-redact-ids-", async (dir) => {
+  await withTempDir("t-pull-redact-ids-", async (dir) => {
     const mapPath = join(dir, "redactions.json");
     const redactor = await createRedactor({
       mode: "none",
@@ -513,7 +513,7 @@ test("sender ids are redacted but message and thread ids stay numeric", async ()
 });
 
 test("strict thread parent previews are redacted without mutating the input", async () => {
-  await withTempDir("telegram-export-redact-thread-", async (dir) => {
+  await withTempDir("t-pull-redact-thread-", async (dir) => {
     const redactor = await createRedactor({
       mode: "strict",
       ids: "none",
@@ -545,7 +545,7 @@ test("strict thread parent previews are redacted without mutating the input", as
 });
 
 test("formatters write redacted records and keep raw content hashes", async () => {
-  await withStateDir("telegram-export-redact-formats-", async ({ dir, statePath }) => {
+  await withStateDir("t-pull-redact-formats-", async ({ dir, statePath }) => {
     const messages = corpus();
     for (const format of ["jsonl", "toon", "markdown", "sqlite"]) {
       const mapPath = join(dir, `redactions-${format}.json`);
@@ -628,7 +628,7 @@ test("formatters write redacted records and keep raw content hashes", async () =
 });
 
 test("chunk manifests record redaction provenance without raw values", async () => {
-  await withStateDir("telegram-export-redact-manifest-", async ({ dir }) => {
+  await withStateDir("t-pull-redact-manifest-", async ({ dir }) => {
     const output = join(dir, "chunks");
     const mapPath = join(dir, "redactions.json");
     const outcome = await runExport(
@@ -663,7 +663,7 @@ test("chunk manifests record redaction provenance without raw values", async () 
 });
 
 test("markdown parent quotes use the redacted thread preview", async () => {
-  await withStateDir("telegram-export-redact-markdown-", async ({ dir }) => {
+  await withStateDir("t-pull-redact-markdown-", async ({ dir }) => {
     const mapPath = join(dir, "redactions.json");
     const output = join(dir, "thread.md");
     const message = new Api.Message({
@@ -704,7 +704,7 @@ test("markdown parent quotes use the redacted thread preview", async () => {
 });
 
 test("incremental redacted exports reuse placeholders and reject a redaction change", async () => {
-  await withStateDir("telegram-export-redact-incremental-", async ({ dir, statePath }) => {
+  await withStateDir("t-pull-redact-incremental-", async ({ dir, statePath }) => {
     const messages = corpus().slice(0, 20);
     const mapPath = join(dir, "redactions.json");
     const output = join(dir, "incremental.jsonl");
@@ -769,7 +769,7 @@ test("incremental redacted exports reuse placeholders and reject a redaction cha
 });
 
 test("resume works with redaction and stable placeholders", async () => {
-  await withStateDir("telegram-export-redact-resume-", async ({ dir, statePath }) => {
+  await withStateDir("t-pull-redact-resume-", async ({ dir, statePath }) => {
     const messages = corpus();
     const mapPath = join(dir, "redactions.json");
     const output = join(dir, "resume.jsonl");
@@ -943,7 +943,7 @@ async function invokeCli(argv, options) {
 }
 
 test("CLI flags create the map, warn and keep PII out of logs and JSON", async () => {
-  await withStateDir("telegram-export-redact-cli-", async ({ dir }) => {
+  await withStateDir("t-pull-redact-cli-", async ({ dir }) => {
     const output = join(dir, "out.jsonl");
     const mapPath = join(dir, "redactions.json");
     const result = await invokeCli(
@@ -1012,7 +1012,7 @@ test("CLI flags create the map, warn and keep PII out of logs and JSON", async (
 });
 
 test("CLI ids-only redaction works, env is validated and bad maps exit 2", async () => {
-  await withStateDir("telegram-export-redact-cli-errors-", async ({ dir }) => {
+  await withStateDir("t-pull-redact-cli-errors-", async ({ dir }) => {
     const output = join(dir, "ids.jsonl");
     const mapPath = join(dir, "ids-map.json");
     const idsOnly = await invokeCli(
@@ -1062,7 +1062,7 @@ test("CLI ids-only redaction works, env is validated and bad maps exit 2", async
     assert.equal(unused.code, 0);
     await assert.rejects(readFile(unusedMap));
 
-    process.env.TELEGRAM_EXPORT_REDACT = "strict";
+    process.env.T_PULL_REDACT = "strict";
     try {
       const fromEnv = await invokeCli(
         [
@@ -1081,10 +1081,10 @@ test("CLI ids-only redaction works, env is validated and bad maps exit 2", async
       assert.equal(fromEnv.code, 0);
       assertNoRawValues(await readFile(join(dir, "env.jsonl"), "utf8"));
     } finally {
-      delete process.env.TELEGRAM_EXPORT_REDACT;
+      delete process.env.T_PULL_REDACT;
     }
 
-    process.env.TELEGRAM_EXPORT_REDACT = "aggressive";
+    process.env.T_PULL_REDACT = "aggressive";
     const invalidEnv = await invokeCli(
       [
         "export",
@@ -1097,8 +1097,8 @@ test("CLI ids-only redaction works, env is validated and bad maps exit 2", async
     );
     assert.equal(invalidEnv.code, 2);
     assert.equal(invalidEnv.created, 0);
-    assert.match(invalidEnv.stderr, /TELEGRAM_EXPORT_REDACT/);
-    delete process.env.TELEGRAM_EXPORT_REDACT;
+    assert.match(invalidEnv.stderr, /T_PULL_REDACT/);
+    delete process.env.T_PULL_REDACT;
 
     const invalidMap = join(dir, "invalid-map.json");
     await writeFile(
@@ -1146,7 +1146,7 @@ test("CLI ids-only redaction works, env is validated and bad maps exit 2", async
 });
 
 test("CLI profiles apply redaction and list-profiles shows it", async () => {
-  await withStateDir("telegram-export-redact-cli-profile-", async ({ dir }) => {
+  await withStateDir("t-pull-redact-cli-profile-", async ({ dir }) => {
     const profilePath = join(dir, "profiles.json");
     await writeFile(
       profilePath,
@@ -1202,7 +1202,7 @@ test("CLI profiles apply redaction and list-profiles shows it", async () => {
 });
 
 test("a v3 state database migrates to v4 in redaction tests", async () => {
-  await withTempDir("telegram-export-redact-migrate-", async (dir) => {
+  await withTempDir("t-pull-redact-migrate-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const db = new Database(path);
     try {
@@ -1279,7 +1279,7 @@ test("a v3 state database migrates to v4 in redaction tests", async () => {
 });
 
 test("redaction off keeps the golden JSONL bytes and flags remain documented", async () => {
-  await withStateDir("telegram-export-redact-off-", async ({ dir }) => {
+  await withStateDir("t-pull-redact-off-", async ({ dir }) => {
     const output = join(dir, "plain.jsonl");
     const outcome = await runExport(
       makeService(buildConversation()),
@@ -1310,7 +1310,7 @@ test("redaction off keeps the golden JSONL bytes and flags remain documented", a
 });
 
 test("basic redaction cleans structured PII in sender names", async () => {
-  await withTempDir("telegram-export-redact-sender-name-", async (dir) => {
+  await withTempDir("t-pull-redact-sender-name-", async (dir) => {
     const redactor = await createRedactor({
       mode: "basic",
       ids: "none",

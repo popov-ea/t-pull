@@ -1,8 +1,8 @@
 # MCP server for AI clients
 
-> Part of [telegram-export](../README.md). Related: [Formats](formats.md), [Chunking](chunking.md), [Privacy](privacy.md), [Docker](docker.md).
+> Part of [t-pull](../README.md). Related: [Formats](formats.md), [Chunking](chunking.md), [Privacy](privacy.md), [Docker](docker.md).
 
-`telegram-export-mcp` is a read-only [Model Context Protocol](https://modelcontextprotocol.io/) server over an **existing** export. It lets an AI client search messages, read context and threads, and inspect export metadata without connecting to Telegram.
+`t-pull-mcp` is a read-only [Model Context Protocol](https://modelcontextprotocol.io/) server over an **existing** export. It lets an AI client search messages, read context and threads, and inspect export metadata without connecting to Telegram.
 
 ## Read-only guarantees
 
@@ -23,10 +23,10 @@ npm run build
 node dist/mcp.js --export ./exports/chat.sqlite
 ```
 
-The npm bin is `telegram-export-mcp`:
+The npm bin is `t-pull-mcp`:
 
 ```bash
-telegram-export-mcp --export ~/exports/chat.sqlite
+t-pull-mcp --export ~/exports/chat.sqlite
 ```
 
 CLI options:
@@ -34,7 +34,7 @@ CLI options:
 | Option | Meaning |
 |---|---|
 | `--export <path>` | Required. A SQLite, JSONL, TOON or Markdown file, or a chunked folder with `manifest.json`. `~` and relative paths are resolved. |
-| `--state-db <path>` | Optional read-only state database used by `list_exports`. Defaults to `TELEGRAM_EXPORT_STATE_DB` or `~/.config/telegram-export/state.sqlite`. |
+| `--state-db <path>` | Optional read-only state database used by `list_exports`. Defaults to `T_PULL_STATE_DB` or `~/.config/t-pull/state.sqlite`. |
 | `--verbose` | Log startup information to stderr. |
 | `--help`, `--version` | Print and exit 0. |
 
@@ -69,10 +69,10 @@ Add a server entry to `claude_desktop_config.json` (macOS: `~/Library/Applicatio
 ```json
 {
   "mcpServers": {
-    "telegram-export": {
+    "t-pull": {
       "command": "node",
       "args": [
-        "/absolute/path/to/telegram-export/dist/mcp.js",
+        "/absolute/path/to/t-pull/dist/mcp.js",
         "--export",
         "/absolute/path/to/exports/chat.sqlite"
       ]
@@ -81,7 +81,7 @@ Add a server entry to `claude_desktop_config.json` (macOS: `~/Library/Applicatio
 }
 ```
 
-To let `list_exports` see other exports, add `"--state-db", "/Users/you/.config/telegram-export/state.sqlite"` to `args`.
+To let `list_exports` see other exports, add `"--state-db", "/Users/you/.config/t-pull/state.sqlite"` to `args`.
 
 ### Cursor
 
@@ -90,10 +90,10 @@ Create `.cursor/mcp.json` in the project or edit the global MCP settings:
 ```json
 {
   "mcpServers": {
-    "telegram-export": {
+    "t-pull": {
       "command": "node",
       "args": [
-        "/absolute/path/to/telegram-export/dist/mcp.js",
+        "/absolute/path/to/t-pull/dist/mcp.js",
         "--export",
         "/absolute/path/to/exports/chat.sqlite"
       ]
@@ -109,12 +109,12 @@ The image entrypoint stays the headless CLI. Start the MCP server explicitly wit
 ```bash
 docker run -i --rm \
   -v "$PWD/exports:/data:ro" \
-  -v telegram-export-config:/home/telegram/.config/telegram-export:ro \
+  -v t-pull-config:/home/telegram/.config/t-pull:ro \
   --entrypoint node \
-  telegram-export:local /app/dist/mcp.js --export /data/chat.sqlite
+  t-pull:local /app/dist/mcp.js --export /data/chat.sqlite
 ```
 
-The image also contains a `/usr/local/bin/telegram-export-mcp` symlink, so `--entrypoint telegram-export-mcp` works with the same arguments. Mount exports read-only. The container stays UID 10001.
+The image also contains a `/usr/local/bin/t-pull-mcp` symlink, so `--entrypoint t-pull-mcp` works with the same arguments. Mount exports read-only. The container stays UID 10001.
 
 ## Tools
 
@@ -137,9 +137,9 @@ Message IDs are decimal strings for native Telegram IDs. Synthetic IDs are stabl
 
 | URI | Contents |
 |---|---|
-| `telegram-export://exports` | JSON form of `list_exports`. |
-| `telegram-export://export/metadata` | JSON form of the current export metadata. |
-| `telegram-export://export/manifest` | Chunk `manifest.json` for chunked exports, or the `.meta.json` sidecar for single-file text exports. SQLite has neither and returns a clear MCP error. |
+| `t-pull://exports` | JSON form of `list_exports`. |
+| `t-pull://export/metadata` | JSON form of the current export metadata. |
+| `t-pull://export/manifest` | Chunk `manifest.json` for chunked exports, or the `.meta.json` sidecar for single-file text exports. SQLite has neither and returns a clear MCP error. |
 
 ## Prompts
 

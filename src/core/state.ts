@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import type { Api } from "teleproto";
-import { CONFIG_DIR } from "./config.js";
+import { CONFIG_DIR, envValue } from "./config.js";
 import type { PresetName } from "./presets.js";
 import type { RedactionIdMode, RedactionMode } from "./redaction.js";
 import { OUTPUT_SCHEMA_VERSION, STATE_SCHEMA_VERSION } from "./schema.js";
@@ -19,7 +19,7 @@ export { STATE_SCHEMA_VERSION, OUTPUT_SCHEMA_VERSION };
 export const DEFAULT_STATE_DB_PATH = join(CONFIG_DIR, "state.sqlite");
 
 export function resolveStateDbPath(): string {
-  const configured = process.env.TELEGRAM_EXPORT_STATE_DB?.trim();
+  const configured = envValue("T_PULL_STATE_DB")?.trim();
   return configured ? resolve(configured) : DEFAULT_STATE_DB_PATH;
 }
 

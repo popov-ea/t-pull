@@ -39,7 +39,7 @@ import {
   type TokenProfile,
 } from "../core/types.js";
 
-export const CLI_NAME = "telegram-export-cli";
+export const CLI_NAME = "t-pull-cli";
 
 export class CliUsageError extends Error {
   constructor(message: string) {
@@ -81,7 +81,7 @@ export interface ExportArgs {
   mediaDir?: string;
   /** Named profile to apply, resolved before options are merged. */
   profile?: string;
-  /** Profiles file path. Defaults to TELEGRAM_EXPORT_PROFILES or profiles.json. */
+  /** Profiles file path. Defaults to T_PULL_PROFILES or profiles.json. */
   profiles?: string;
   /** Structured extraction preset. Replaces the normal export with JSONL. */
   preset?: PresetSelection;
@@ -789,7 +789,10 @@ export function parseListProfilesCommand(
 }
 
 function readEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const value = env[name];
+  const legacyName = name.startsWith("T_PULL_")
+    ? `TELEGRAM_EXPORT_${name.slice("T_PULL_".length)}`
+    : undefined;
+  const value = env[name] ?? (legacyName === undefined ? undefined : env[legacyName]);
   if (value === undefined) return undefined;
   if (!value.trim()) {
     throw new CliUsageError(`Invalid value for ${name}: the value is empty.`);
@@ -798,42 +801,42 @@ function readEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
 }
 
 function envFormat(env: NodeJS.ProcessEnv): ExportFormat | undefined {
-  const raw = readEnv(env, "TELEGRAM_EXPORT_FORMAT");
+  const raw = readEnv(env, "T_PULL_FORMAT");
   return raw === undefined
     ? undefined
-    : parseFormat(raw, "TELEGRAM_EXPORT_FORMAT");
+    : parseFormat(raw, "T_PULL_FORMAT");
 }
 
 function envCompression(env: NodeJS.ProcessEnv): Compression | undefined {
-  const raw = readEnv(env, "TELEGRAM_EXPORT_COMPRESSION");
+  const raw = readEnv(env, "T_PULL_COMPRESSION");
   return raw === undefined
     ? undefined
-    : parseCompression(raw, "TELEGRAM_EXPORT_COMPRESSION");
+    : parseCompression(raw, "T_PULL_COMPRESSION");
 }
 
 function envThreading(env: NodeJS.ProcessEnv): ThreadingMode | undefined {
-  const raw = readEnv(env, "TELEGRAM_EXPORT_THREADING");
+  const raw = readEnv(env, "T_PULL_THREADING");
   return raw === undefined
     ? undefined
-    : parseThreading(raw, "TELEGRAM_EXPORT_THREADING");
+    : parseThreading(raw, "T_PULL_THREADING");
 }
 
 function envFields(env: NodeJS.ProcessEnv): Field[] | undefined {
-  const raw = readEnv(env, "TELEGRAM_EXPORT_FIELDS");
+  const raw = readEnv(env, "T_PULL_FIELDS");
   return raw === undefined
     ? undefined
-    : parseFields(raw, "TELEGRAM_EXPORT_FIELDS");
+    : parseFields(raw, "T_PULL_FIELDS");
 }
 
 function envTokenizer(env: NodeJS.ProcessEnv): TokenProfile | undefined {
-  const raw = readEnv(env, "TELEGRAM_EXPORT_TOKENIZER");
+  const raw = readEnv(env, "T_PULL_TOKENIZER");
   return raw === undefined
     ? undefined
-    : parseTokenProfile(raw, "TELEGRAM_EXPORT_TOKENIZER");
+    : parseTokenProfile(raw, "T_PULL_TOKENIZER");
 }
 
 function envOutputDir(env: NodeJS.ProcessEnv): string | undefined {
-  return readEnv(env, "TELEGRAM_EXPORT_OUTPUT_DIR");
+  return readEnv(env, "T_PULL_OUTPUT_DIR");
 }
 
 function parseBooleanEnv(raw: string, source: string): boolean {
@@ -846,52 +849,52 @@ function parseBooleanEnv(raw: string, source: string): boolean {
 }
 
 function envFast(env: NodeJS.ProcessEnv): boolean | undefined {
-  const raw = readEnv(env, "TELEGRAM_EXPORT_FAST");
+  const raw = readEnv(env, "T_PULL_FAST");
   return raw === undefined
     ? undefined
-    : parseBooleanEnv(raw, "TELEGRAM_EXPORT_FAST");
+    : parseBooleanEnv(raw, "T_PULL_FAST");
 }
 
 function envRedaction(env: NodeJS.ProcessEnv): RedactionMode | undefined {
-  const raw = readEnv(env, "TELEGRAM_EXPORT_REDACT");
+  const raw = readEnv(env, "T_PULL_REDACT");
   return raw === undefined
     ? undefined
-    : parseRedactionMode(raw, "TELEGRAM_EXPORT_REDACT");
+    : parseRedactionMode(raw, "T_PULL_REDACT");
 }
 
 function envRedactionIds(
   env: NodeJS.ProcessEnv,
 ): RedactionIdMode | undefined {
-  const raw = readEnv(env, "TELEGRAM_EXPORT_REDACT_IDS");
+  const raw = readEnv(env, "T_PULL_REDACT_IDS");
   return raw === undefined
     ? undefined
-    : parseRedactionIdMode(raw, "TELEGRAM_EXPORT_REDACT_IDS");
+    : parseRedactionIdMode(raw, "T_PULL_REDACT_IDS");
 }
 
 function envRedactionsPath(env: NodeJS.ProcessEnv): string | undefined {
-  return readEnv(env, "TELEGRAM_EXPORT_REDACTIONS");
+  return readEnv(env, "T_PULL_REDACTIONS");
 }
 
 function envMedia(env: NodeJS.ProcessEnv): MediaMode | undefined {
-  const raw = readEnv(env, "TELEGRAM_EXPORT_MEDIA");
+  const raw = readEnv(env, "T_PULL_MEDIA");
   return raw === undefined
     ? undefined
-    : parseMediaMode(raw, "TELEGRAM_EXPORT_MEDIA");
+    : parseMediaMode(raw, "T_PULL_MEDIA");
 }
 
 function envMediaTypes(env: NodeJS.ProcessEnv): MediaType[] | undefined {
-  const raw = readEnv(env, "TELEGRAM_EXPORT_MEDIA_TYPES");
+  const raw = readEnv(env, "T_PULL_MEDIA_TYPES");
   return raw === undefined
     ? undefined
-    : parseMediaTypes(raw, "TELEGRAM_EXPORT_MEDIA_TYPES");
+    : parseMediaTypes(raw, "T_PULL_MEDIA_TYPES");
 }
 
 function envMediaMaxSize(env: NodeJS.ProcessEnv): number | undefined {
-  const raw = readEnv(env, "TELEGRAM_EXPORT_MEDIA_MAX_SIZE");
+  const raw = readEnv(env, "T_PULL_MEDIA_MAX_SIZE");
   if (raw === undefined) return undefined;
   return parseInteger(
     raw,
-    "TELEGRAM_EXPORT_MEDIA_MAX_SIZE",
+    "T_PULL_MEDIA_MAX_SIZE",
     1,
     undefined,
     "a positive whole number of bytes",
@@ -899,22 +902,22 @@ function envMediaMaxSize(env: NodeJS.ProcessEnv): number | undefined {
 }
 
 function envMediaDir(env: NodeJS.ProcessEnv): string | undefined {
-  return readEnv(env, "TELEGRAM_EXPORT_MEDIA_DIR");
+  return readEnv(env, "T_PULL_MEDIA_DIR");
 }
 
 function envPreset(env: NodeJS.ProcessEnv): PresetSelection | undefined {
-  const raw = readEnv(env, "TELEGRAM_EXPORT_PRESET");
+  const raw = readEnv(env, "T_PULL_PRESET");
   return raw === undefined
     ? undefined
-    : parsePresetSelection(raw, "TELEGRAM_EXPORT_PRESET");
+    : parsePresetSelection(raw, "T_PULL_PRESET");
 }
 
 function envPresetRules(env: NodeJS.ProcessEnv): string | undefined {
-  return readEnv(env, "TELEGRAM_EXPORT_PRESET_RULES");
+  return readEnv(env, "T_PULL_PRESET_RULES");
 }
 
 function envFormatter(env: NodeJS.ProcessEnv): string | undefined {
-  return readEnv(env, "TELEGRAM_EXPORT_FORMATTER");
+  return readEnv(env, "T_PULL_FORMATTER");
 }
 
 function parseFormatterOptions(raw: string, source: string): unknown {
@@ -928,10 +931,10 @@ function parseFormatterOptions(raw: string, source: string): unknown {
 }
 
 function envFormatterOptions(env: NodeJS.ProcessEnv): unknown {
-  const raw = readEnv(env, "TELEGRAM_EXPORT_FORMATTER_OPTIONS");
+  const raw = readEnv(env, "T_PULL_FORMATTER_OPTIONS");
   return raw === undefined
     ? undefined
-    : parseFormatterOptions(raw, "TELEGRAM_EXPORT_FORMATTER_OPTIONS");
+    : parseFormatterOptions(raw, "T_PULL_FORMATTER_OPTIONS");
 }
 
 function profileFields(profile: ExportProfile | undefined): Field[] | undefined {
@@ -1004,7 +1007,7 @@ export function resolveExportOptions(
   } else if (fromEnv.format !== undefined) {
     explicitFormat = {
       value: fromEnv.format,
-      source: "TELEGRAM_EXPORT_FORMAT",
+      source: "T_PULL_FORMAT",
     };
   } else if (profile?.format !== undefined) {
     explicitFormat = {
@@ -1047,13 +1050,13 @@ export function resolveExportOptions(
   const formatterActive = formatterModule !== undefined;
   if (!formatterActive && flagFormatterOptions !== undefined) {
     throw new CliUsageError(
-      "--formatter-options requires --formatter (or TELEGRAM_EXPORT_FORMATTER " +
+      "--formatter-options requires --formatter (or T_PULL_FORMATTER " +
         "or a profile formatter module).",
     );
   }
   if (!formatterActive && fromEnv.formatterOptions !== undefined) {
     throw new CliUsageError(
-      "TELEGRAM_EXPORT_FORMATTER_OPTIONS requires TELEGRAM_EXPORT_FORMATTER " +
+      "T_PULL_FORMATTER_OPTIONS requires T_PULL_FORMATTER " +
         "or a profile formatter module.",
     );
   }

@@ -166,10 +166,10 @@ export const GOLDEN_CASES = [
 ];
 
 export async function runGoldenCase(testCase) {
-  const dir = await mkdtemp(join(tmpdir(), "telegram-export-golden-"));
+  const dir = await mkdtemp(join(tmpdir(), "t-pull-golden-"));
   const output = join(dir, testCase.name);
   // Never touch the developer's real state database from tests.
-  process.env.TELEGRAM_EXPORT_STATE_DB = join(dir, "state.sqlite");
+  process.env.T_PULL_STATE_DB = join(dir, "state.sqlite");
   const outcome = await runExport(
     makeService(buildConversation()),
     settingsFor(output, testCase.settings),
