@@ -1,18 +1,56 @@
 import { Box, Text, useInput } from "ink";
 import { formatBytes, formatDateOnly, formatDuration } from "../../core/format.js";
-import type { Account, ExportOutcome } from "../../core/types.js";
+import {
+  compressionLabel,
+  formatOption,
+  type Account,
+  type Compression,
+  type ExportFormat,
+  type ExportOutcome,
+} from "../../core/types.js";
 import { Layout } from "../components/Layout.js";
 import { theme } from "../theme.js";
 
 interface ResultScreenProps {
   account: Account;
   outcome: ExportOutcome;
+  format: ExportFormat;
+  compression: Compression;
   onHome: () => void;
   onAgain: () => void;
   onQuit: () => void;
 }
 
-export function ResultScreen({ account, outcome, onHome, onAgain, onQuit }: ResultScreenProps) {
+function formatHint(format: ExportFormat): string {
+  switch (format) {
+    case "jsonl":
+      return "Each line is one JSON object.";
+    case "transcript":
+      return "Compact text transcript with sender and time.";
+    case "markdown":
+      return "Readable Markdown transcript.";
+    case "toon":
+      return "TOON document with a messages table.";
+    case "sqlite":
+      return "SQLite database with a messages_fts full-text index.";
+  }
+}
+
+export function ResultScreen({
+  account,
+  outcome,
+  format,
+  compression,
+  onHome,
+  onAgain,
+  onQuit,
+}: ResultScreenProps) {
+  const selectedFormat = formatOption(format);
+  const compressionText =
+    format !== "sqlite" && compression !== "none"
+      ? ` · ${compressionLabel(compression)}`
+      : "";
+
   useInput((input, key) => {
     if (key.escape || key.return) {
       onHome();
@@ -48,10 +86,17 @@ export function ResultScreen({ account, outcome, onHome, onAgain, onQuit }: Resu
               Dates: {formatDateOnly(outcome.result.firstDate)} →{" "}
               {formatDateOnly(outcome.result.lastDate)}
             </Text>
+            <Text dimColor>
+              Format: {selectedFormat.label}
+              {compressionText}
+            </Text>
           </Box>
           <Box marginTop={1}>
             <Text dimColor>
-              The file is ready for further processing. Each line is one JSON object.
+              {formatHint(format)}
+              {format !== "sqlite" && compression === "zstd"
+                ? " Unpack with `zstd -d` before reading."
+                : ""}
             </Text>
           </Box>
         </>
@@ -72,8 +117,8 @@ export function ResultScreen({ account, outcome, onHome, onAgain, onQuit }: Resu
               <>
                 <Text dimColor>Partial file: {outcome.partialPath}</Text>
                 <Text dimColor>
-                  Delete it before exporting to the same path again. The file is not renamed to
-                  .jsonl.
+                  Delete it before exporting to the same path again. The partial file is not
+                  renamed to the final output path.
                 </Text>
               </>
             ) : (

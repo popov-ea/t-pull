@@ -1,7 +1,14 @@
 import { Box, Text } from "ink";
 import { useRef, useState } from "react";
 import { expandPath, isDirectory, pathExists } from "../../core/config.js";
-import type { Account } from "../../core/types.js";
+import {
+  compressionLabel,
+  formatOption,
+  outputExtension,
+  type Account,
+  type Compression,
+  type ExportFormat,
+} from "../../core/types.js";
 import { ConfirmDialog } from "../components/ConfirmDialog.js";
 import { Layout } from "../components/Layout.js";
 import { TextInput } from "../components/TextInput.js";
@@ -11,6 +18,8 @@ interface OutputScreenProps {
   account: Account;
   defaultPath: string;
   initial?: string;
+  format: ExportFormat;
+  compression: Compression;
   onNext: (value: { output: string; overwrite: boolean }) => void;
   onBack: () => void;
 }
@@ -19,6 +28,8 @@ export function OutputScreen({
   account,
   defaultPath,
   initial,
+  format,
+  compression,
   onNext,
   onBack,
 }: OutputScreenProps) {
@@ -27,6 +38,11 @@ export function OutputScreen({
   const [checking, setChecking] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const busy = useRef(false);
+  const selectedFormat = formatOption(format);
+  const compressionText =
+    format !== "sqlite" && compression !== "none"
+      ? ` · ${compressionLabel(compression)}`
+      : "";
 
   const continueWith = async (): Promise<void> => {
     if (busy.current) return;
@@ -66,9 +82,12 @@ export function OutputScreen({
       <Text bold color={theme.accent}>
         Output file
       </Text>
-      <Text dimColor>
-        JSONL with one message per line. ~ expands to your home directory. Missing folders are
-        created automatically.
+      <Text dimColor wrap="truncate">
+        Format: {selectedFormat.label}{compressionText} · {selectedFormat.bestFor}
+      </Text>
+      <Text dimColor wrap="wrap">
+        {selectedFormat.summary}. ~ expands to your home directory. Missing folders are created
+        automatically.
       </Text>
 
       <Box flexDirection="column" marginTop={1}>
@@ -79,7 +98,7 @@ export function OutputScreen({
             onChange={setPath}
             focus={pending === null}
             width={64}
-            placeholder="~/exports/group.jsonl"
+            placeholder={`~/exports/group${outputExtension(format, compression)}`}
             onSubmit={() => {
               void continueWith();
             }}

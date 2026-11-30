@@ -14,12 +14,16 @@
     "prepare": "npm run build"
   },
   "dependencies": {
+    "@bokuweb/zstd-wasm": "^0.0.27",
+    "@toon-format/toon": "^4.4.0",
+    "better-sqlite3": "^12.0.0",
     "big-integer": "^1.6.52",
     "ink": "^6.8.0",
     "react": "^19.3.1",
     "teleproto": "^1.234.0"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
     "@types/big-integer": "^0.0.30",
     "@types/node": "^20.0.0",
     "@types/react": "^19.3.1",

@@ -35,7 +35,10 @@ export function HelpScreen({ account, onBack }: HelpScreenProps) {
       <Box flexDirection="column" marginTop={1}>
         <Text bold>Range and output</Text>
         <Text dimColor>Dates are UTC and inclusive. A limit stops after the given count.</Text>
-        <Text dimColor>Output is JSONL: one JSON object per line.</Text>
+        <Text dimColor>
+          Formats: JSONL, Transcript, Markdown, TOON or SQLite. Zstandard compression is optional
+          for text formats.
+        </Text>
         <Text dimColor>
           On cancel or failure the file keeps the .partial suffix. Existing files are replaced only
           after confirmation.

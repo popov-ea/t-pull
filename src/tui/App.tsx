@@ -14,7 +14,9 @@ import { TelegramService } from "../core/telegram.js";
 import type {
   Account,
   AppConfig,
+  Compression,
   Credentials,
+  ExportFormat,
   ExportOutcome,
   ExportRange,
   ExportSettings,
@@ -23,9 +25,11 @@ import type {
   HumanError,
   TopicSummary,
 } from "../core/types.js";
+import { outputExtension } from "../core/types.js";
 import { AccountScreen } from "./screens/AccountScreen.js";
 import { BootScreen } from "./screens/BootScreen.js";
 import { FieldsScreen } from "./screens/FieldsScreen.js";
+import { FormatScreen } from "./screens/FormatScreen.js";
 import { GroupsScreen } from "./screens/GroupsScreen.js";
 import { HelpScreen } from "./screens/HelpScreen.js";
 import { HomeScreen } from "./screens/HomeScreen.js";
@@ -47,6 +51,7 @@ type Stage =
   | "topics"
   | "fields"
   | "range"
+  | "format"
   | "output"
   | "review"
   | "running"
@@ -58,6 +63,7 @@ const EXPORT_STAGES = new Set<Stage>([
   "topics",
   "fields",
   "range",
+  "format",
   "output",
   "review",
   "running",
@@ -79,6 +85,8 @@ export function App() {
   const [topicId, setTopicId] = useState<number | null>(null);
   const [topicLabel, setTopicLabel] = useState("Entire group");
   const [fields, setFields] = useState<Field[]>([]);
+  const [format, setFormat] = useState<ExportFormat>("jsonl");
+  const [compression, setCompression] = useState<Compression>("none");
   const [range, setRange] = useState<ExportRange>({});
   const [output, setOutput] = useState("");
   const [overwrite, setOverwrite] = useState(false);
@@ -108,6 +116,8 @@ export function App() {
 
         setConfig(loadedConfig);
         setFields(loadedConfig.fields);
+        setFormat(loadedConfig.format);
+        setCompression(loadedConfig.compression);
 
         if (!loadedCredentials) {
           setStage("setup");
@@ -233,32 +243,64 @@ export function App() {
     (next: Field[]) => {
       setFields(next);
       if (config) {
-        const nextConfig: AppConfig = { outputDir: config.outputDir, fields: next };
+        const nextConfig: AppConfig = {
+          outputDir: config.outputDir,
+          fields: next,
+          format,
+          compression,
+        };
         setConfig(nextConfig);
         void saveConfig(nextConfig).catch(() => undefined);
       }
       setStage("range");
     },
-    [config],
+    [config, format, compression],
   );
 
   const handleRange = useCallback((next: ExportRange) => {
     setRange(next);
-    setStage("output");
+    setStage("format");
   }, []);
+
+  const handleFormat = useCallback(
+    (nextFormat: ExportFormat, nextCompression: Compression) => {
+      if (nextFormat !== format || nextCompression !== compression) {
+        setOutput("");
+      }
+      setFormat(nextFormat);
+      setCompression(nextCompression);
+      if (config) {
+        const nextConfig: AppConfig = {
+          outputDir: config.outputDir,
+          fields,
+          format: nextFormat,
+          compression: nextCompression,
+        };
+        setConfig(nextConfig);
+        void saveConfig(nextConfig).catch(() => undefined);
+      }
+      setStage("output");
+    },
+    [config, fields, format, compression],
+  );
 
   const handleOutput = useCallback(
     (next: { output: string; overwrite: boolean }) => {
       setOutput(next.output);
       setOverwrite(next.overwrite);
       if (config) {
-        const nextConfig: AppConfig = { outputDir: dirname(next.output), fields };
+        const nextConfig: AppConfig = {
+          outputDir: dirname(next.output),
+          fields,
+          format,
+          compression,
+        };
         setConfig(nextConfig);
         void saveConfig(nextConfig).catch(() => undefined);
       }
       setStage("review");
     },
-    [config, fields],
+    [config, fields, format, compression],
   );
 
   const handleDone = useCallback((result: ExportOutcome) => {
@@ -269,22 +311,25 @@ export function App() {
   const suggestedOutput = useMemo(() => {
     if (!group || !config) return "";
     const base = topicId === null ? group.title : `${topicLabel} - ${group.title}`;
-    return defaultOutputPath(base, config.outputDir);
-  }, [group, config, topicId, topicLabel]);
+    return defaultOutputPath(base, config.outputDir, outputExtension(format, compression));
+  }, [group, config, topicId, topicLabel, format, compression]);
 
   const settings = useMemo<ExportSettings | null>(() => {
     if (!group) return null;
     return {
       group,
       topicId,
+      topicLabel,
       fields,
       since: range.since,
       until: range.until,
       limit: range.limit,
       output,
       overwrite,
+      format,
+      compression,
     };
-  }, [group, topicId, fields, range, output, overwrite]);
+  }, [group, topicId, topicLabel, fields, range, output, overwrite, format, compression]);
 
   const renderStage = (): ReactNode => {
     if (stage === "boot") {
@@ -371,14 +416,26 @@ export function App() {
             onBack={() => setStage("fields")}
           />
         );
+      case "format":
+        return (
+          <FormatScreen
+            account={account}
+            initialFormat={format}
+            initialCompression={compression}
+            onNext={handleFormat}
+            onBack={() => setStage("range")}
+          />
+        );
       case "output":
         return (
           <OutputScreen
             account={account}
             defaultPath={suggestedOutput}
             initial={output || undefined}
+            format={format}
+            compression={compression}
             onNext={handleOutput}
-            onBack={() => setStage("range")}
+            onBack={() => setStage("format")}
           />
         );
       case "review":
@@ -393,6 +450,8 @@ export function App() {
             range={range}
             output={output}
             overwrite={overwrite}
+            format={format}
+            compression={compression}
             onStart={() => setStage("running")}
             onBack={() => setStage("output")}
           />
@@ -413,6 +472,8 @@ export function App() {
           <ResultScreen
             account={account}
             outcome={outcome}
+            format={format}
+            compression={compression}
             onHome={() => setStage("home")}
             onAgain={beginExport}
             onQuit={quit}

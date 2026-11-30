@@ -1,6 +1,6 @@
 # telegram-export
 
-An interactive terminal app that exports the text of a Telegram group to chronological JSONL, suitable for further processing with an LLM. It signs in with your own Telegram account through [teleproto](https://www.npmjs.com/package/teleproto), the maintained fork of GramJS.
+An interactive terminal app that exports the text of a Telegram group to JSONL, Transcript, Markdown, TOON or SQLite, suitable for further processing with an LLM. It signs in with your own Telegram account through [teleproto](https://www.npmjs.com/package/teleproto), the maintained fork of GramJS.
 
 The app is TUI-only: there are no export commands or flags. Everything is configured on screen. The interface is in English.
 
@@ -38,7 +38,7 @@ All files live in `~/.config/telegram-export/`:
 |---|---|
 | `credentials.json` | API ID and API hash |
 | `session` | Telegram session string |
-| `config.json` | Last output directory and selected metadata fields |
+| `config.json` | Last output directory, selected metadata fields and format |
 
 The directory is created with mode `0700`, and the files with mode `0600`.
 
@@ -47,14 +47,15 @@ The directory is created with mode `0700`, and the files with mode `0600`.
 The flow is:
 
 ```
-Home → Group → Topic (forums only) → Fields → Range → Output → Review → Running → Result
+Home → Group → Topic (forums only) → Fields → Range → Format → Output → Review → Running → Result
 ```
 
 - **Group** lists groups and supergroups, including archived ones. Type to filter by title, username, or ID.
 - **Topic** appears for groups with topics enabled. Choose a topic or **Entire group**. The General topic is listed as a normal topic.
 - **Fields** selects the metadata to include. `text` is always exported.
 - **Range** optionally sets a `since` date, an `until` date, and a maximum message count. Dates are UTC and inclusive. Leave a field empty for no restriction.
-- **Output** sets the JSONL path. `~` expands to your home directory, and missing folders are created. If the file already exists, the app asks before replacing it.
+- **Format** chooses JSONL, Transcript, Markdown, TOON or SQLite. Each option shows what it is best for. Use Space on the Compression row to enable Zstandard.
+- **Output** sets the path; the file extension follows the selected format. `~` expands to your home directory, and missing folders are created. If the file already exists, the app asks before replacing it.
 - **Review** shows the full configuration. Nothing is written until you press Enter.
 - **Running** shows progress and can be cancelled with Esc or Ctrl+C.
 
@@ -65,16 +66,36 @@ Home → Group → Topic (forums only) → Fields → Range → Output → Revie
 | `↑` `↓` | Move between items or fields |
 | `Enter` | Select, continue, or start |
 | `Esc` | Go back; while exporting, cancel |
-| `Space` | Toggle a metadata field |
+| `Space` | Toggle a metadata field; toggle compression on the Format screen |
 | `a` / `n` | Select all / no metadata fields |
 | `q` | Quit from the home screen or result screen |
 | `?` | Open help from the home screen |
 | `Ctrl+C` | Quit, except while exporting, where it cancels the export |
 | `c` | On a sign-in error, erase stored API credentials and open setup |
 
-## Output format
+## Output formats
 
-Each line is one JSON object. `text` is always present. Selected metadata fields are added when Telegram provides them:
+The Format screen explains what each format is best for:
+
+| Format | Best for | What it writes |
+|---|---|---|
+| **JSONL** | Pipelines and compatibility | One JSON object per line. Streamable and easy to re-process. |
+| **Transcript** | LLM context with low token cost | Compact text chat log with sender and time. |
+| **Markdown** | Reading and sharing | Readable transcript with bold senders, dates and message blocks. |
+| **TOON** | Structured LLM input | Compact tabular records with the same fields as JSONL, usually fewer tokens. See [toonformat.dev](https://toonformat.dev/). |
+| **SQLite** | Search, RAG and analysis | Single database with `messages` and a `messages_fts` full-text index. |
+
+Text formats can be compressed with **Zstandard**. Compression is not applied to SQLite. Unpack with:
+
+```bash
+zstd -d group.jsonl.zst
+```
+
+Zstandard is applied after the text file is written and reads the complete file into memory. For very large exports, write the format uncompressed and compress it with the `zstd` CLI afterwards.
+
+### Metadata fields
+
+`text` is always present. Selected metadata fields are added when Telegram provides them:
 
 | Field | Meaning |
 |---|---|
@@ -85,17 +106,70 @@ Each line is one JSON object. `text` is always present. Selected metadata fields
 | `reply_to_id` | ID of the message this one replies to |
 | `edited_at` | UTC timestamp of the last edit, when edited |
 
-Example:
+### Examples
+
+JSONL:
 
 ```json
 {"text":"Hello","id":12345,"date":"2026-01-15T10:00:00.000Z","sender_id":"123456789","sender_name":"Alex"}
+```
+
+Transcript:
+
+```text
+# Group: Test Group
+# Scope: Entire group
+# Exported: 2026-01-15T10:03:00.000Z
+
+## 2026-01-15
+[10:00] Alex: Hello
+[10:03] Maria: ↳#12345 Hi
+```
+
+Markdown:
+
+```markdown
+# Test Group
+
+> Entire group · exported 2026-01-15T10:03:00.000Z
+
+**Alex** · 2026-01-15 10:00
+Hello
+
+**Maria** · 2026-01-15 10:03
+> Replying to #12345
+Hi
+```
+
+TOON:
+
+```text
+meta:
+  group: Test Group
+  scope: Entire group
+  exported_at: 2026-01-15T10:03:00.000Z
+  format_version: 1
+  message_count: 2
+messages[2]{text,id,date,sender_name}:
+  Hello,12345,2026-01-15T10:00:00.000Z,Alex
+  Hi,12346,2026-01-15T10:01:00.000Z,Maria
+```
+
+SQLite:
+
+```sql
+SELECT m.date, m.sender_name, m.text
+FROM messages m
+JOIN messages_fts f ON f.rowid = m.rowid
+WHERE f MATCH 'swift sport'
+ORDER BY m.date;
 ```
 
 Only text and captions are exported. Messages without text are skipped, including media-only messages and service messages. Media files are never downloaded. Text is preserved, including line breaks.
 
 ## Partial files and cancellation
 
-The app writes to `<output>.partial` and renames it to the final path only after a successful run. If you cancel or the export fails, the partial file is kept so nothing already written is lost. There is no resume: delete or move the partial file before exporting to the same path again. An existing partial file is never overwritten automatically.
+The app writes to `<output>.partial` and renames it to the final path only after a successful run. During a run it may also create temporary `<output>.partial.raw` (Zstandard compression or TOON assembly) and `<output>.partial.rows` (TOON) files. If you cancel or the export fails, the partial file is kept so nothing already written is lost. There is no resume: delete or move the partial file before exporting to the same path again. An existing partial file is never overwritten automatically.
 
 Telegram rate limits up to five minutes are waited out automatically. Longer waits fail with an error, and the partial file is retained.
 

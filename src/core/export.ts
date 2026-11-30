@@ -1,5 +1,12 @@
 import { constants } from "node:fs";
-import { copyFile, link, mkdir, open, rename, unlink } from "node:fs/promises";
+import {
+  copyFile,
+  link,
+  mkdir,
+  rename,
+  stat,
+  unlink,
+} from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { Api } from "teleproto";
 import { pathExists } from "./config.js";
@@ -11,6 +18,7 @@ import type {
   ExportProgress,
   ExportSettings,
 } from "./types.js";
+import { createWriter, type ExportWriter } from "./writers.js";
 
 export class ExportFailure extends Error {
   constructor(
@@ -23,10 +31,6 @@ export class ExportFailure extends Error {
   }
 }
 
-function emptyProgress(): ExportProgress {
-  return { written: 0, bytes: 0, elapsedMs: 0 };
-}
-
 export async function runExport(
   service: TelegramService,
   settings: ExportSettings,
@@ -35,7 +39,7 @@ export async function runExport(
 ): Promise<ExportOutcome> {
   const output = resolve(settings.output);
   const partial = `${output}.partial`;
-  let file: Awaited<ReturnType<typeof open>> | undefined;
+  let writer: ExportWriter | undefined;
   let written = 0;
   let bytes = 0;
   let firstDate: string | undefined;
@@ -63,13 +67,6 @@ export async function runExport(
     onEvent({ type: "progress", progress: progress() });
   };
 
-  const closeFile = async (): Promise<void> => {
-    if (!file) return;
-    const current = file;
-    file = undefined;
-    await current.close();
-  };
-
   try {
     onEvent({ type: "phase", phase: "preparing" });
     await mkdir(dirname(output), { recursive: true });
@@ -77,13 +74,18 @@ export async function runExport(
     if (!settings.overwrite && (await pathExists(output))) {
       throw new ExportFailure(`Output already exists: ${output}`);
     }
-    if (await pathExists(partial)) {
-      throw new ExportFailure(
-        `A partial export already exists: ${partial}. Delete it before starting again.`,
-      );
+    const leftovers = [`${partial}`, `${partial}.raw`, `${partial}.rows`];
+    for (const path of leftovers) {
+      if (await pathExists(path)) {
+        throw new ExportFailure(
+          `A partial export already exists: ${path}. Delete it before starting again.`,
+        );
+      }
     }
 
-    file = await open(partial, "wx", 0o600);
+    writer = createWriter(settings, partial);
+    await writer.open();
+    await writer.writeHeader();
     onEvent({ type: "phase", phase: "exporting" });
 
     const selected = new Set(settings.fields);
@@ -96,7 +98,8 @@ export async function runExport(
       replyTo,
     })) {
       if (signal.aborted) {
-        await closeFile();
+        await writer.abort();
+        writer = undefined;
         emitProgress(true);
         return { status: "cancelled", partialPath: partial, progress: progress() };
       }
@@ -109,11 +112,10 @@ export async function runExport(
       if (settings.limit !== undefined && written >= settings.limit) break;
 
       const record = formatMessage(raw, selected);
-      const line = `${JSON.stringify(record)}\n`;
-      await file.write(line);
+      await writer.writeMessage(raw, record);
+      bytes = writer.bytes;
 
       written += 1;
-      bytes += Buffer.byteLength(line);
       const iso = formatIsoDate(raw.date);
       if (!firstDate || iso < firstDate) firstDate = iso;
       if (!lastDate || iso > lastDate) lastDate = iso;
@@ -123,14 +125,16 @@ export async function runExport(
     }
 
     if (signal.aborted) {
-      await closeFile();
+      await writer.abort();
+      writer = undefined;
       emitProgress(true);
       return { status: "cancelled", partialPath: partial, progress: progress() };
     }
 
     onEvent({ type: "phase", phase: "finalizing" });
     emitProgress(true);
-    await closeFile();
+    await writer.finish();
+    writer = undefined;
 
     if (settings.overwrite) {
       await rename(partial, output);
@@ -144,19 +148,24 @@ export async function runExport(
       await unlink(partial);
     }
 
+    const finalStat = await stat(output);
+
     return {
       status: "done",
       result: {
         count: written,
         firstDate,
         lastDate,
-        bytes,
+        bytes: finalStat.size,
         durationMs: Date.now() - started,
         path: output,
       },
     };
   } catch (error) {
-    await closeFile();
+    if (writer) {
+      await writer.abort();
+      writer = undefined;
+    }
     if (signal.aborted) {
       return { status: "cancelled", partialPath: partial, progress: progress() };
     }
@@ -164,7 +173,7 @@ export async function runExport(
     throw new ExportFailure(
       error instanceof Error ? error.message : String(error),
       (await pathExists(partial)) ? partial : undefined,
-      progress() || emptyProgress(),
+      progress(),
     );
   }
 }

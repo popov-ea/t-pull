@@ -1,7 +1,11 @@
 import { Box, Text, useInput } from "ink";
 import {
   FIELD_OPTIONS,
+  compressionLabel,
+  formatOption,
   type Account,
+  type Compression,
+  type ExportFormat,
   type ExportRange,
   type Field,
   type GroupSummary,
@@ -18,6 +22,8 @@ interface ReviewScreenProps {
   range: ExportRange;
   output: string;
   overwrite: boolean;
+  format: ExportFormat;
+  compression: Compression;
   onStart: () => void;
   onBack: () => void;
 }
@@ -47,9 +53,17 @@ export function ReviewScreen({
   range,
   output,
   overwrite,
+  format,
+  compression,
   onStart,
   onBack,
 }: ReviewScreenProps) {
+  const selectedFormat = formatOption(format);
+  const compressionText =
+    format !== "sqlite" && compression !== "none"
+      ? ` · ${compressionLabel(compression)}`
+      : "";
+
   useInput((_input, key) => {
     if (key.return) {
       onStart();
@@ -89,6 +103,13 @@ export function ReviewScreen({
         <Box>
           <Text dimColor>Range: </Text>
           <Text>{rangeLabel(range)}</Text>
+        </Box>
+        <Box>
+          <Text dimColor>Format: </Text>
+          <Text>
+            {selectedFormat.label}
+            {compressionText} · {selectedFormat.bestFor}
+          </Text>
         </Box>
         <Box>
           <Text dimColor>Output: </Text>

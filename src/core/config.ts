@@ -2,7 +2,17 @@ import { constants } from "node:fs";
 import { access, chmod, mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { ALL_FIELDS, type AppConfig, type Credentials, type Field } from "./types.js";
+import {
+  ALL_FIELDS,
+  DEFAULT_COMPRESSION,
+  DEFAULT_FORMAT,
+  FORMAT_OPTIONS,
+  type AppConfig,
+  type Compression,
+  type Credentials,
+  type ExportFormat,
+  type Field,
+} from "./types.js";
 
 const CONFIG_DIR = join(homedir(), ".config", "telegram-export");
 
@@ -44,9 +54,16 @@ export async function loadConfig(): Promise<AppConfig> {
     typeof stored?.outputDir === "string" && stored.outputDir.trim()
       ? stored.outputDir
       : process.cwd();
+  const format = FORMAT_OPTIONS.some((option) => option.key === stored?.format)
+    ? (stored?.format as ExportFormat)
+    : DEFAULT_FORMAT;
+  const compression: Compression = stored?.compression === "zstd" ? "zstd" : DEFAULT_COMPRESSION;
+
   return {
     outputDir,
     fields,
+    format,
+    compression,
   };
 }
 
@@ -136,9 +153,10 @@ export function slugify(value: string): string {
   return slug || "group";
 }
 
-export function defaultOutputPath(title: string, outputDir: string): string {
+export function defaultOutputPath(title: string, outputDir: string, extension: string): string {
   const date = new Date().toISOString().slice(0, 10);
-  return join(outputDir, `${slugify(title)}-${date}.jsonl`);
+  const suffix = extension.startsWith(".") ? extension : `.${extension}`;
+  return join(outputDir, `${slugify(title)}-${date}${suffix}`);
 }
 
 export function isValidDateString(value: string): boolean {

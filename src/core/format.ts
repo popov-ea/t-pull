@@ -49,6 +49,18 @@ export function isGeneralTopicMessage(message: Api.Message): boolean {
   return (header.replyToTopId ?? header.replyToMsgId) === 1;
 }
 
+export function senderDisplayName(message: Api.Message): string | undefined {
+  const sender = message.sender;
+  if (sender instanceof Api.User) {
+    const name = [sender.firstName, sender.lastName].filter(Boolean).join(" ").trim();
+    return name || sender.username || undefined;
+  }
+  if (sender instanceof Api.Channel || sender instanceof Api.Chat) {
+    return sender.title || undefined;
+  }
+  return undefined;
+}
+
 export function formatMessage(
   message: Api.Message,
   selected: Set<Field>,
@@ -60,13 +72,7 @@ export function formatMessage(
     result.sender_id = message.senderId.toString();
   }
   if (selected.has("sender_name")) {
-    const sender = message.sender;
-    let name: string | undefined;
-    if (sender instanceof Api.User) {
-      name = [sender.firstName, sender.lastName].filter(Boolean).join(" ").trim();
-    } else if (sender instanceof Api.Channel || sender instanceof Api.Chat) {
-      name = sender.title;
-    }
+    const name = senderDisplayName(message);
     if (name) result.sender_name = name;
   }
   if (selected.has("reply_to_id") && message.replyToMsgId !== undefined) {
