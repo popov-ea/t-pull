@@ -38,6 +38,14 @@ import {
 export const PROFILES_SCHEMA_VERSION = 1 as const;
 export const DEFAULT_PROFILES_PATH = join(CONFIG_DIR, "profiles.json");
 
+/** Formatter plugin selected by a profile. Options may contain secrets. */
+export interface ProfileFormatterSettings {
+  /** Module specifier: a package name, relative path or absolute path. */
+  readonly module: string;
+  /** JSON options passed to the plugin. May contain secrets; never logged. */
+  readonly options?: Record<string, unknown>;
+}
+
 /** One named profile as written in profiles.json. */
 export interface ExportProfile {
   /**
@@ -77,6 +85,8 @@ export interface ExportProfile {
   readonly preset?: PresetSelection;
   /** Rules override file for the selected preset. */
   readonly presetRules?: string;
+  /** Formatter plugin. Plugin profiles are CLI-only in the TUI. */
+  readonly formatter?: ProfileFormatterSettings;
 }
 
 export interface ProfilesFile {
@@ -232,6 +242,7 @@ const PROFILE_KEYS = [
   "media_dir",
   "preset",
   "preset_rules",
+  "formatter",
 ] as const;
 
 type PlainObject = Record<string, unknown>;
@@ -431,6 +442,55 @@ function optionalDate(
   return value;
 }
 
+function optionalFormatter(
+  raw: PlainObject,
+  path: string,
+  source: string,
+): ProfileFormatterSettings | undefined {
+  if (!Object.hasOwn(raw, "formatter")) return undefined;
+  const value = raw.formatter;
+  if (!isPlainObject(value)) {
+    fail(
+      source,
+      `${path}.formatter`,
+      `expected an object with module and options (got ${describeValue(value)}).`,
+    );
+  }
+  const allowed = new Set(["module", "options"]);
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) {
+      fail(
+        source,
+        `${path}.formatter.${key}`,
+        `unknown key "${key}". Allowed keys: module, options.`,
+      );
+    }
+  }
+  const module = value.module;
+  if (typeof module !== "string" || !module.trim()) {
+    fail(
+      source,
+      `${path}.formatter.module`,
+      `expected a non-empty string (got ${describeValue(module)}).`,
+    );
+  }
+  let options: Record<string, unknown> | undefined;
+  if (Object.hasOwn(value, "options")) {
+    if (!isPlainObject(value.options)) {
+      fail(
+        source,
+        `${path}.formatter.options`,
+        `expected a JSON object (got ${describeValue(value.options)}).`,
+      );
+    }
+    options = structuredClone(value.options);
+  }
+  return {
+    module: module.trim(),
+    ...(options !== undefined ? { options } : {}),
+  };
+}
+
 function validateProfile(
   raw: unknown,
   path: string,
@@ -547,6 +607,7 @@ function validateProfile(
     PRESET_SELECTIONS,
   );
   const presetRules = optionalString(raw, "preset_rules", path, source);
+  const formatter = optionalFormatter(raw, path, source);
 
   if (since !== undefined && until !== undefined && since > until) {
     fail(
@@ -568,6 +629,43 @@ function validateProfile(
       `${path}.resume`,
       "incremental and resume are mutually exclusive.",
     );
+  }
+  if (formatter !== undefined) {
+    if (format !== undefined) {
+      fail(
+        source,
+        `${path}.format`,
+        "a formatter profile defines its own format; remove format.",
+      );
+    }
+    if (compression === "zstd") {
+      fail(
+        source,
+        `${path}.compression`,
+        "formatter plugins write uncompressed text; remove compression or use none.",
+      );
+    }
+    if (maxTokens !== undefined || chunking === true) {
+      fail(
+        source,
+        `${path}.chunking`,
+        "formatter plugin exports are single-file and cannot be chunked.",
+      );
+    }
+    if (incremental === true || resume === true) {
+      fail(
+        source,
+        `${path}.formatter`,
+        "formatter plugin exports do not support incremental or resume mode.",
+      );
+    }
+    if (preset !== undefined && preset !== "none") {
+      fail(
+        source,
+        `${path}.formatter`,
+        "a formatter plugin cannot be combined with a preset.",
+      );
+    }
   }
   if (
     presetRules !== undefined &&
@@ -633,6 +731,7 @@ function validateProfile(
     ...(mediaDir !== undefined ? { mediaDir } : {}),
     ...(preset !== undefined ? { preset } : {}),
     ...(presetRules !== undefined ? { presetRules } : {}),
+    ...(formatter !== undefined ? { formatter } : {}),
   } as Omit<ExportProfile, "name">;
   return attachProfileName(profile, name);
 }
@@ -770,6 +869,7 @@ const PROFILE_JSON_KEYS: ReadonlyArray<
   ["mediaDir", "media_dir"],
   ["preset", "preset"],
   ["presetRules", "preset_rules"],
+  ["formatter", "formatter"],
 ];
 
 const PROFILE_FIELD_KEYS = new Set<string>(
@@ -799,9 +899,22 @@ function profileToJson(
   for (const [key, jsonKey] of PROFILE_JSON_KEYS) {
     const value = raw[key];
     if (value === undefined) continue;
-    result[jsonKey] = Array.isArray(value) ? [...value] : value;
+    result[jsonKey] = copyProfileValue(value);
   }
   return result;
+}
+
+/** Copies arrays and nested option objects so callers cannot mutate the input. */
+function copyProfileValue(value: unknown): unknown {
+  if (Array.isArray(value)) return [...value];
+  if (isPlainObject(value)) {
+    const copy: PlainObject = Object.create(null) as PlainObject;
+    for (const [key, child] of Object.entries(value)) {
+      copy[key] = isPlainObject(child) ? { ...child } : child;
+    }
+    return copy;
+  }
+  return value;
 }
 
 function profilesToDocument(
@@ -955,7 +1068,10 @@ export function resolveProfile(
 function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map((item) => canonicalize(item));
   if (isPlainObject(value)) {
-    const result: Record<string, unknown> = {};
+    const result: Record<string, unknown> = Object.create(null) as Record<
+      string,
+      unknown
+    >;
     for (const key of Object.keys(value).sort()) {
       result[key] = canonicalize(value[key]);
     }
@@ -994,6 +1110,7 @@ const HASH_KEYS: ReadonlyArray<readonly [keyof ExportProfile, string]> = [
   ["mediaDir", "media_dir"],
   ["preset", "preset"],
   ["presetRules", "preset_rules"],
+  ["formatter", "formatter"],
 ];
 
 /**

@@ -29,6 +29,11 @@ type LoadState =
   | { status: "ready"; profiles: ResolvedProfile[] }
   | { status: "error"; message: string };
 
+/** Shown by ProfilesScreen and thrown by App.applyProfile as a backstop. */
+export const PLUGIN_PROFILE_TUI_NOTICE =
+  "Plugin formatter profiles run local code and are CLI-only. The TUI cannot " +
+  "apply them: run telegram-export-cli export --profile <name> instead.";
+
 function profileMode(profile: ResolvedProfile): string {
   if (profile.incremental === true) return "Incremental";
   if (profile.resume === true) return "Resume";
@@ -36,6 +41,7 @@ function profileMode(profile: ResolvedProfile): string {
 }
 
 function profileFormat(profile: ResolvedProfile): string {
+  if (profile.formatter !== undefined) return "Plugin";
   if (profile.preset !== undefined && profile.preset !== "none") {
     return "JSONL (preset)";
   }
@@ -62,6 +68,7 @@ export function ProfilesScreen({
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
+  const [notice, setNotice] = useState<string | null>(null);
   const { columns, rows } = useTerminalSize();
 
   useEffect(() => {
@@ -96,6 +103,7 @@ export function ProfilesScreen({
 
   useEffect(() => {
     setSelected(0);
+    setNotice(null);
   }, [query]);
 
   const retry = (): void => setAttempt((value) => value + 1);
@@ -119,7 +127,9 @@ export function ProfilesScreen({
     return ready.filter((profile) =>
       `${profile.name} ${profile.chat ?? ""} ${profile.output ?? ""} ${profileFormat(
         profile,
-      )} ${profileMode(profile)} ${profilePreset(profile) ?? ""}`
+      )} ${profileMode(profile)} ${profilePreset(profile) ?? ""} ${
+        profile.formatter?.module ?? ""
+      }`
         .toLowerCase()
         .includes(needle),
     );
@@ -183,9 +193,16 @@ export function ProfilesScreen({
           <SearchableList
             items={filtered}
             selected={selected}
-            onSelectIndex={setSelected}
+            onSelectIndex={(index) => {
+              setSelected(index);
+              setNotice(null);
+            }}
             onActivate={() => {
               if (!current) return;
+              if (current.formatter !== undefined) {
+                setNotice(PLUGIN_PROFILE_TUI_NOTICE);
+                return;
+              }
               onApply(current);
             }}
             onBack={onBack}
@@ -207,6 +224,10 @@ export function ProfilesScreen({
                   )} · ${profileMode(profile)}${
                     profilePreset(profile)
                       ? ` · preset ${profilePreset(profile)}`
+                      : ""
+                  }${
+                    profile.formatter
+                      ? ` · plugin ${profile.formatter.module}`
                       : ""
                   }${profile.output ? ` · ${profile.output}` : ""}`,
                   summaryWidth,
@@ -238,6 +259,22 @@ export function ProfilesScreen({
               {profilePreset(current) ? (
                 <Text color={theme.accent} wrap="truncate">
                   Preset: {profilePreset(current)}
+                </Text>
+              ) : null}
+              {current.formatter ? (
+                <Text color={theme.warning} wrap="truncate">
+                  Plugin formatter: {current.formatter.module}
+                </Text>
+              ) : null}
+              {current.formatter ? (
+                <Text dimColor wrap="wrap">
+                  CLI-only: plugin profiles run local code and cannot be applied
+                  from the TUI.
+                </Text>
+              ) : null}
+              {notice ? (
+                <Text color={theme.warning} wrap="wrap">
+                  {notice}
                 </Text>
               ) : null}
             </Box>

@@ -35,6 +35,10 @@ import {
   type ResumeLookup,
 } from "../core/resume.js";
 import {
+  loadFormatterPlugin,
+  type LoadedFormatterPlugin,
+} from "../core/plugins.js";
+import {
   emptyProfilesFile,
   loadProfilesFile,
   ProfileError,
@@ -228,6 +232,13 @@ Export options:
   --preset-rules <path>        Preset rules override JSON. Missing file uses
                                the built-in English/Russian cues. Defaults to
                                ~/.config/telegram-export/presets.json.
+  --formatter <module>         Custom formatter plugin module: package name,
+                               relative path or absolute path. The plugin
+                               defines the output format. CLI-only; the TUI
+                               cannot apply plugin profiles.
+  --formatter-options <json>   JSON options passed to the plugin. May contain
+                               secrets: the exporter stores only a SHA-256
+                               hash, never the options.
   -h, --help                   Show this help.
   -v, --version                Print the version.
 
@@ -250,12 +261,24 @@ Environment:
   TELEGRAM_EXPORT_MEDIA_DIR            Media directory path.
   TELEGRAM_EXPORT_PRESET               none, qa, decisions or action-items.
   TELEGRAM_EXPORT_PRESET_RULES         Preset rules override file path.
+  TELEGRAM_EXPORT_FORMATTER            Formatter plugin module.
+  TELEGRAM_EXPORT_FORMATTER_OPTIONS    JSON options for the formatter plugin.
 
 Presets are deterministic and offline. A preset forces JSONL, all fields,
 nested threading and no chunking; compression none or zstd is allowed. The
 output path must end with .jsonl (or .jsonl.zst). Resume, incremental and
 --max-tokens are rejected with exit 2. --restart discards an unfinished preset
 output. The interactive app selects presets on its Preset screen.
+
+Formatter plugins are loaded with full trust: they run arbitrary local code in
+the exporter process. The v1 contract is the telegram-export/formatter
+subpath. Plugin output is a single-file text format: all fields, nested
+threading, compression none, and no chunking, resume or incremental mode. The
+output path is required because there is no default extension. --preset,
+--format, --compression zstd, --max-tokens, --resume and --incremental are
+rejected with exit 2 before connecting; --restart discards a partial. State
+and the .meta.json sidecar store the plugin module, name, API version and
+option/module hashes only, never the options.
 
 Redaction is best-effort and always warns: it may miss PII, especially names
 first seen in later messages. The map contains original values, is written
@@ -470,10 +493,11 @@ class Reporter {
         : ` · ${result.mediaFiles} media files · ` +
           `${formatBytes(result.mediaBytes ?? 0)}`;
     const presetText = presetName ? ` · preset ${presetName}` : "";
+    const pluginText = result.pluginName ? ` · plugin ${result.pluginName}` : "";
     this.stderr.write(
       `Done: ${result.path} · ${result.count} messages${addedText} · ` +
         `${formatBytes(result.bytes)} · ${formatTokens(result.tokens ?? 0)} tokens · ` +
-        `${result.chunks ?? 0} chunks${mediaText}${presetText} · ` +
+        `${result.chunks ?? 0} chunks${mediaText}${presetText}${pluginText} · ` +
         `${formatDuration(result.durationMs)}` +
         `${redacted ? " · redacted" : ""}\n`,
     );
@@ -665,11 +689,11 @@ function assertPresetOutputPath(
 }
 
 /**
- * `--restart` discards preset leftovers. Preset outputs are never resumable,
- * so no resume plan is involved; running state rows for the same output are
- * abandoned so the history does not keep a zombie export.
+ * `--restart` discards preset or plugin leftovers. Those exports are never
+ * resumable, so no resume plan is involved; running state rows for the same
+ * output are abandoned so the history does not keep a zombie export.
  */
-async function discardPresetPartial(output: string): Promise<void> {
+async function discardSingleFilePartial(output: string): Promise<void> {
   for (const path of [
     `${output}.partial`,
     `${output}.partial.raw`,
@@ -698,6 +722,7 @@ function isResumableMode(
   chunked: boolean,
 ): boolean {
   if (chunked) return false;
+  if (format === "plugin") return false;
   if (format === "jsonl") return compression === "none";
   return format === "sqlite";
 }
@@ -814,6 +839,7 @@ async function runExportCommand(
     stderr,
   );
   let service: TelegramService | undefined;
+  let pluginSelected = false;
 
   try {
     const resolvedProfile = await loadResolvedProfile(args, cwd);
@@ -834,11 +860,37 @@ async function runExportCommand(
       profile,
       cwd,
     );
+    pluginSelected = options.formatter !== undefined;
+    let loadedPlugin: LoadedFormatterPlugin | undefined;
+    if (options.formatter) {
+      // A plugin defines an arbitrary format, so there is no default
+      // extension: the output must be explicit and must not be a directory.
+      if (options.output === undefined) {
+        throw new CliUsageError(
+          "Formatter plugin exports require an explicit output path: the " +
+            "plugin defines its own format and there is no default extension. " +
+            "Pass --output or set output in the profile.",
+        );
+      }
+      const explicitOutput = expandPath(options.output, cwd);
+      if (await isDirectory(explicitOutput)) {
+        throw new CliUsageError(
+          `Output path is a directory: ${explicitOutput}. Formatter plugin ` +
+            "exports are single files; choose a file path.",
+        );
+      }
+      try {
+        loadedPlugin = await loadFormatterPlugin(options.formatter, cwd);
+      } catch (error) {
+        throw new CliUsageError(errorMessage(error));
+      }
+    }
     const chunked = chunkedFor(options.format, options.chunking.enabled);
     const mediaEnabled = isMediaEnabled(options.media);
-    // Preset outputs are never resumable; a partial conflict must say so.
+    // Preset and plugin outputs are never resumable; a partial conflict must
+    // say so.
     const resumableMode =
-      options.preset === undefined
+      options.preset === undefined && options.formatter === undefined
         ? isResumableMode(options.format, options.compression, chunked)
         : false;
 
@@ -1037,6 +1089,7 @@ async function runExportCommand(
       ...(redactionEnabled ? { redaction: redactionSettings } : {}),
       ...(mediaSettings ? { media: mediaSettings } : {}),
       ...(options.preset ? { preset: options.preset } : {}),
+      ...(loadedPlugin ? { plugin: loadedPlugin.settings } : {}),
     };
     const resumable = supportsResume(settings);
     let runtime: ExportRuntime | undefined;
@@ -1101,12 +1154,12 @@ async function runExportCommand(
       for (const warning of plan.warnings) reporter.warning(warning);
       runtime = { resume: plan };
     } else if (options.restart) {
-      if (options.preset) {
+      if (options.preset || options.formatter) {
         try {
-          await discardPresetPartial(output);
+          await discardSingleFilePartial(output);
         } catch (error) {
           throw new CliUsageError(
-            `Could not discard the unfinished preset export: ${errorMessage(error)}`,
+            `Could not discard the unfinished export: ${errorMessage(error)}`,
           );
         }
       }
@@ -1197,11 +1250,12 @@ async function runExportCommand(
     // Provenance is attached to every run mode, including resume, incremental
     // and --restart, without changing resume/incremental matching.
     const exportRuntime: ExportRuntime | undefined =
-      runtime || options.profile || redactor
+      runtime || options.profile || redactor || loadedPlugin
         ? {
             ...runtime,
             ...(options.profile ? { profile: options.profile } : {}),
             ...(redactor ? { redactor } : {}),
+            ...(loadedPlugin ? { plugin: loadedPlugin } : {}),
           }
         : undefined;
     try {
@@ -1222,11 +1276,16 @@ async function runExportCommand(
     } catch (error) {
       if (error instanceof ExportFailure) {
         const human = describeError(error);
+        // A formatter plugin owns its partial output once its writer opened,
+        // even when create()/init() failed before the first batch. Keep the
+        // standard partial-failure exit code for those runs.
+        const started =
+          exportStarted || (pluginSelected && error.partialPath !== undefined);
         const exitCode = human.fatalAuth
           ? EXIT_AUTH
           : isFloodWait(human)
             ? EXIT_FLOOD
-            : exportStarted
+            : started
               ? EXIT_PARTIAL
               : EXIT_CONFIG;
         throw new CliFailure(exitCode, human, error.partialPath);
@@ -1319,6 +1378,16 @@ async function runExportCommand(
                 },
               }
             : {}),
+          ...(loadedPlugin
+            ? {
+                plugin: {
+                  name: loadedPlugin.settings.name,
+                  module: loadedPlugin.settings.module,
+                  api_version: loadedPlugin.settings.apiVersion,
+                  options_hash: loadedPlugin.settings.optionsHash,
+                },
+              }
+            : {}),
         })}\n`,
       );
     } else if (!nothingNew) {
@@ -1399,6 +1468,7 @@ interface ProfileListRow {
   media_dir: string | null;
   preset: string;
   preset_rules: string | null;
+  formatter: string | null;
   hash: string;
 }
 
@@ -1414,12 +1484,17 @@ function formatProfileTable(rows: readonly ProfileListRow[]): string {
       ...rows.map((row) => row.redaction.length),
     ),
     media: Math.max(5, ...rows.map((row) => row.media.length)),
+    formatter: Math.max(
+      9,
+      ...rows.map((row) => (row.formatter ?? "-").length),
+    ),
   };
   const header =
     `${"NAME".padEnd(widths.name)}  ${"CHAT".padEnd(widths.chat)}  ` +
     `${"FORMAT".padEnd(widths.format)}  ${"MODE".padEnd(widths.mode)}  ` +
     `${"REDACTION".padEnd(widths.redaction)}  ` +
-    `${"MEDIA".padEnd(widths.media)}  OUTPUT\n`;
+    `${"MEDIA".padEnd(widths.media)}  ` +
+    `${"FORMATTER".padEnd(widths.formatter)}  OUTPUT\n`;
   const body = rows
     .map(
       (row) =>
@@ -1428,7 +1503,8 @@ function formatProfileTable(rows: readonly ProfileListRow[]): string {
         `${(row.format ?? "-").padEnd(widths.format)}  ` +
         `${row.mode.padEnd(widths.mode)}  ` +
         `${row.redaction.padEnd(widths.redaction)}  ` +
-        `${row.media.padEnd(widths.media)}  ${row.output ?? "-"}`,
+        `${row.media.padEnd(widths.media)}  ` +
+        `${(row.formatter ?? "-").padEnd(widths.formatter)}  ${row.output ?? "-"}`,
     )
     .join("\n");
   return `${header}${body}\n`;
@@ -1570,6 +1646,7 @@ async function runListProfilesCommand(
         media_dir: profile.mediaDir ?? null,
         preset: profile.preset ?? "none",
         preset_rules: profile.presetRules ?? null,
+        formatter: profile.formatter?.module ?? null,
         hash: profileHash(profile),
       }));
 

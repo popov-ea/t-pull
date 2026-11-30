@@ -171,6 +171,17 @@ export interface SettingsHashInput {
    * so it is part of the export identity only when selected.
    */
   preset?: { name: string; rulesHash: string } | null;
+  /**
+   * Formatter plugin. It defines the output format and may change the bytes,
+   * so it is part of the export identity only when selected. Only the options
+   * hash is used; options themselves may contain secrets.
+   */
+  plugin?: {
+    name: string;
+    apiVersion: number;
+    optionsHash: string;
+    moduleHash?: string | null;
+  } | null;
 }
 
 export interface ContentHashInput {
@@ -281,6 +292,19 @@ export function hashSettings(settings: SettingsHashInput): string {
     canonical.preset = {
       name: settings.preset.name,
       rules_hash: settings.preset.rulesHash,
+    };
+  }
+  // A formatter plugin replaces the output writer. The plugin name, API
+  // version and options hash identify it; options are never hashed directly
+  // and never persisted.
+  if (settings.plugin) {
+    canonical.plugin = {
+      name: settings.plugin.name,
+      api_version: settings.plugin.apiVersion,
+      options_hash: settings.plugin.optionsHash,
+      ...(settings.plugin.moduleHash
+        ? { module_hash: settings.plugin.moduleHash }
+        : {}),
     };
   }
   return sha256(JSON.stringify(canonical));

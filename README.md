@@ -231,7 +231,7 @@ npm run cli -- list-chats --json
 
 `list-chats --json` prints the array on stdout. Without `--json`, the human-readable table goes to stderr, keeping stdout reserved for machine-readable output.
 
-`list-profiles --json` prints `[{name, chat, output, format, mode, redaction, redact_ids, media, media_types, media_max_size, media_dir, preset, preset_rules, hash}]` on stdout; `mode` is `full`, `incremental` or `resume`, and `redaction` is `none`, `basic` or `strict`. Without `--json`, the table goes to stderr. A missing profiles file is an empty list with exit code 0; a malformed file exits 2.
+`list-profiles --json` prints `[{name, chat, output, format, mode, redaction, redact_ids, media, media_types, media_max_size, media_dir, preset, preset_rules, formatter, hash}]` on stdout; `mode` is `full`, `incremental` or `resume`, `redaction` is `none`, `basic` or `strict`, and `formatter` is the plugin module or `null`. Without `--json`, the table goes to stderr. A missing profiles file is an empty list with exit code 0; a malformed file exits 2.
 
 ### Export options
 
@@ -269,6 +269,8 @@ npm run cli -- list-chats --json
 | `--profiles <path>` | Profiles file path. Requires `--profile` for `export`. Defaults to `TELEGRAM_EXPORT_PROFILES` or `~/.config/telegram-export/profiles.json`. |
 | `--preset <name>` | `none`, `qa`, `decisions` or `action-items`. Replaces the normal export with a deterministic JSONL dataset: a header line with the system prompt, then one item per extraction. Forces JSONL, all fields and nested threading; chunking, resume and incremental are rejected. |
 | `--preset-rules <path>` | Preset rules override JSON. A missing file uses the built-in English/Russian cues. Defaults to `TELEGRAM_EXPORT_PRESET_RULES` or `~/.config/telegram-export/presets.json`. |
+| `--formatter <module>` | Custom formatter plugin module: package name, relative path or absolute path. The plugin defines the output format. CLI-only; the TUI cannot apply plugin profiles. See [Formatter plugins](#formatter-plugins). |
+| `--formatter-options <json>` | JSON options passed to the plugin's `create()` function. May contain secrets: the exporter stores only a canonical SHA-256 hash. |
 
 Defaults come from the selected profile, then the config file written by the TUI, then built-in defaults. The precedence is flags, then environment variables, then the profile, then the config file, then built-in defaults. The TUI reads profiles for Home → Profiles and writes them from Review with `s`, using the same file as `--profile`.
 
@@ -322,6 +324,7 @@ Profiles saved from Review use the same JSON format. They include the selected g
 - `redact`, `redact_ids` and `redactions` mirror the flags. A profile that enables redaction creates or validates its map before connecting to Telegram. `redact_ids` may be set without `redact` for ids-only profiles. The redaction values are part of the profile hash, so changing them changes the profile provenance.
 - `media`, `media_types`, `media_max_size` and `media_dir` mirror the media flags. `media_types` must be a non-empty duplicate-free array. An explicit `media_dir` is validated before connecting to Telegram. TUI profiles saved from Review include these keys only when media is enabled; the Media screen applies them and never edits an explicit `media_dir`.
 - `preset` (`none`, `qa`, `decisions` or `action-items`) and `preset_rules` select a structured extraction preset and its rules file. A preset profile cannot set a non-JSONL `format`, `chunking`/`max_tokens`, `incremental` or `resume`. Applying one in the TUI sets the Preset screen selection and skips Fields, Format, Threading, Chunking and Mode. The screen loads and validates `preset_rules` (or the default path) before continuing.
+- `formatter` is `{ "module": "...", "options": { ... } }` and selects a formatter plugin. A formatter profile cannot set `format`, `compression: zstd`, `chunking`/`max_tokens`, `incremental`, `resume` or `preset`; plugin exports force `format: plugin`, all fields, nested threading, compression none and chunking off. Options may contain secrets and are never printed or persisted: only a canonical SHA-256 hash is stored, and `list-profiles` shows the module only. Plugin profiles are CLI-only in the TUI: the Profiles screen shows the module and blocks applying them instead of running local code.
 - Unknown keys, wrong types, unsupported `schema_version` values and invalid enums, dates or ranges fail with exit code 2 before connecting to Telegram. Errors name the exact field, for example `profiles.weekly-rag.format`.
 - The profile is resolved before the config file: flags override environment variables, environment variables override the profile, the profile overrides `config.json`, then built-in defaults apply.
 - A profile is provenance, not export identity. `hashSettings()` and resume/incremental matching are unchanged, so a profile and the equivalent flags produce the same data. The SHA-256 profile hash is stored in the state database, the `.meta.json` sidecar, SQLite `export_meta` and the chunk manifest, never in data rows. It covers the canonical profile object and its name, ignores `$schema` and the file path, is stable across object key order, and keeps array order as written.
@@ -383,6 +386,74 @@ Preset rules can be overridden with a JSON file. Missing files use the defaults;
 
 The resolved path is `--preset-rules`, then `TELEGRAM_EXPORT_PRESET_RULES`, then `~/.config/telegram-export/presets.json`. The effective rules are written into the header and covered by `rules_hash`; `hashSettings()` includes the preset name and rules hash only when a preset is selected, so historical hashes and non-preset outputs are unchanged. State rows store `preset` and `preset_rules_hash`, and the sidecar adds `preset: {name, rules_hash}` and `preset_schema_version: 1` only for preset runs.
 
+### Formatter plugins
+
+Formatter plugins are an explicit, opt-in extension point for custom output formats. They are **CLI-only in this version**: the TUI never loads or executes plugin code, and a profile with `formatter` is shown in Profiles but cannot be applied there. Plugin profiles work with `telegram-export-cli export --profile <name>` and with the equivalent flags.
+
+> **Full trust.** A formatter plugin is arbitrary local code. It runs inside the exporter process with the same permissions as your user, can read the messages being exported and can access anything else your process can. Only install or reference plugins you would run yourself. The exporter does not sandbox plugins.
+
+#### Public contract
+
+The documented API is the `telegram-export/formatter` subpath of this package:
+
+```ts
+import {
+  defineFormatter,
+  type FormatterContextV1,
+  type FormatterInstanceV1,
+  type NormalizedMessage,
+} from "telegram-export/formatter";
+
+export const apiVersion = 1;
+export const name = "csv";
+
+export function create(context: FormatterContextV1): FormatterInstanceV1 {
+  return {
+    async init() {
+      await context.write("id,date,text\n");
+    },
+    async onBatch(messages: NormalizedMessage[]) {
+      for (const message of messages) {
+        await context.write(`${message.id},${message.date},${JSON.stringify(message.text)}\n`);
+      }
+    },
+    async finalize() {},
+  };
+}
+
+export default defineFormatter({ apiVersion, name, create });
+```
+
+A plugin module may use named exports (`apiVersion`, `name`, `create`) or a default export object with the same fields. `apiVersion` must be `1`; a mismatch fails with exit code 2 and names the expected and actual version. `create(context, options)` is called once per export and must return an object with `onBatch` and `finalize`; `init` and `abort` are optional.
+
+- `NormalizedMessage` is plain data: `{ id, date, text, senderId?, senderName?, replyToId?, replyToExported?, threadRootId?, editedAt?, media? }`. Redaction, media downloading and threading run before it is built, so `text`, sender fields and thread fields already contain the exported values. Message ids stay numeric even when sender ids are redacted.
+- `FormatterContextV1` provides `write(text)` and `countTokens(text)`. Writes append to a partial file; the exporter renames it into place only after `finalize()` resolves. `outputPath` is the partial path and `finalPath` is the final path. Token and byte counts from writes are reported like built-in formats.
+- The plugin receives all six fields with nested threading, `format: "plugin"`, `compression: "none"` and chunking off. Media entries carry the downloaded `path`, `size`, `mime` and `sha256`. Redaction exposes only `mode` and `ids`, never the replacement map.
+- The interface is TypeScript-friendly but plain ESM at runtime. The package is currently private: reference the built output with `npm run build` from a checkout, or point at an installed/checked-out copy of `dist/public/formatter.js`. `examples/formatters/csv.mjs` is a complete reference implementation.
+
+```bash
+npm run build
+telegram-export-cli export \
+  --chat -1001234567890 \
+  --output ./messages.csv \
+  --formatter ./examples/formatters/csv.mjs \
+  --formatter-options '{"separator":";","columns":["id","date","sender_name","text"]}'
+```
+
+Options are plugin-defined JSON. They may contain API keys or other secrets, so the exporter never logs or persists them: `optionsHash` is the SHA-256 of the canonical JSON (sorted keys) and `moduleHash` is the SHA-256 of the module file when the module is a path. The state `settings_hash`, the `.meta.json` sidecar and the `--json-logs` summary contain the module, plugin name, API version and hashes only. Invalid JSON or a plugin whose `apiVersion`, `name` or `create` is missing fails with exit code 2 before connecting to Telegram.
+
+#### Limits
+
+Plugin exports are deliberately small in v1:
+
+- Single file, text only. The plugin writes through `context.write`; the exporter owns the partial file and the final rename.
+- No chunking, zstd compression, resume or incremental mode. `--max-tokens`, `--compression zstd`, `--resume` and `--incremental` are rejected with exit code 2; `--restart` discards a leftover partial.
+- No default extension: pass `--output` explicitly (or set `output` in a profile). The path must not be a directory.
+- `--preset` and `--format` cannot be combined with a plugin; the plugin defines the format. State rows and the sidecar record `format: "plugin"`.
+- A plugin failure is reported with the plugin name and the export stage. The message text and options are not echoed, and the `.partial` file is kept.
+
+The example CSV plugin writes a header in `init` and one escaped row per message in `onBatch`. It supports `separator` (default `,`) and `columns` (default `id,date,sender_id,sender_name,reply_to_id,thread_root_id,text`); available columns also include `reply_to_exported`, `edited_at` and `media_type`, `media_path`, `media_size`, `media_mime`, `media_sha256`. Quotes, commas, newlines and null values are handled. The conformance suite in `test/plugin-conformance.test.mjs` doubles as executable documentation.
+
 ### Environment
 
 | Variable | Meaning |
@@ -405,6 +476,8 @@ The resolved path is `--preset-rules`, then `TELEGRAM_EXPORT_PRESET_RULES`, then
 | `TELEGRAM_EXPORT_MEDIA_DIR` | Media directory. `--media-dir` overrides it. |
 | `TELEGRAM_EXPORT_PRESET` | `none`, `qa`, `decisions` or `action-items`. `--preset` overrides it. |
 | `TELEGRAM_EXPORT_PRESET_RULES` | Preset rules override path. `--preset-rules` overrides it. |
+| `TELEGRAM_EXPORT_FORMATTER` | Formatter plugin module. `--formatter` overrides it. |
+| `TELEGRAM_EXPORT_FORMATTER_OPTIONS` | JSON options for the formatter plugin. `--formatter-options` overrides it. |
 
 Invalid environment values are configuration errors and name the variable in the message.
 

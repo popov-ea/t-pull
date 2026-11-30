@@ -793,6 +793,54 @@ test("ProfilesScreen applies preset profiles and shows the preset name", async (
   });
 });
 
+test("ProfilesScreen shows plugin profiles but blocks applying them", async () => {
+  await withTempDir("telegram-export-tui-profiles-plugin-", async (dir) => {
+    const path = join(dir, "profiles.json");
+    await writeFile(
+      path,
+      `${JSON.stringify(
+        {
+          schema_version: 1,
+          profiles: {
+            plugin: {
+              chat: "-1001",
+              output: "/tmp/plugin.csv",
+              formatter: {
+                module: "./examples/formatters/csv.mjs",
+                options: { secret: "HIDDEN-OPTION" },
+              },
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const applied = [];
+    const screen = await mount(
+      createElement(ProfilesScreen, {
+        account: ACCOUNT,
+        profilesPath: path,
+        onApply: (profile) => applied.push(profile),
+        onBack: noop,
+      }),
+    );
+
+    try {
+      assert.match(screen.text, /Plugin formatter: \.\/examples\/formatters\/csv\.mjs/);
+      assert.match(screen.text, /CLI-only/);
+      assert.match(screen.text, /cannot be applied/);
+      assert.equal(screen.text.includes("HIDDEN-OPTION"), false);
+
+      await screen.press("\r");
+      assert.equal(applied.length, 0);
+      assert.match(screen.text, /run local code/);
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
 test("ReviewScreen shows the redaction mode when enabled", async () => {
   const screen = await mount(
     reviewScreen({

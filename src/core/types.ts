@@ -1,5 +1,6 @@
 import type { Dialog } from "teleproto/tl/custom/dialog";
 import type { MediaSettings } from "./media.js";
+import type { PluginSettings } from "./plugins.js";
 import type { PresetSettings } from "./presets.js";
 import type {
   RedactionIdMode,
@@ -42,7 +43,7 @@ export const FIELD_OPTIONS: ReadonlyArray<{
 
 export const ALL_FIELDS: Field[] = FIELD_OPTIONS.map((option) => option.key);
 
-export type ExportFormat = "toon" | "jsonl" | "markdown" | "sqlite";
+export type ExportFormat = "toon" | "jsonl" | "markdown" | "sqlite" | "plugin";
 export type Compression = "none" | "zstd";
 export type ThreadingMode = "flat" | "nested" | "both";
 
@@ -265,6 +266,20 @@ export const COMPRESSION_OPTIONS: ReadonlyArray<{
 ];
 
 export function formatOption(format: ExportFormat): FormatOption {
+  if (format === "plugin") {
+    // Plugin output is a custom format. The synthetic option is never shown in
+    // the Format screen and `--format plugin` is rejected: FORMAT_OPTIONS keeps
+    // exactly the four built-in formats.
+    return {
+      key: "plugin",
+      label: "Plugin",
+      extension: "",
+      summary: "Custom formatter plugin",
+      bestFor: "Custom pipelines",
+      description:
+        "Written by a formatter plugin. Single file, uncompressed text; chunking, resume and incremental mode are not available.",
+    };
+  }
   return FORMAT_OPTIONS.find((option) => option.key === format) ?? FORMAT_OPTIONS[0];
 }
 
@@ -273,6 +288,7 @@ export function compressionLabel(compression: Compression): string {
 }
 
 export function outputExtension(format: ExportFormat, compression: Compression): string {
+  if (format === "plugin") return "";
   const base = formatOption(format).extension;
   return compression === "zstd" && format !== "sqlite" ? `${base}.zst` : base;
 }
@@ -335,6 +351,8 @@ export interface ExportResult {
   exportId?: string;
   skippedEdits?: number;
   warnings?: string[];
+  /** Human name of the formatter plugin, present only for plugin exports. */
+  pluginName?: string;
 }
 
 export interface ExportRange {
@@ -366,6 +384,12 @@ export interface ExportSettings {
    * dataset, never chunked, and resume/incremental are not supported.
    */
   preset?: PresetSettings;
+  /**
+   * Formatter plugin. When set the export is a single-file text output written
+   * by the plugin, never chunked or compressed, and resume/incremental are not
+   * supported.
+   */
+  plugin?: PluginSettings;
 }
 
 export type ExportPhase = "preparing" | "exporting" | "finalizing";

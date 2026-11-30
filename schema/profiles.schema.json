@@ -171,6 +171,23 @@
           "type": "string",
           "minLength": 1,
           "description": "Preset rules override file. Relative paths resolve against the current directory; ~ expands to the home directory. Requires preset to be qa, decisions or action-items."
+        },
+        "formatter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["module"],
+          "description": "Formatter plugin. Runs local code with full trust; CLI-only in the TUI. Forces format plugin, all fields, nested threading, compression none and chunking off.",
+          "properties": {
+            "module": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Package name, relative path or absolute path of the plugin module. Relative paths and ~ resolve against the current directory."
+            },
+            "options": {
+              "type": "object",
+              "description": "JSON options passed to create(). May contain secrets; only a canonical SHA-256 hash is stored in the state database and sidecar."
+            }
+          }
         }
       },
       "dependentRequired": {
@@ -227,6 +244,42 @@
             "not": {
               "required": ["max_tokens"]
             }
+          }
+        },
+        {
+          "if": {
+            "required": ["formatter"]
+          },
+          "then": {
+            "properties": {
+              "compression": {
+                "const": "none"
+              },
+              "chunking": {
+                "const": false
+              },
+              "incremental": {
+                "const": false
+              },
+              "resume": {
+                "const": false
+              },
+              "preset": {
+                "const": "none"
+              }
+            },
+            "allOf": [
+              {
+                "not": {
+                  "required": ["format"]
+                }
+              },
+              {
+                "not": {
+                  "required": ["max_tokens"]
+                }
+              }
+            ]
           }
         }
       ]

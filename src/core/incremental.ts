@@ -25,7 +25,9 @@ import {
  * safely, so they are rejected rather than approximated.
  */
 export function supportsIncremental(settings: ExportSettings): boolean {
-  if (settings.preset) return false;
+  if (settings.preset || settings.plugin || settings.format === "plugin") {
+    return false;
+  }
   if (settings.chunking.enabled) return false;
   if (settings.compression !== "none") return false;
   return (
@@ -1050,6 +1052,12 @@ export async function findIncrementalPlan(
             };
           }
           break;
+        case "plugin":
+          return blocked(
+            "unavailable",
+            "Formatter plugin exports do not support incremental mode.",
+            base,
+          );
       }
     } catch (error) {
       return blocked(

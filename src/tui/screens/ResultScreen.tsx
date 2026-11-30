@@ -50,6 +50,8 @@ function formatHint(format: ExportFormat): string {
       return "TOON document with a messages table.";
     case "sqlite":
       return "SQLite database with a messages_fts full-text index and a threads view.";
+    case "plugin":
+      return "Custom formatter plugin output.";
   }
 }
 

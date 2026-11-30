@@ -99,7 +99,7 @@ import { ModeScreen } from "./screens/ModeScreen.js";
 import { OutputScreen } from "./screens/OutputScreen.js";
 import { PresetScreen } from "./screens/PresetScreen.js";
 import { PrivacyScreen } from "./screens/PrivacyScreen.js";
-import { ProfilesScreen } from "./screens/ProfilesScreen.js";
+import { ProfilesScreen, PLUGIN_PROFILE_TUI_NOTICE } from "./screens/ProfilesScreen.js";
 import { RangeScreen } from "./screens/RangeScreen.js";
 import { ResultScreen } from "./screens/ResultScreen.js";
 import { ResumeScreen } from "./screens/ResumeScreen.js";
@@ -422,6 +422,11 @@ export function App() {
 
   const applyProfile = useCallback(
     (profile: ResolvedProfile) => {
+      // Plugin formatters execute arbitrary local code. The TUI never runs
+      // them; the CLI and profile flow support them explicitly.
+      if (profile.formatter !== undefined) {
+        throw new Error(PLUGIN_PROFILE_TUI_NOTICE);
+      }
       const profilePreset = profile.preset ?? "none";
       resetExportRun();
 

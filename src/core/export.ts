@@ -38,6 +38,12 @@ import {
   type Redactor,
 } from "./redaction.js";
 import {
+  loadFormatterPlugin,
+  pluginProvenance,
+  type LoadedFormatterPlugin,
+  type PluginSettings,
+} from "./plugins.js";
+import {
   loadJsonlThreadSeedsFromPath,
   loadSqliteThreadSeeds,
   loadSqliteThreadSeedsFromPath,
@@ -113,6 +119,11 @@ export interface ExportRuntime {
    * one from settings, after the output path is known; tests may inject one.
    */
   media?: MediaDownloader;
+  /**
+   * Validated formatter plugin. The CLI preloads it before connecting; direct
+   * callers may omit it and runExport loads settings.plugin itself.
+   */
+  plugin?: LoadedFormatterPlugin;
 }
 
 interface ExportSidecar {
@@ -132,6 +143,14 @@ interface ExportSidecar {
   /** Present only when a structured extraction preset was selected. */
   preset?: { name: PresetName; rules_hash: string } | null;
   preset_schema_version?: 1;
+  /** Present only for formatter plugin runs. Options are never stored. */
+  plugin: {
+    name: string;
+    module: string;
+    api_version: 1;
+    options_hash: string;
+    module_hash?: string;
+  } | null;
   redaction: {
     mode: string;
     ids: string;
@@ -166,6 +185,56 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Resolves the formatter plugin for a run. A preloaded plugin is used as-is
+ * after a strict compatibility check; otherwise the module is loaded here,
+ * before any output or state is written. Only hashes are compared and logged.
+ */
+async function prepareFormatterPlugin(
+  settings: PluginSettings | undefined,
+  loaded: LoadedFormatterPlugin | undefined,
+): Promise<LoadedFormatterPlugin | undefined> {
+  if (!settings) return undefined;
+  if (settings.apiVersion !== 1) {
+    throw new ExportFailure(
+      `Formatter plugin "${settings.name}" requires API version 1, but the ` +
+        `settings declare version ${String(settings.apiVersion)}.`,
+    );
+  }
+
+  let plugin = loaded;
+  if (!plugin) {
+    try {
+      plugin = await loadFormatterPlugin({
+        module: settings.module,
+        options: settings.options,
+      });
+    } catch (error) {
+      throw new ExportFailure(
+        `Could not load the formatter plugin: ${errorMessage(error)}`,
+      );
+    }
+  }
+
+  const actual = plugin.settings;
+  const hashMismatch =
+    settings.moduleHash !== undefined &&
+    settings.moduleHash !== actual.moduleHash;
+  if (
+    actual.name !== settings.name ||
+    actual.module !== settings.module ||
+    actual.apiVersion !== settings.apiVersion ||
+    actual.optionsHash !== settings.optionsHash ||
+    hashMismatch
+  ) {
+    throw new ExportFailure(
+      `The loaded formatter plugin "${actual.name}" does not match the ` +
+        "export settings (name, module, API version, options or module hash).",
+    );
+  }
+  return plugin;
+}
+
 async function writeJsonAtomically(path: string, value: unknown): Promise<void> {
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {
@@ -187,6 +256,53 @@ export async function runExport(
   runtime?: ExportRuntime,
 ): Promise<ExportOutcome> {
   const output = resolve(settings.output);
+  // A formatter plugin owns the output writer. It is a single-file,
+  // uncompressed text export: the plugin defines the format, receives all
+  // fields with nested threading, and chunking/resume/incremental are invalid.
+  if (settings.plugin) {
+    if (settings.preset) {
+      throw new ExportFailure(
+        "A formatter plugin cannot be combined with a structured preset.",
+      );
+    }
+    if (settings.chunking.enabled) {
+      throw new ExportFailure(
+        "Formatter plugin exports are single-file and cannot be chunked.",
+      );
+    }
+    if (settings.compression !== "none") {
+      throw new ExportFailure(
+        "Formatter plugin exports are not compressed: use compression none.",
+      );
+    }
+    if (runtime?.resume) {
+      throw new ExportFailure(
+        "Formatter plugin exports do not support resume. Delete the partial " +
+          "output or start a new export with --restart.",
+      );
+    }
+    if (runtime?.incremental) {
+      throw new ExportFailure(
+        "Formatter plugin exports do not support incremental mode.",
+      );
+    }
+    settings = {
+      ...settings,
+      format: "plugin",
+      fields: [...ALL_FIELDS],
+      threading: "nested",
+      compression: "none",
+      chunking: { ...settings.chunking, enabled: false },
+    };
+  } else if (runtime?.plugin) {
+    throw new ExportFailure(
+      "A formatter plugin was provided but the export settings do not select one.",
+    );
+  }
+  const loadedPlugin = await prepareFormatterPlugin(
+    settings.plugin,
+    runtime?.plugin,
+  );
   if (settings.preset) {
     if (settings.chunking.enabled) {
       throw new ExportFailure(
@@ -482,6 +598,7 @@ export async function runExport(
             preset_schema_version: 1 as const,
           }
         : {}),
+      plugin: loadedPlugin ? pluginProvenance(loadedPlugin.settings) : null,
       redaction: redactionProvenance
         ? {
             mode: redactionProvenance.mode,
@@ -673,7 +790,7 @@ export async function runExport(
             "Go back and check for an unfinished export again.",
         );
       }
-      writer = createFormatter(effectiveSettings, partial, counter);
+      writer = createFormatter(effectiveSettings, partial, counter, loadedPlugin);
     } else if (incrementalMode) {
       // A killed incremental run may have left only staging files. Their rows
       // are always re-fetched, so they are discarded instead of blocking the
@@ -681,7 +798,7 @@ export async function runExport(
       for (const path of [`${partial}`, `${partial}.raw`, `${partial}.rows`]) {
         await rm(path, { force: true, recursive: true });
       }
-      writer = createFormatter(effectiveSettings, partial, counter);
+      writer = createFormatter(effectiveSettings, partial, counter, loadedPlugin);
     } else {
       const leftovers = [`${partial}`, `${partial}.raw`, `${partial}.rows`];
       for (const path of leftovers) {
@@ -691,7 +808,7 @@ export async function runExport(
           );
         }
       }
-      writer = createFormatter(effectiveSettings, partial, counter);
+      writer = createFormatter(effectiveSettings, partial, counter, loadedPlugin);
     }
 
     try {
@@ -1060,6 +1177,7 @@ export async function runExport(
           ? { skippedEdits: skippedEdits.length }
           : {}),
         ...(runWarnings.length > 0 ? { warnings: runWarnings } : {}),
+        ...(loadedPlugin ? { pluginName: loadedPlugin.settings.name } : {}),
       },
     };
   } catch (error) {

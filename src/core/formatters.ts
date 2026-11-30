@@ -35,7 +35,11 @@ import {
 } from "./presets.js";
 import type { RedactionProvenance } from "./redaction.js";
 import { OUTPUT_SCHEMA_VERSION } from "./schema.js";
+import { PluginFormatter } from "./plugin-formatter.js";
+import type { LoadedFormatterPlugin } from "./plugins.js";
 import type { TokenCounter } from "./tokenizer.js";
+
+export { PluginFormatter } from "./plugin-formatter.js";
 import type {
   ExportFormat,
   ExportSettings,
@@ -43,7 +47,9 @@ import type {
   ThreadInfo,
 } from "./types.js";
 
-// Internal formatter registry. Formats are built in; there is no public plugin API.
+// Internal formatter registry for the four built-in formats. Third-party
+// formatters use the public plugin API in src/public/formatter.ts and are
+// selected through ExportSettings.plugin instead of this registry.
 export interface IncrementalBase {
   /** Finished output that this run extends. */
   readonly outputPath: string;
@@ -128,7 +134,18 @@ export function createFormatter(
   settings: ExportSettings,
   outputPath: string,
   counter: TokenCounter,
+  plugin?: LoadedFormatterPlugin,
 ): Formatter {
+  // A formatter plugin owns the output. It is checked before presets and the
+  // built-in registry; the CLI rejects combining it with either.
+  if (settings.plugin) {
+    if (!plugin) {
+      throw new Error(
+        "The formatter plugin is not loaded. Load it with loadFormatterPlugin() first.",
+      );
+    }
+    return new PluginFormatter(plugin);
+  }
   // Presets are always JSONL regardless of settings.format. The CLI forces
   // jsonl, and this branch keeps direct callers honest too.
   if (settings.preset) return new PresetFormatter();

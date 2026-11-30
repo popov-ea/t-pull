@@ -849,3 +849,132 @@ test("a profile saved from the TUI settings validates and upserts", () => {
   assert.equal(upserted.profiles["tui-saved"].safetyMargin, 0);
   assert.equal(upserted.profiles["tui-saved"].chunkOverlap, 2);
 });
+
+test("formatter profiles map the module and options and reject incompatible settings", () => {
+  const file = parseProfilesFile(
+    profilesFile({
+      chat: "-1001",
+      output: "./exports/messages.csv",
+      formatter: {
+        module: "./examples/formatters/csv.mjs",
+        options: { separator: ";", columns: ["id", "text"] },
+      },
+    }),
+    "profiles.json",
+  );
+  const profile = file.profiles["weekly-rag"];
+  assert.deepEqual(profile.formatter, {
+    module: "./examples/formatters/csv.mjs",
+    options: { separator: ";", columns: ["id", "text"] },
+  });
+  assert.equal("format" in profile, false);
+
+  expectInvalid(
+    profilesFile({ formatter: "csv" }),
+    /profiles\.weekly-rag\.formatter/,
+  );
+  expectInvalid(
+    profilesFile({ formatter: { options: {} } }),
+    /profiles\.weekly-rag\.formatter\.module/,
+  );
+  expectInvalid(
+    profilesFile({ formatter: { module: "" } }),
+    /profiles\.weekly-rag\.formatter\.module/,
+  );
+  expectInvalid(
+    profilesFile({ formatter: { module: "csv", options: [] } }),
+    /profiles\.weekly-rag\.formatter\.options/,
+  );
+  expectInvalid(
+    profilesFile({ formatter: { module: "csv", extra: true } }),
+    /profiles\.weekly-rag\.formatter\.extra/,
+  );
+  expectInvalid(
+    profilesFile({ formatter: { module: "csv" }, format: "jsonl" }),
+    /profiles\.weekly-rag\.format/,
+  );
+  expectInvalid(
+    profilesFile({ formatter: { module: "csv" }, compression: "zstd" }),
+    /profiles\.weekly-rag\.compression/,
+  );
+  expectInvalid(
+    profilesFile({ formatter: { module: "csv" }, max_tokens: 4096 }),
+    /profiles\.weekly-rag\.chunking/,
+  );
+  expectInvalid(
+    profilesFile({ formatter: { module: "csv" }, chunking: true }),
+    /profiles\.weekly-rag\.chunking/,
+  );
+  expectInvalid(
+    profilesFile({ formatter: { module: "csv" }, incremental: true }),
+    /profiles\.weekly-rag\.formatter/,
+  );
+  expectInvalid(
+    profilesFile({ formatter: { module: "csv" }, resume: true }),
+    /profiles\.weekly-rag\.formatter/,
+  );
+  expectInvalid(
+    profilesFile({ formatter: { module: "csv" }, preset: "qa" }),
+    /profiles\.weekly-rag\.formatter/,
+  );
+});
+
+test("formatter profiles hash options canonically and never store them elsewhere", async () => {
+  await withTempDir("telegram-export-profiles-formatter-", async (dir) => {
+    const path = join(dir, "profiles.json");
+    const first = parseProfilesFile(
+      profilesFile({
+        formatter: {
+          module: "./csv.mjs",
+          options: { separator: ",", columns: ["id", "text"] },
+        },
+      }),
+      "profiles.json",
+    );
+    const second = parseProfilesFile(
+      profilesFile({
+        formatter: {
+          options: { columns: ["id", "text"], separator: "," },
+          module: "./csv.mjs",
+        },
+      }),
+      "profiles.json",
+    );
+    assert.equal(
+      profileHash(first.profiles["weekly-rag"]),
+      profileHash(second.profiles["weekly-rag"]),
+    );
+    assert.notEqual(
+      profileHash(first.profiles["weekly-rag"]),
+      profileHash(
+        parseProfilesFile(
+          profilesFile({
+            formatter: {
+              module: "./csv.mjs",
+              options: { separator: ";", columns: ["id", "text"] },
+            },
+          }),
+          "profiles.json",
+        ).profiles["weekly-rag"],
+      ),
+    );
+
+    await saveProfilesFile(path, first);
+    const document = JSON.parse(await readFile(path, "utf8"));
+    assert.deepEqual(document.profiles["weekly-rag"].formatter, {
+      module: "./csv.mjs",
+      options: { separator: ",", columns: ["id", "text"] },
+    });
+    assert.equal("format" in document.profiles["weekly-rag"], false);
+
+    const loaded = await loadProfilesFile(path);
+    assert.deepEqual(loaded.profiles["weekly-rag"].formatter, {
+      module: "./csv.mjs",
+      options: { separator: ",", columns: ["id", "text"] },
+    });
+    assert.equal(
+      resolveProfile(loaded, "weekly-rag").hash,
+      profileHash(first.profiles["weekly-rag"]),
+    );
+  });
+});
