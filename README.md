@@ -21,6 +21,8 @@ npm start
 
 `npm start` runs `node dist/cli.js`. The app must run in a real terminal; it refuses to start when stdin or stdout is not a TTY.
 
+`better-sqlite3` is a native module. If you switch Node versions, run `npm install` again so it matches the active Node version.
+
 ```bash
 node dist/cli.js --help
 node dist/cli.js --version
