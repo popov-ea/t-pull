@@ -1,5 +1,6 @@
 import { Box, Text, useInput } from "ink";
 import { formatBytes, formatDateOnly, formatDuration } from "../../core/format.js";
+import type { PresetSelection } from "../../core/presets.js";
 import {
   compressionLabel,
   formatOption,
@@ -14,6 +15,7 @@ import {
 import { Layout } from "../components/Layout.js";
 import { useTerminalSize } from "../hooks/useTerminalSize.js";
 import type { ExportMode } from "../mode.js";
+import { presetLabel } from "../presets.js";
 import { theme } from "../theme.js";
 
 interface ResultScreenProps {
@@ -24,6 +26,7 @@ interface ResultScreenProps {
   chunking: ChunkingSettings;
   chunked: boolean;
   mode: ExportMode;
+  preset?: PresetSelection;
   /** Effective media directory when media was enabled for the run. */
   mediaDir?: string;
   onHome: () => void;
@@ -58,12 +61,14 @@ export function ResultScreen({
   chunking,
   chunked,
   mode,
+  preset = "none",
   mediaDir,
   onHome,
   onAgain,
   onQuit,
 }: ResultScreenProps) {
   const { columns } = useTerminalSize();
+  const presetActive = preset !== "none";
   const selectedFormat = formatOption(format);
   const compressionText =
     format !== "sqlite" && compression !== "none"
@@ -110,8 +115,15 @@ export function ResultScreen({
       {outcome.status === "done" ? (
         <>
           <Text bold color={theme.success}>
-            {incremental ? "Incremental export complete" : "Export complete"}
+            {incremental
+              ? "Incremental export complete"
+              : presetActive
+                ? "Preset dataset"
+                : "Export complete"}
           </Text>
+          {presetActive ? (
+            <Text dimColor>Preset: {presetLabel(preset)}</Text>
+          ) : null}
           {nothingNew ? (
             <Box marginTop={1}>
               <Text bold color={theme.success}>
@@ -128,7 +140,8 @@ export function ResultScreen({
           >
             <Text>{outcome.result.path}</Text>
             <Text dimColor>
-              {outcome.result.count} messages
+              {outcome.result.count}{" "}
+              {presetActive ? "source messages" : "messages"}
               {incremental && added !== undefined && added > 0
                 ? ` · ${added} new ${added === 1 ? "message" : "messages"}`
                 : ""}
@@ -164,14 +177,19 @@ export function ResultScreen({
           </Box>
           <Box marginTop={1}>
             <Text dimColor>
-              {chunked
-                ? `Chunked for RAG/LLM context. The manifest lists chunk ranges and token counts.${
-                    compression === "zstd"
-                      ? " Chunks are Zstandard-compressed; unpack with `zstd -d`."
-                      : ""
-                  }`
-                : formatHint(format)}
-              {!chunked && format !== "sqlite" && compression === "zstd"
+              {presetActive
+                ? "The first line is the dataset header with the system prompt; each following line is one extracted item. The dataset item count is not tracked here."
+                : chunked
+                  ? `Chunked for RAG/LLM context. The manifest lists chunk ranges and token counts.${
+                      compression === "zstd"
+                        ? " Chunks are Zstandard-compressed; unpack with `zstd -d`."
+                        : ""
+                    }`
+                  : formatHint(format)}
+              {!presetActive &&
+              !chunked &&
+              format !== "sqlite" &&
+              compression === "zstd"
                 ? " Unpack with `zstd -d` before reading."
                 : ""}
             </Text>

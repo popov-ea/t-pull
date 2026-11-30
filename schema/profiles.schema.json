@@ -165,7 +165,7 @@
         },
         "preset": {
           "enum": ["none", "qa", "decisions", "action-items"],
-          "description": "Structured extraction preset. Preset exports are single-file JSONL; the TUI applies preset profiles only after the preset screen lands, but the CLI supports them."
+          "description": "Structured extraction preset. Preset exports are single-file JSONL; the TUI applies the selection on its Preset screen, and the CLI supports presets with --preset."
         },
         "preset_rules": {
           "type": "string",

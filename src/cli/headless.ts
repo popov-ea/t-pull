@@ -255,7 +255,7 @@ Presets are deterministic and offline. A preset forces JSONL, all fields,
 nested threading and no chunking; compression none or zstd is allowed. The
 output path must end with .jsonl (or .jsonl.zst). Resume, incremental and
 --max-tokens are rejected with exit 2. --restart discards an unfinished preset
-output. Presets are CLI-only until the TUI preset screen is added.
+output. The interactive app selects presets on its Preset screen.
 
 Redaction is best-effort and always warns: it may miss PII, especially names
 first seen in later messages. The map contains original values, is written

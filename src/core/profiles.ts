@@ -73,7 +73,7 @@ export interface ExportProfile {
   readonly mediaTypes?: MediaType[];
   readonly mediaMaxSize?: number;
   readonly mediaDir?: string;
-  /** Structured extraction preset. CLI-only until the TUI preset screen lands. */
+  /** Structured extraction preset selected by the profile. */
   readonly preset?: PresetSelection;
   /** Rules override file for the selected preset. */
   readonly presetRules?: string;

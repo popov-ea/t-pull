@@ -183,14 +183,17 @@ The directory is created with mode `0700`, and the files with mode `0600`. Set `
 The flow is:
 
 ```
-Home → Group → Topic (forums only) → Fields → Range → Format → Threading → Chunking → Privacy → Output → Media → Mode → Review → Running → Result
+Home → Group → Topic (forums only) → Preset → Fields → Range → Format → Threading → Chunking → Privacy → Output → Media → Mode → Review → Running → Result
 ```
+
+Choosing a preset on the **Preset** screen skips Fields, Format, Threading, Chunking and Mode, so that run goes Preset → Range → Privacy → Output → Media → Review.
 
 - **Group** lists groups and supergroups, including archived ones. Type to filter by title, username, or ID.
 - **Topic** appears for groups with topics enabled. Choose a topic or **Entire group**. The General topic is listed as a normal topic.
-- **Fields** selects the metadata to include. `text` is always exported.
+- **Preset** chooses None, QA pairs, Decisions or Action items. None keeps the normal export. A preset replaces the transcript with a single JSONL dataset: a header line with a system prompt, then one item per extraction. The screen shows the effective rules path and a note that the cues can be overridden in that JSON file; the path is not edited there. Compression can be None or Zstandard. Presets force all six fields, JSONL and nested threading, ignore Fields, Format and Threading, and cannot be chunked, resumed or extended incrementally. Range, Privacy, Output and Media still apply. The output path must end with `.jsonl` (or `.jsonl.zst` with Zstandard).
+- **Fields** selects the metadata to include. `text` is always exported. Presets skip this screen and always use all six fields.
 - **Range** optionally sets a `since` date, an `until` date, and a maximum message count. Dates are UTC and inclusive. Leave a field empty for no restriction.
-- **Format** chooses TOON (default), JSONL, Markdown or SQLite. Each option shows what it is best for. Use Space on the Compression row to enable Zstandard.
+- **Format** chooses TOON (default), JSONL, Markdown or SQLite. Each option shows what it is best for. Use Space on the Compression row to enable Zstandard. Presets skip this screen and force JSONL; compression is chosen on the Preset screen.
 - **Threading** chooses Flat (current behavior), Nested or Both. Nested/Both add automatic thread fields to structured formats and quote immediate parents in Markdown.
 - **Chunking** optionally splits text exports under a token budget, repeats the last N messages for context, and writes a manifest for RAG.
 - **Privacy** optionally redacts message text and sender IDs. Text modes are None, Basic (best-effort email, phone, IBAN, card numbers and token-bearing URLs) and Strict (also display names and usernames of senders seen in the export, and @mentions). Sender ID modes are None, Hash (a stable salted hash) and Placeholder (`<USER_n>`). The screen shows the effective map path and creates or updates the map with mode `0600` before you continue, because the map contains the original values. It also warns that redaction is best-effort. The path is not edited here; a profile can preset it along with both modes.
@@ -200,9 +203,9 @@ Home → Group → Topic (forums only) → Fields → Range → Format → Threa
 - **Review** shows the full configuration, including the mode. Nothing is written until you press Enter. Press `s` to save the current settings as a named profile.
 - **Running** shows progress and can be cancelled with Esc or Ctrl+C.
 
-**Home → Profiles** loads saved settings. Applying a profile fills fields, format, compression, threading, chunking, redaction (text mode, sender ID mode and map path), media downloads, range, overwrite and mode, then starts the export flow at **Group**. The profile chat is used as the initial group search, and the output path plus forum topic are applied only when you choose the group that matches that chat. Otherwise the normal suggested output is used and the topic is not preselected. Profiles are stored in `~/.config/telegram-export/profiles.json` by default (or `TELEGRAM_EXPORT_PROFILES`), and the CLI can use the same file with `--profile`.
+**Home → Profiles** loads saved settings. Applying a profile fills fields, format, compression, threading, chunking, a structured preset and its rules path, redaction (text mode, sender ID mode and map path), media downloads, range, overwrite and mode, then starts the export flow at **Group**. The profile chat is used as the initial group search, and the output path plus forum topic are applied only when you choose the group that matches that chat. Otherwise the normal suggested output is used and the topic is not preselected. Profiles are stored in `~/.config/telegram-export/profiles.json` by default (or `TELEGRAM_EXPORT_PROFILES`), and the CLI can use the same file with `--profile`.
 
-Saving from Review writes or replaces the named profile. Saving an existing name updates it in place and the Review screen says `Updated profile <name>.`; a new name says `Saved profile <name>.` The TUI never deletes profiles; edit the JSON file to remove one. Profiles that select a structured extraction preset are CLI-only for now: the Profiles screen shows the preset and a notice instead of applying it until the TUI preset screen is added.
+Saving from Review writes or replaces the named profile. Saving an existing name updates it in place and the Review screen says `Updated profile <name>.`; a new name says `Saved profile <name>.` The TUI never deletes profiles; edit the JSON file to remove one. A profile can select a structured extraction preset: the Profiles screen shows its name, applying it opens the Preset screen with that selection, and saving from Review writes `preset` plus a custom `preset_rules` path when one is set.
 
 ## Headless CLI
 
@@ -309,7 +312,7 @@ telegram-export-cli export --profile weekly-rag --format markdown --overwrite
 telegram-export-cli list-profiles --json
 ```
 
-Profiles saved from Review use the same JSON format. They include the selected group id as `chat`, the resolved output path, format, fields, compression, threading, the forum `topic` when one is selected, range values, chunking and tokenizer settings, `incremental` when the run mode is Incremental append, and `redact`/`redact_ids`/`redactions` when redaction is enabled. `overwrite` is written only for full exports. The TUI applies the settings and uses the profile chat as the initial group filter; the profile output and forum topic are used only after you select a group that matches the chat by id, `@username` (case-insensitive, leading `@` optional) or title (case-insensitive).
+Profiles saved from Review use the same JSON format. They include the selected group id as `chat`, the resolved output path, format, fields, compression, threading, the forum `topic` when one is selected, range values, chunking and tokenizer settings, `incremental` when the run mode is Incremental append, `preset` (and a custom `preset_rules`) when a preset is selected, and `redact`/`redact_ids`/`redactions` when redaction is enabled. `overwrite` is written only for full exports. A preset profile is saved with JSONL, all six fields, nested threading and chunking off, matching the forced settings. The TUI applies the settings and uses the profile chat as the initial group filter; the profile output and forum topic are used only after you select a group that matches the chat by id, `@username` (case-insensitive, leading `@` optional) or title (case-insensitive).
 
 - `chat` and `output` are optional. `output` follows the same rules as `--output`: relative paths resolve against the current directory and `~` expands to your home directory. `--chat` is still required when neither the profile nor the flag provides one.
 - `fields` accepts `"all"` or a duplicate-free array of the six metadata fields. Export resolution applies the canonical field order.
@@ -318,7 +321,7 @@ Profiles saved from Review use the same JSON format. They include the selected g
 - `quiet`, `json_logs`, `overwrite` and `chunking` are defaults; the matching flags can still enable them.
 - `redact`, `redact_ids` and `redactions` mirror the flags. A profile that enables redaction creates or validates its map before connecting to Telegram. `redact_ids` may be set without `redact` for ids-only profiles. The redaction values are part of the profile hash, so changing them changes the profile provenance.
 - `media`, `media_types`, `media_max_size` and `media_dir` mirror the media flags. `media_types` must be a non-empty duplicate-free array. An explicit `media_dir` is validated before connecting to Telegram. TUI profiles saved from Review include these keys only when media is enabled; the Media screen applies them and never edits an explicit `media_dir`.
-- `preset` (`none`, `qa`, `decisions` or `action-items`) and `preset_rules` select a structured extraction preset and its rules file. A preset profile cannot set a non-JSONL `format`, `chunking`/`max_tokens`, `incremental` or `resume`. Preset profiles are CLI-only for now: the TUI Profiles screen shows a notice and refuses to apply one until the preset screen is added.
+- `preset` (`none`, `qa`, `decisions` or `action-items`) and `preset_rules` select a structured extraction preset and its rules file. A preset profile cannot set a non-JSONL `format`, `chunking`/`max_tokens`, `incremental` or `resume`. Applying one in the TUI sets the Preset screen selection and skips Fields, Format, Threading, Chunking and Mode. The screen loads and validates `preset_rules` (or the default path) before continuing.
 - Unknown keys, wrong types, unsupported `schema_version` values and invalid enums, dates or ranges fail with exit code 2 before connecting to Telegram. Errors name the exact field, for example `profiles.weekly-rag.format`.
 - The profile is resolved before the config file: flags override environment variables, environment variables override the profile, the profile overrides `config.json`, then built-in defaults apply.
 - A profile is provenance, not export identity. `hashSettings()` and resume/incremental matching are unchanged, so a profile and the equivalent flags produce the same data. The SHA-256 profile hash is stored in the state database, the `.meta.json` sidecar, SQLite `export_meta` and the chunk manifest, never in data rows. It covers the canonical profile object and its name, ignores `$schema` and the file path, is stable across object key order, and keeps array order as written.
@@ -340,7 +343,9 @@ telegram-export-cli export --preset action-items --chat -1001234567890 --compres
 
 A preset always forces `format: jsonl`, all six fields and `threading: nested`, because the extractor needs ids, dates, senders and thread roots. Compression `none` and `zstd` are allowed; `--format` with a non-JSONL value, chunking (`--max-tokens` or an enabled profile/config), `--incremental` and `--resume` are rejected with exit code 2 before connecting. The output path must end with `.jsonl` (or `.jsonl.zst` for zstd); the default path uses the JSONL extension. `--restart` discards an unfinished preset partial, and `--overwrite` replaces an existing final file.
 
-Presets are single-file only in this version: chunked presets and the TUI preset screen are not implemented yet. A preset partial is never resumed; start a new export with `--restart`.
+In the TUI, the **Preset** screen appears after Group and Topic. Choosing None keeps the normal export; choosing QA pairs, Decisions or Action items sets compression and validates the effective rules file before continuing to Range. The run then skips Fields, Format, Threading, Chunking and Mode. Review shows the preset name, the fixed all-fields/nested/unchunked settings and one JSONL dataset, and the output path must end with `.jsonl` or `.jsonl.zst`. A profile can select the preset and a custom rules path.
+
+Presets are single-file only in this version: chunking is not implemented for them. A preset partial is never resumed; start a new export with `--restart` or discard it in the TUI.
 
 Heuristics:
 

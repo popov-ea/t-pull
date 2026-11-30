@@ -13,6 +13,7 @@ import { Layout } from "../components/Layout.js";
 import { SearchableList } from "../components/SearchableList.js";
 import { Loading } from "../components/Spinner.js";
 import { useTerminalSize } from "../hooks/useTerminalSize.js";
+import { presetLabel } from "../presets.js";
 import { theme } from "../theme.js";
 
 interface ProfilesScreenProps {
@@ -35,7 +36,16 @@ function profileMode(profile: ResolvedProfile): string {
 }
 
 function profileFormat(profile: ResolvedProfile): string {
+  if (profile.preset !== undefined && profile.preset !== "none") {
+    return "JSONL (preset)";
+  }
   return profile.format ? formatOption(profile.format).label : "config default";
+}
+
+function profilePreset(profile: ResolvedProfile): string | undefined {
+  return profile.preset !== undefined && profile.preset !== "none"
+    ? presetLabel(profile.preset)
+    : undefined;
 }
 
 export function ProfilesScreen({
@@ -52,7 +62,6 @@ export function ProfilesScreen({
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
-  const [notice, setNotice] = useState<string | null>(null);
   const { columns, rows } = useTerminalSize();
 
   useEffect(() => {
@@ -110,7 +119,7 @@ export function ProfilesScreen({
     return ready.filter((profile) =>
       `${profile.name} ${profile.chat ?? ""} ${profile.output ?? ""} ${profileFormat(
         profile,
-      )} ${profileMode(profile)}`
+      )} ${profileMode(profile)} ${profilePreset(profile) ?? ""}`
         .toLowerCase()
         .includes(needle),
     );
@@ -177,18 +186,6 @@ export function ProfilesScreen({
             onSelectIndex={setSelected}
             onActivate={() => {
               if (!current) return;
-              if (
-                current.preset !== undefined &&
-                current.preset !== "none"
-              ) {
-                setNotice(
-                  `Profile "${current.name}" uses the ${current.preset} preset. ` +
-                    "Preset profiles are CLI-only until the TUI preset screen " +
-                    "is added; run telegram-export-cli with --profile.",
-                );
-                return;
-              }
-              setNotice(null);
               onApply(current);
             }}
             onBack={onBack}
@@ -208,8 +205,10 @@ export function ProfilesScreen({
                   `${profile.name} · ${profile.chat ?? "chat not set"} · ${profileFormat(
                     profile,
                   )} · ${profileMode(profile)}${
-                    profile.output ? ` · ${profile.output}` : ""
-                  }`,
+                    profilePreset(profile)
+                      ? ` · preset ${profilePreset(profile)}`
+                      : ""
+                  }${profile.output ? ` · ${profile.output}` : ""}`,
                   summaryWidth,
                 )}
               </Text>
@@ -236,24 +235,11 @@ export function ProfilesScreen({
                   Output: {current.output}
                 </Text>
               ) : null}
-              {current.preset !== undefined && current.preset !== "none" ? (
-                <Text color={theme.warning} wrap="truncate">
-                  Preset: {current.preset} (CLI-only)
+              {profilePreset(current) ? (
+                <Text color={theme.accent} wrap="truncate">
+                  Preset: {profilePreset(current)}
                 </Text>
               ) : null}
-            </Box>
-          ) : null}
-          {notice ? (
-            <Box
-              flexDirection="column"
-              marginTop={1}
-              borderStyle="round"
-              borderColor={theme.warning}
-              paddingX={1}
-            >
-              <Text bold color={theme.warning} wrap="wrap">
-                {notice}
-              </Text>
             </Box>
           ) : null}
         </Box>
