@@ -82,6 +82,11 @@ import {
   resolveExportOptions,
   type ExportArgs,
 } from "./args.js";
+import {
+  parsePushCommand,
+  pushHelpText,
+  runPushCommand,
+} from "./push.js";
 
 export const EXIT_SUCCESS = 0;
 export const EXIT_CONFIG = 2;
@@ -106,6 +111,8 @@ export interface CliDeps {
   stdout?: CliWriter;
   stderr?: CliWriter;
   cwd?: string;
+  /** Test hook. Production uses process.env. */
+  env?: NodeJS.ProcessEnv;
   /** Test hook. Production uses a fresh AbortController per export. */
   createAbortController?: () => AbortController;
   /** Test hook for a second SIGINT/SIGTERM. Production exits immediately. */
@@ -151,6 +158,8 @@ and resume logic.
 Usage:
   ${CLI_NAME} export --chat <id|@username|title> --output <path> [options]
   ${CLI_NAME} export --profile <name> [--profiles <path>] [options]
+  ${CLI_NAME} push --input <path> --collection <name> \\
+    --embeddings openai|ollama|none [options]
   ${CLI_NAME} list-chats [--json]
   ${CLI_NAME} list-profiles [--json] [--profiles <path>]
   ${CLI_NAME} --help
@@ -158,6 +167,7 @@ Usage:
 
 Commands:
   export         Export a group to a file or, with chunking, to a folder.
+  push           Push an existing JSONL or SQLite export to Qdrant.
   list-chats     List groups available to the signed-in account.
   list-profiles  List named export profiles from the profiles file.
 
@@ -296,18 +306,29 @@ a hidden .media-index.json. Downloads are resumable through <name>.part and
 deduplicated by file identity. A text-only export started without --media is
 byte-identical to earlier versions.
 
+Push reads an existing JSONL or SQLite export and writes one Qdrant point per
+message. It never reads Telegram and never touches the TUI, credentials or the
+state database. Point ids are deterministic per chat and message, and a rerun
+embeds only messages whose content hash is new or changed. Push accepts only
+single files (no chunk folders, TOON, Markdown or .zst) and does no token
+chunking: long messages go to the embedding provider as-is. Deletions are not
+detected, so points for removed source messages remain; --recreate rebuilds
+the collection. Run \`${CLI_NAME} push --help\` for flags and environment.
+
 Exit codes:
-  0  Success, list-chats finished, --resume found nothing to resume, or an
-     incremental export found nothing new.
+  0  Success, list-chats finished, --resume found nothing to resume, an
+     incremental export found nothing new, or a push completed with nothing
+     to do.
   2  Configuration or usage error: bad flags/env/date/fields/topic, bad or
      missing profiles, bad preset rules, an invalid or unwritable redaction
      map, missing credentials, unknown or ambiguous chat, an output/partial
-     conflict, or an incremental base that is missing or cannot be verified.
+     conflict, an incremental base that is missing or cannot be verified, or
+     a push input/configuration/collection-size mismatch.
   3  Authentication error: not signed in or a fatal session error.
   4  Flood wait exhausted: Telegram asked the client to wait longer than the
      client waits automatically.
   5  Export failed or was cancelled after it started; the partial output is
-     kept.
+     kept. For push: embedding or Qdrant failure after processing started.
   1  Unexpected crash.
 
 Progress and errors go to stderr. Export data is written only to the output
@@ -1698,6 +1719,22 @@ export async function runCli(
       return EXIT_SUCCESS;
     }
 
+    if (command === "push") {
+      const parsed = parsePushCommand(rest);
+      if (parsed.kind === "help") {
+        stdout.write(pushHelpText());
+        return EXIT_SUCCESS;
+      }
+      if (parsed.kind === "version") {
+        stdout.write(`${readVersion()}\n`);
+        return EXIT_SUCCESS;
+      }
+      return await runPushCommand(parsed.args, stdout, stderr, {
+        cwd,
+        ...(deps.env === undefined ? {} : { env: deps.env }),
+      });
+    }
+
     if (command === "export") {
       const parsed = parseExportCommand(rest);
       if (parsed.kind === "help") {
@@ -1744,8 +1781,8 @@ export async function runCli(
     }
 
     throw new CliUsageError(
-      `Unknown command: ${command}. Expected "export", "list-chats" or ` +
-        `"list-profiles".`,
+      `Unknown command: ${command}. Expected "export", "push", "list-chats" ` +
+        `or "list-profiles".`,
     );
   } catch (error) {
     if (error instanceof CliUsageError) {

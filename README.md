@@ -214,6 +214,7 @@ Saving from Review writes or replaces the named profile. Saving an existing name
 ```bash
 telegram-export-cli export --chat <id|@username|title> --output <path> [options]
 telegram-export-cli export --profile <name> [--profiles <path>] [options]
+telegram-export-cli push --input <path> --collection <name> --embeddings <provider> [options]
 telegram-export-cli list-chats [--json]
 telegram-export-cli list-profiles [--json] [--profiles <path>]
 telegram-export-cli --help
@@ -224,6 +225,7 @@ With the npm script, put `--` before the command flags:
 
 ```bash
 npm run cli -- export --chat "Release planning" --output ./release-planning.jsonl --format jsonl
+npm run cli -- push --input ./release-planning.jsonl --collection release --embeddings openai
 npm run cli -- list-chats --json
 ```
 
@@ -573,15 +575,52 @@ Single-file JSONL exports without compression and SQLite exports can be resumed.
 
 The sidecar `<output>.meta.json` is updated only when a run actually adds messages. It keeps `schema_version: 1` and adds `mode` (`full` or `incremental`), `first_date`, `added`, `profile` (`{name, hash}` or `null`), `redaction` (`{mode, ids, map_hash}` or `null`) and `media` (`{mode, dir, files, bytes}` or `null`); existing readers can ignore the extra fields. A preset run additionally writes `preset: {name, rules_hash}` and `preset_schema_version: 1`; non-preset sidecars do not gain either key. `mode`, `first_message_date`, nullable `profile_name`/`profile_hash`, redaction provenance (`redaction`, `redact_ids`, `redactions_hash`), media provenance (`media_mode`, `media_files`, `media_bytes`) and preset provenance (`preset`, `preset_rules_hash`) are stored on every state row in schema version 6. Older state databases migrate in one transaction and keep their rows with `preset = 'none'`.
 
+### Vector push (Qdrant)
+
+`push` turns an existing export into Qdrant points. It never reads Telegram, never opens the Telegram session or the state database, and is never part of the TUI export flow. No Telegram credentials are required.
+
+```bash
+telegram-export-cli push --input ./release.jsonl --collection release --embeddings openai
+telegram-export-cli push --input ./release.sqlite --collection release --embeddings ollama
+telegram-export-cli push --input ./release.jsonl --collection release \
+  --embeddings none --embeddings-file ./vectors.jsonl --chat-id -1001234567890
+```
+
+Input is one JSONL file or one SQLite export with a `messages` table. Chunk folders, TOON, Markdown, `.zst` files and preset datasets are rejected with exit 2. JSONL reads `<input>.meta.json` for `chat_id`, `chat_title` and `topic_id`; raw JSONL without a sidecar needs `--chat-id` (and optionally `--chat-title`). SQLite reads `export_meta.group_id`, `group` and `topic_id`. Rows without a message id and messages with empty text are skipped and counted; a SQLite export whose `id` column was not selected fails with `Export has no message ids; re-export with Message ID selected.` Media files are never opened; `media_path` and `media_type` are copied into the payload when the export has them.
+
+There is one point per message and no token chunking. The embedding input is the exported `text` as-is, so long messages are sent to the provider unchanged and a provider context-length error is reported with the provider name and HTTP status. If the export was redacted, the redacted text is what gets embedded and hashed.
+
+Point ids are deterministic: `sha256("<chat_id>:<message_id>")` formatted as a UUID. The payload contains `chat_id`, `chat_title`, `topic_id`, `message_id`, `date`, `sender_id`, `sender_name`, `reply_to_id`, `thread_root_id`, `text`, `content_hash`, `source_format`, `exported_at`, and `media_path`/`media_type` when present. API keys, provider options and request bodies are never included.
+
+A rerun is idempotent by `(chat_id, message_id, content_hash)`: existing point payloads are retrieved in batches, unchanged content hashes are skipped without embedding or upserting, and only new or changed messages are embedded and upserted. **Deletions are not detected.** If a source message disappears from a later export, its old point remains in the collection. Re-run with `--recreate` to delete and rebuild the collection when removals matter.
+
+| Provider | Default model | Default endpoint | Credential |
+|---|---|---|---|
+| `openai` | `text-embedding-3-small` | `https://api.openai.com/v1/embeddings` | `OPENAI_API_KEY` (required) |
+| `ollama` | `nomic-embed-text` | `${OLLAMA_URL:-http://localhost:11434}/api/embed` | `OLLAMA_API_KEY` (optional) |
+| `none` | — | `--embeddings-file` JSONL | none |
+
+`--embedding-url` overrides the endpoint, `--embedding-model` overrides the model, and `--embedding-dimensions` sets the OpenAI `dimensions` request field. `none` reads one JSON object per line with `message_id` (or `id`) and a numeric `vector`; every message that needs embedding must have a vector, all vectors must have the same finite dimension. Provider requests time out after 30 seconds and retry 429/5xx responses with backoff.
+
+Qdrant uses `--qdrant-url`, then `QDRANT_URL`, then `http://localhost:6333`; `QDRANT_API_KEY` is sent as the `api-key` header. The collection is created after the first successful embedding batch. If it already exists, its vector size must match this run (OpenAI dimensions or the BYO file dimension when known) or the command exits 2; `--recreate` deletes it first. Collection names may contain letters, digits, hyphens and underscores.
+
+`--batch-size` is 1-256 (default 64); Qdrant retrieval uses batches of at most 256 ids and upserts at most 64 points per request. `--limit` caps input messages for testing. `--quiet` suppresses human progress. With `--json-logs`, progress and errors are one JSON object per line on stderr and stdout contains exactly one summary object:
+
+```json
+{"status":"complete","collection":"release","scanned":1200,"messages":1198,"embedded":12,"skipped":1188,"upserted":12,"dimension":1536,"provider":"openai","model":"text-embedding-3-small"}
+```
+
+`status` is `complete`, `unchanged` or `nothing-to-push`. Push exit codes are 0 for success or nothing to do, 2 for configuration/input/collection-size errors, 5 for an embedding or Qdrant failure after processing started, and 1 for an unexpected crash.
+
 ### Exit codes
 
 | Code | Meaning |
 |---:|---|
-| 0 | Success, `list-chats` finished, `--resume` found nothing to resume, or an incremental run found nothing new. |
-| 2 | Configuration or usage error: bad flags, environment, profile, date, fields or topic; invalid or unwritable redaction map; missing credentials; unknown or ambiguous chat; output or partial conflict; missing or unverifiable incremental base. |
+| 0 | Success, `list-chats` finished, `--resume` found nothing to resume, an incremental run found nothing new, or a push completed with nothing to do. |
+| 2 | Configuration or usage error: bad flags, environment, profile, date, fields or topic; invalid or unwritable redaction map; missing credentials; unknown or ambiguous chat; output or partial conflict; missing or unverifiable incremental base; push input, options or collection vector size. |
 | 3 | Authentication error: not signed in, or a fatal session error. Sign in once with `telegram-export`. |
 | 4 | Flood wait exhausted: Telegram asked the client to wait longer than it waits automatically. The partial output is kept. |
-| 5 | The export failed or was cancelled after it started. The partial output is kept. |
+| 5 | The export failed or was cancelled after it started; the partial output is kept. For push, an embedding or Qdrant failure after processing started. |
 | 1 | Unexpected crash, not a normal CLI failure. |
 
 ## Keyboard
@@ -954,4 +993,6 @@ Exports can contain personal or confidential data. Secure the files, respect par
 
 Media files are raw Telegram downloads. Redaction applies to captions and text, not to image or document contents, and the downloader deliberately discards the original file name. Generated names still reveal the Telegram message id and file type, the media sidecar/manifest records the media directory, size and SHA-256, and the files themselves may contain personal or confidential data. Protect the `.media` directory like the export.
 
-Run `npm test` for the tokenizer, chunking, threading, resume, TUI and headless CLI tests. The CLI tests use a mocked Telegram client and temporary state databases; they do not open network connections. A live export requires your own Telegram account and credentials.
+Pushing sends the exported text to the selected embedding provider (OpenAI, a local or remote Ollama, or a BYO vector file). That provider's data handling terms apply, and the resulting Qdrant payloads and vectors should be protected like the export itself. Push does not detect deletions, so remove or rebuild the collection when source messages disappear.
+
+Run `npm test` for the tokenizer, chunking, threading, resume, push, TUI and headless CLI tests. The CLI tests use a mocked Telegram client, temporary state databases and local in-process fake HTTP servers for push; they do not make external network connections. A live export requires your own Telegram account and credentials, and a live push requires a Qdrant instance and an embedding provider.
