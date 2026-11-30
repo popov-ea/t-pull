@@ -308,6 +308,13 @@ export interface ExportResult {
   chunks?: number;
   durationMs: number;
   path: string;
+  /** Messages added by this run. Equal to count for non-incremental runs. */
+  added?: number;
+  mode?: "full" | "incremental";
+  /** Export id of the state row created for this run. */
+  exportId?: string;
+  skippedEdits?: number;
+  warnings?: string[];
 }
 
 export interface ExportRange {

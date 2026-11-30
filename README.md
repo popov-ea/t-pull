@@ -45,9 +45,9 @@ All files live in `~/.config/telegram-export/`:
 | `credentials.json` | API ID and API hash |
 | `session` | Telegram session string |
 | `config.json` | Last output directory, selected metadata fields, format and threading mode |
-| `state.sqlite` | Central export history and exported-message state (schema version 1) |
+| `state.sqlite` | Central export history and exported-message state (schema version 2) |
 
-The directory is created with mode `0700`, and the files with mode `0600`. Set `TELEGRAM_EXPORT_STATE_DB` to use a different path for the state database.
+The directory is created with mode `0700`, and the files with mode `0600`. Set `TELEGRAM_EXPORT_STATE_DB` to use a different path for the state database. An existing schema version 1 state database is migrated to version 2 automatically when opened; existing rows are preserved.
 
 ## Exporting
 
@@ -103,7 +103,7 @@ npm run cli -- list-chats --json
 | `--topic <id>` | Forum topic id. `1` is General; the default is the entire group. Topic ids above 1 are rejected on groups without topics. |
 | `--since <YYYY-MM-DD>` | Inclusive UTC start date. |
 | `--until <YYYY-MM-DD>` | Inclusive UTC end date. |
-| `--limit <n>` | Stop after a positive number of messages. |
+| `--limit <n>` | Stop after a positive number of messages. For incremental runs, limit the messages added by that run. |
 | `--overwrite` | Replace an existing final output. |
 | `--max-tokens <n>` | Enable chunking with a token budget of at least 128. SQLite stays a single file. |
 | `--no-chunk` | Disable chunking even when the config file enables it. |
@@ -112,6 +112,7 @@ npm run cli -- list-chats --json
 | `--chunk-overlap <0-10>` | Messages repeated between chunks. |
 | `--resume` | Continue an unfinished single-file JSONL or SQLite export. |
 | `--restart` | Discard an unfinished export and start over. The final output is never deleted. |
+| `--incremental` | Append new messages to an existing completed single-file output. Requires the same chat, settings and output path. Not available for chunked or zstd-compressed exports. |
 | `--json-logs` | Machine-readable progress on stderr and a final summary object on stdout. |
 | `--quiet` | Suppress human progress; errors are always printed. |
 
@@ -136,11 +137,13 @@ Invalid environment values are configuration errors and name the variable in the
 
 Export data is always written to the output file or folder. Human progress, phase messages and the final summary go to stderr. The summary line includes the path, message count, bytes, tokens and chunks.
 
-With `--json-logs`, every stderr line is a standalone JSON object with an ISO timestamp and an `event` field (`phase`, `progress`, `warning`, `error`, `cancelled` or `nothing-to-resume`). On success, stdout contains exactly one JSON object:
+With `--json-logs`, every stderr line is a standalone JSON object with an ISO timestamp and an `event` field (`phase`, `progress`, `warning`, `nothing-to-resume`, `nothing-new`, `error` or `cancelled`). On success, stdout contains exactly one JSON object:
 
 ```json
-{"status":"done","output":"/exports/release.jsonl","format":"jsonl","messages":1200,"bytes":1234567,"tokens":345678,"chunks":0,"export_id":"…"}
+{"status":"done","output":"/exports/release.jsonl","format":"jsonl","messages":1200,"bytes":1234567,"tokens":345678,"chunks":0,"export_id":"…","mode":"incremental","added":12,"skipped_edits":0}
 ```
+
+`mode` is `full` or `incremental`; `added` is the number of messages this run wrote, and `skipped_edits` counts edited messages that were left unchanged because edit history is not exported yet.
 
 On error or cancellation, stdout stays empty and the error or cancellation event is written to stderr. `--quiet` suppresses human progress, but errors are still shown.
 
@@ -153,12 +156,26 @@ Single-file JSONL exports without compression and SQLite exports can be resumed.
 - Without either flag, an existing unfinished export is a configuration error.
 - `SIGINT` and `SIGTERM` abort a running export. `runExport` records the cancellation, the partial output is kept, and the CLI exits 5. A second signal may force the process to exit.
 
+### Incremental exports
+
+`--incremental` appends messages that arrived after the last completed run to a finished single-file output. It supports JSONL, TOON, Markdown and SQLite, requires the same chat, fields, threading, range, format and output path as the completed run, and never runs a full export by itself: without a completed base it exits 2 with `Run a full export first.`
+
+- JSONL appends to the final file; a torn trailing line is removed first. The next run treats the file as the source of truth.
+- Markdown and TOON stage new records in `<output>.partial` and merge them into the final file only on success. Markdown adds an `## Incremental run · <timestamp> · <export_id>` separator and keeps the original bytes as a prefix. TOON updates `message_count` and adds `updated_at` and `last_run_id`, preserving `exported_at` and the original rows.
+- SQLite inserts into the final database with `INSERT OR IGNORE`, keeps the FTS index in sync, preserves `export_meta.exported_at`, and updates `export_id`, `message_count`, `total_tokens` and `updated_at`.
+- A no-op run writes nothing and reports `Nothing new; output unchanged.`
+- Edited messages (same id, different content hash) are skipped with a warning until edit history is exported. Old rows and versions are not changed.
+- Chunked and zstd-compressed outputs cannot be extended: the CLI exits 2 before connecting. `--incremental` cannot be combined with `--overwrite`, `--resume` or `--restart`.
+- Markdown has no machine-readable message ids, so its verification is limited to the state checkpoint and the existence of the file.
+
+The sidecar `<output>.meta.json` is updated only when a run actually adds messages. It keeps `schema_version: 1` and adds `mode` (`full` or `incremental`), `first_date` and `added`; existing readers can ignore the extra fields. `mode` and `first_message_date` are stored on every state row in schema version 2.
+
 ### Exit codes
 
 | Code | Meaning |
 |---:|---|
-| 0 | Success, `list-chats` finished, or `--resume` found nothing to resume. |
-| 2 | Configuration or usage error: bad flags, environment, date, fields or topic; missing credentials; unknown or ambiguous chat; output or partial conflict. |
+| 0 | Success, `list-chats` finished, `--resume` found nothing to resume, or an incremental run found nothing new. |
+| 2 | Configuration or usage error: bad flags, environment, date, fields or topic; missing credentials; unknown or ambiguous chat; output or partial conflict; missing or unverifiable incremental base. |
 | 3 | Authentication error: not signed in, or a fatal session error. Sign in once with `telegram-export`. |
 | 4 | Flood wait exhausted: Telegram asked the client to wait longer than it waits automatically. The partial output is kept. |
 | 5 | The export failed or was cancelled after it started. The partial output is kept. |
@@ -189,7 +206,7 @@ The Format screen explains what each format is best for:
 | **Markdown** | Reading and sharing | Readable transcript with bold senders, dates, message blocks and optional parent quotes. |
 | **SQLite** | Search, RAG and analysis | Single database with `messages`, a `messages_fts` full-text index and a `threads` view. |
 
-Single-file JSONL, TOON and Markdown exports also write `<output>.meta.json` next to the output with `schema_version` and export metadata. Chunked exports record the schema version and export ID in `manifest.json`; SQLite stores them in `export_meta`.
+Single-file JSONL, TOON and Markdown exports also write `<output>.meta.json` next to the output with `schema_version` and export metadata. The sidecar also records `mode`, `first_date` and, for incremental runs, `added`; an incremental run that adds nothing leaves the sidecar untouched. Chunked exports record the schema version and export ID in `manifest.json`; SQLite stores them in `export_meta`.
 
 Text formats can be compressed with **Zstandard**. Compression is not applied to SQLite. Unpack with:
 
@@ -255,7 +272,7 @@ Automatic thread fields:
 
 For example, root `#101` has `reply_to_id: null`, `reply_to_exported: null` and `thread_root_id: 101`. A reply to `#101` has `reply_to_id: 101`, `reply_to_exported: true` and `thread_root_id: 101`. A reply to a missing `#999` has `reply_to_id: 999`, `reply_to_exported: false` and `thread_root_id: 999`.
 
-Thread roots are deterministic for the same exported message set. There is no cross-run thread index: exporting disjoint ranges may change an orphan's root if the missing parent is included in another export.
+Thread roots are deterministic for the same exported message set. There is no general cross-run thread index: exporting disjoint ranges may change an orphan's root if the missing parent is included in another export. Incremental exports are the exception: JSONL, TOON and SQLite seed the thread index from the previous output, so a reply to an older message keeps the same root and `reply_to_exported: true`. Markdown has no machine-readable thread fields and keeps its existing behavior.
 
 A three-level chain such as `101 → 102 → 104` quotes only the immediate parent (`#102`), not the whole chain. With Nested, the existing example renders:
 

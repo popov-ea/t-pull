@@ -28,6 +28,8 @@ export type StateExportStatus =
   | "failed"
   | "abandoned";
 
+export type ExportMode = "full" | "incremental";
+
 export interface CreateExportInput {
   exportId?: string;
   chatId: string;
@@ -40,6 +42,7 @@ export interface CreateExportInput {
   chunkingEnabled: boolean;
   fieldSetHash: string;
   settingsHash: string;
+  mode?: ExportMode;
   schemaVersion?: number;
   startedAt?: string;
 }
@@ -57,11 +60,13 @@ export interface ExportStateRecord {
   readonly chunkingEnabled: boolean;
   readonly fieldSetHash: string;
   readonly settingsHash: string;
+  readonly mode: ExportMode;
   readonly schemaVersion: number;
   readonly status: StateExportStatus;
   readonly startedAt: string;
   readonly updatedAt: string;
   readonly finishedAt: string | null;
+  readonly firstMessageDate: string | null;
   readonly lastMessageId: number | null;
   readonly lastMessageDate: string | null;
   readonly messageCount: number;
@@ -78,7 +83,15 @@ export interface IncompleteExportQuery {
   settingsHash?: string;
 }
 
+export interface CompletedExportQuery {
+  chatId: string;
+  outputPath: string;
+  settingsHash: string;
+  topicId: number | null;
+}
+
 export interface ExportProgressUpdate {
+  firstMessageDate?: string | null;
   lastMessageId?: number | null;
   lastMessageDate?: string | null;
   messageCount?: number;
@@ -96,6 +109,7 @@ export interface CompleteExportInput {
   messageCount: number;
   bytes: number;
   tokens: number;
+  firstMessageDate?: string | null;
   lastMessageId?: number | null;
   lastMessageDate?: string | null;
 }
@@ -139,11 +153,13 @@ interface ExportRow {
   chunking_enabled: number;
   field_set_hash: string;
   settings_hash: string;
+  mode: string;
   schema_version: number;
   status: string;
   started_at: string;
   updated_at: string;
   finished_at: string | null;
+  first_message_date: string | null;
   last_message_id: number | null;
   last_message_date: string | null;
   message_count: number;
@@ -253,6 +269,8 @@ export class StateStore {
       }
       if (version === 0) {
         this.initializeSchema();
+      } else if (version < STATE_SCHEMA_VERSION) {
+        this.migrateSchema(version);
       } else {
         this.verifySchema();
       }
@@ -278,6 +296,7 @@ export class StateStore {
           chunking_enabled INTEGER NOT NULL,
           field_set_hash TEXT NOT NULL,
           settings_hash TEXT NOT NULL,
+          mode TEXT NOT NULL DEFAULT 'full',
           schema_version INTEGER NOT NULL,
           status TEXT NOT NULL CHECK (
             status IN ('running', 'complete', 'cancelled', 'failed', 'abandoned')
@@ -285,6 +304,7 @@ export class StateStore {
           started_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
           finished_at TEXT,
+          first_message_date TEXT,
           last_message_id INTEGER,
           last_message_date TEXT,
           message_count INTEGER NOT NULL DEFAULT 0,
@@ -322,6 +342,55 @@ export class StateStore {
     }
   }
 
+  /**
+   * v1 -> v2 adds the incremental-export bookkeeping columns. Existing rows are
+   * preserved and default to a full export with an unknown first date.
+   */
+  private migrateSchema(fromVersion: number): void {
+    if (fromVersion !== 1) {
+      throw new Error(
+        `State database schema version ${fromVersion} cannot be migrated to ` +
+          `${STATE_SCHEMA_VERSION}: ${this.path}`,
+      );
+    }
+
+    const migrate = this.db.transaction(() => {
+      const tables = new Set(
+        (
+          this.db
+            .prepare(
+              `SELECT name FROM sqlite_master
+               WHERE type = 'table' AND name IN ('exports', 'messages_exported')`,
+            )
+            .all() as Array<{ name: string }>
+        ).map((row) => row.name),
+      );
+      if (!tables.has("exports") || !tables.has("messages_exported")) {
+        throw new Error(`State database schema is incomplete: ${this.path}`);
+      }
+
+      const columns = new Set(
+        (
+          this.db.prepare("PRAGMA table_info(exports)").all() as Array<{
+            name: string;
+          }>
+        ).map((column) => column.name),
+      );
+      if (!columns.has("mode")) {
+        this.db.exec(
+          "ALTER TABLE exports ADD COLUMN mode TEXT NOT NULL DEFAULT 'full'",
+        );
+      }
+      if (!columns.has("first_message_date")) {
+        this.db.exec(
+          "ALTER TABLE exports ADD COLUMN first_message_date TEXT",
+        );
+      }
+      this.db.pragma(`user_version = ${STATE_SCHEMA_VERSION}`);
+    });
+    migrate();
+  }
+
   createExport(input: CreateExportInput): ExportStateRecord {
     const exportId = input.exportId ?? randomUUID();
     const startedAt = input.startedAt ?? new Date().toISOString();
@@ -329,11 +398,11 @@ export class StateStore {
     const insert = this.db.prepare(`
       INSERT INTO exports (
         export_id, chat_id, chat_title, topic_id, output_path, format, threading,
-        compression, chunking_enabled, field_set_hash, settings_hash,
+        compression, chunking_enabled, field_set_hash, settings_hash, mode,
         schema_version, status, started_at, updated_at
       ) VALUES (
         @exportId, @chatId, @chatTitle, @topicId, @outputPath, @format, @threading,
-        @compression, @chunkingEnabled, @fieldSetHash, @settingsHash,
+        @compression, @chunkingEnabled, @fieldSetHash, @settingsHash, @mode,
         @schemaVersion, 'running', @startedAt, @startedAt
       )
     `);
@@ -350,6 +419,7 @@ export class StateStore {
       chunkingEnabled: input.chunkingEnabled ? 1 : 0,
       fieldSetHash: input.fieldSetHash,
       settingsHash: input.settingsHash,
+      mode: input.mode ?? "full",
       schemaVersion,
       startedAt,
     });
@@ -364,6 +434,52 @@ export class StateStore {
       .prepare("SELECT * FROM exports WHERE export_id = ?")
       .get(exportId) as ExportRow | undefined;
     return row ? this.mapRow(row) : null;
+  }
+
+  /**
+   * Latest completed export for the same chat, output, settings and topic.
+   * Topics compare null-safely because "entire group" is NULL in SQLite.
+   */
+  getLatestCompletedExport(
+    query: CompletedExportQuery,
+  ): ExportStateRecord | null {
+    const conditions = [
+      "status = 'complete'",
+      "chat_id = @chatId",
+      "output_path = @outputPath",
+      "settings_hash = @settingsHash",
+    ];
+    const params: Record<string, string | number> = {
+      chatId: query.chatId,
+      outputPath: query.outputPath,
+      settingsHash: query.settingsHash,
+    };
+    if (query.topicId === null) {
+      conditions.push("topic_id IS NULL");
+    } else {
+      conditions.push("topic_id = @topicId");
+      params.topicId = query.topicId;
+    }
+
+    const row = this.db
+      .prepare(
+        `SELECT * FROM exports
+         WHERE ${conditions.join(" AND ")}
+         ORDER BY finished_at DESC, id DESC
+         LIMIT 1`,
+      )
+      .get(params) as ExportRow | undefined;
+    return row ? this.mapRow(row) : null;
+  }
+
+  getMessageHash(chatId: string, messageId: number): string | null {
+    const row = this.db
+      .prepare(
+        `SELECT content_hash FROM messages_exported
+         WHERE chat_id = ? AND message_id = ?`,
+      )
+      .get(chatId, messageId) as { content_hash: string } | undefined;
+    return row?.content_hash ?? null;
   }
 
   getIncompleteExport(query: IncompleteExportQuery = {}): ExportStateRecord | null {
@@ -397,6 +513,10 @@ export class StateStore {
     };
     const assignments = ["updated_at = @updatedAt"];
 
+    if (progress.firstMessageDate !== undefined) {
+      assignments.push("first_message_date = @firstMessageDate");
+      params.firstMessageDate = progress.firstMessageDate;
+    }
     if (progress.lastMessageId !== undefined) {
       assignments.push("last_message_id = @lastMessageId");
       params.lastMessageId = progress.lastMessageId;
@@ -472,6 +592,10 @@ export class StateStore {
       "error = NULL",
     ];
 
+    if (input.firstMessageDate !== undefined) {
+      assignments.push("first_message_date = @firstMessageDate");
+      params.firstMessageDate = input.firstMessageDate;
+    }
     if (input.lastMessageId !== undefined) {
       assignments.push("last_message_id = @lastMessageId");
       params.lastMessageId = input.lastMessageId;
@@ -537,6 +661,10 @@ export class StateStore {
 
     if (status === "failed") assignments.push("error = @error");
 
+    if (progress.firstMessageDate !== undefined) {
+      assignments.push("first_message_date = @firstMessageDate");
+      params.firstMessageDate = progress.firstMessageDate;
+    }
     if (progress.lastMessageId !== undefined) {
       assignments.push("last_message_id = @lastMessageId");
       params.lastMessageId = progress.lastMessageId;
@@ -607,11 +735,13 @@ export class StateStore {
       chunkingEnabled: row.chunking_enabled === 1,
       fieldSetHash: row.field_set_hash,
       settingsHash: row.settings_hash,
+      mode: (row.mode as ExportMode | undefined) ?? "full",
       schemaVersion: row.schema_version,
       status: row.status as StateExportStatus,
       startedAt: row.started_at,
       updatedAt: row.updated_at,
       finishedAt: row.finished_at,
+      firstMessageDate: row.first_message_date ?? null,
       lastMessageId: row.last_message_id,
       lastMessageDate: row.last_message_date,
       messageCount: row.message_count,

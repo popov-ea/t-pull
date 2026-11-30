@@ -1,4 +1,5 @@
 import { createReadStream, createWriteStream } from "node:fs";
+import { randomUUID } from "node:crypto";
 import {
   open,
   readFile,
@@ -8,7 +9,7 @@ import {
   type FileHandle,
 } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
-import { encode } from "@toon-format/toon";
+import { decode, encode } from "@toon-format/toon";
 import { compress as zstdCompress, init as initZstd } from "@bokuweb/zstd-wasm";
 import Database from "better-sqlite3";
 import type { Api } from "teleproto";
@@ -32,6 +33,17 @@ import type {
 } from "./types.js";
 
 // Internal formatter registry. Formats are built in; there is no public plugin API.
+export interface IncrementalBase {
+  /** Finished output that this run extends. */
+  readonly outputPath: string;
+  readonly messageCount: number;
+  readonly bytes: number;
+  readonly tokens: number;
+  readonly firstDate?: string;
+  readonly lastMessageId: number | null;
+  readonly lastMessageDate: string | null;
+}
+
 export interface FormatterContext {
   readonly settings: ExportSettings;
   readonly outputPath: string;
@@ -46,6 +58,12 @@ export interface FormatterContext {
   /** Totals already present in a resumed output, used for export_meta. */
   readonly baseTokens?: number;
   readonly baseMessageCount?: number;
+  /**
+   * Extends a finished output in place. JSONL appends to the final file,
+   * Markdown and TOON stage new records and merge at finalize, and SQLite
+   * writes into the final database.
+   */
+  readonly incremental?: IncrementalBase;
 }
 
 export interface FormatterMessage {
@@ -113,6 +131,9 @@ abstract class TextFormatter implements Formatter {
   protected handle: FileHandle | undefined;
   protected bytesWritten = 0;
   protected tokensWritten = 0;
+  protected incremental = false;
+  protected incrementalBase: IncrementalBase | undefined;
+  protected exportId: string | undefined;
 
   private canResume(context: FormatterContext): boolean {
     return (
@@ -134,6 +155,27 @@ abstract class TextFormatter implements Formatter {
     this.settings = context.settings;
     this.outputPath = context.outputPath;
     this.counter = context.counter;
+    this.exportId = context.exportId;
+    this.incremental = context.incremental !== undefined;
+    this.incrementalBase = context.incremental;
+
+    if (this.incremental && this.incrementalBase) {
+      if (this.settings.format === "jsonl") {
+        // JSONL has no header, so appending directly to the finished file is
+        // enough. The next plan uses the file as the source of truth if the
+        // process dies mid-run.
+        this.rawPath = this.incrementalBase.outputPath;
+        this.handle = await open(this.rawPath, "a", 0o600);
+      } else {
+        // Markdown stages new blocks only. The document header and the old
+        // records are merged at finalize so a cancel leaves the final file
+        // untouched.
+        this.rawPath = context.outputPath;
+        this.handle = await open(this.rawPath, "wx", 0o600);
+      }
+      return;
+    }
+
     this.rawPath =
       context.settings.compression === "zstd"
         ? `${context.outputPath}.raw`
@@ -180,6 +222,13 @@ abstract class TextFormatter implements Formatter {
   ): Promise<void>;
 
   async finalize(): Promise<void> {
+    if (this.incremental) {
+      await this.closeHandle();
+      if (this.settings.format === "markdown") {
+        await this.mergeIncrementalMarkdown();
+      }
+      return;
+    }
     await this.closeHandle();
     if (this.settings.compression === "zstd") {
       await compressFile(this.rawPath, this.outputPath);
@@ -188,6 +237,10 @@ abstract class TextFormatter implements Formatter {
 
   async abort(): Promise<void> {
     await this.closeHandle();
+    if (this.incremental) {
+      // Keep the staging file. The next incremental run refetches it.
+      return;
+    }
     if (this.settings.compression === "zstd") {
       try {
         await compressFile(this.rawPath, this.outputPath);
@@ -195,6 +248,51 @@ abstract class TextFormatter implements Formatter {
         // Keep the raw file when compression cannot be completed.
       }
     }
+  }
+
+  private async mergeIncrementalMarkdown(): Promise<void> {
+    const base = this.incrementalBase;
+    if (!base) throw new Error("The incremental base is not available.");
+    const staging = this.outputPath;
+
+    if (this.bytesWritten === 0) {
+      await unlink(staging).catch(() => undefined);
+      return;
+    }
+
+    const finalPath = base.outputPath;
+    const temporary = `${finalPath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      const output = createWriteStream(temporary, {
+        flags: "wx",
+        mode: 0o600,
+      });
+      // Preserve the original document byte for byte, then add an
+      // unambiguous run separator before the new blocks.
+      await pipeline(createReadStream(finalPath), output, { end: false });
+      const separator =
+        `\n---\n\n## Incremental run · ${new Date().toISOString()} · ` +
+        `${this.exportId ?? "unknown"}\n\n`;
+      await new Promise<void>((resolve, reject) => {
+        output.write(separator, (error) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      });
+      await pipeline(createReadStream(staging), output);
+
+      const handle = await open(temporary, "r+");
+      try {
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await rename(temporary, finalPath);
+    } catch (error) {
+      await unlink(temporary).catch(() => undefined);
+      throw error;
+    }
+    await unlink(staging).catch(() => undefined);
   }
 }
 
@@ -245,6 +343,9 @@ class ToonFormatter implements Formatter {
   private bytesWritten = 0;
   private tokensWritten = 0;
   private assembled = false;
+  private incremental = false;
+  private incrementalBase: IncrementalBase | undefined;
+  private exportId: string | undefined;
 
   get bytes(): number {
     return this.bytesWritten;
@@ -258,6 +359,16 @@ class ToonFormatter implements Formatter {
     this.settings = context.settings;
     this.outputPath = context.outputPath;
     this.counter = context.counter;
+    this.exportId = context.exportId;
+    this.incremental = context.incremental !== undefined;
+    this.incrementalBase = context.incremental;
+    if (this.incremental) {
+      // Stage rows without meta or a messages header. The finished document is
+      // assembled only at finalize.
+      this.rowsPath = context.outputPath;
+      this.rowsHandle = await open(this.rowsPath, "wx", 0o600);
+      return;
+    }
     this.rowsPath = `${context.outputPath}.rows`;
     this.rawPath = `${context.outputPath}.raw`;
     this.rowsHandle = await open(this.rowsPath, "wx", 0o600);
@@ -347,15 +458,121 @@ class ToonFormatter implements Formatter {
   }
 
   async finalize(): Promise<void> {
+    if (this.incremental) {
+      await this.flushBatch();
+      await this.closeRows();
+      if (this.count === 0) {
+        await unlink(this.rowsPath).catch(() => undefined);
+        return;
+      }
+      await this.mergeIncremental();
+      return;
+    }
     await this.assemble();
   }
 
   async abort(): Promise<void> {
+    if (this.incremental) {
+      try {
+        await this.flushBatch();
+        await this.closeRows();
+      } catch {
+        // Keep the staging rows for the next attempt.
+      }
+      return;
+    }
     try {
       await this.assemble();
     } catch {
       // Keep whatever was assembled on disk.
     }
+  }
+
+  private async mergeIncremental(): Promise<void> {
+    const base = this.incrementalBase;
+    if (!base) throw new Error("The incremental base is not available.");
+
+    const content = await readFile(base.outputPath, "utf8");
+    const lines = content.split("\n");
+    const headerIndex = lines.findIndex((line) =>
+      /^messages(?:\[|:)/.test(line),
+    );
+    if (headerIndex < 0) {
+      throw new Error(
+        "The TOON output has no messages header and cannot be extended.",
+      );
+    }
+
+    const expectedFields = toonFields(
+      this.settings.fields,
+      this.settings.threading,
+    );
+    const headerLine = lines[headerIndex];
+    if (!/^messages:\s*\[\]\s*$/.test(headerLine)) {
+      const match = /^messages\[\d+\]\{([^}]*)\}:\s*$/.exec(headerLine);
+      const existingFields = match ? match[1].split(",").filter(Boolean) : [];
+      if (
+        existingFields.length !== expectedFields.length ||
+        existingFields.some(
+          (field, index) => field !== expectedFields[index],
+        )
+      ) {
+        throw new Error(
+          "The TOON messages header does not match the selected fields and " +
+            "threading.",
+        );
+      }
+    }
+
+    let meta: Record<string, unknown>;
+    try {
+      const decoded = decode(lines.slice(0, headerIndex).join("\n")) as {
+        meta?: unknown;
+      };
+      if (!decoded?.meta || typeof decoded.meta !== "object") {
+        throw new Error("missing meta");
+      }
+      meta = { ...(decoded.meta as Record<string, unknown>) };
+    } catch (error) {
+      throw new Error(
+        `The TOON output has no readable meta block: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+
+    const oldRows = lines.slice(headerIndex + 1).join("\n");
+    const oldRowCount = oldRows
+      .split("\n")
+      .filter((line) => line.length > 0).length;
+    const totalCount = oldRowCount + this.count;
+    meta.message_count = totalCount;
+    meta.updated_at = new Date().toISOString();
+    meta.last_run_id = this.exportId ?? "unknown";
+
+    const stagedRows = await readFile(this.rowsPath, "utf8");
+    const rowSeparator =
+      oldRows.length > 0 && !oldRows.endsWith("\n") ? "\n" : "";
+    const header = `messages[${totalCount}]{${expectedFields.join(",")}}:`;
+    const merged =
+      `${encode({ meta })}\n${header}\n` +
+      `${oldRows}${rowSeparator}${stagedRows}`;
+
+    const temporary = `${base.outputPath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, merged, { mode: 0o600 });
+      const handle = await open(temporary, "r+");
+      try {
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await rename(temporary, base.outputPath);
+    } catch (error) {
+      await unlink(temporary).catch(() => undefined);
+      throw error;
+    }
+    await unlink(this.rowsPath).catch(() => undefined);
   }
 }
 
@@ -388,6 +605,8 @@ class SqliteFormatter implements Formatter {
   private baseTokens = 0;
   private baseMessageCount = 0;
   private resumed = false;
+  private incremental = false;
+  private headerWritten = false;
 
   get bytes(): number {
     return this.bytesWritten;
@@ -402,12 +621,19 @@ class SqliteFormatter implements Formatter {
     this.counter = context.counter;
     this.exportId = context.exportId;
     this.resumed = context.resume === true;
-    this.baseTokens = context.baseTokens ?? 0;
-    this.baseMessageCount = context.baseMessageCount ?? 0;
+    this.incremental = context.incremental !== undefined;
+    this.baseTokens =
+      context.incremental?.tokens ?? context.baseTokens ?? 0;
+    this.baseMessageCount =
+      context.incremental?.messageCount ?? context.baseMessageCount ?? 0;
 
-    const db = this.resumed
-      ? new Database(context.outputPath, { fileMustExist: true })
-      : new Database(context.outputPath);
+    const dbPath = this.incremental
+      ? context.incremental!.outputPath
+      : context.outputPath;
+    const db =
+      this.incremental || this.resumed
+        ? new Database(dbPath, { fileMustExist: true })
+        : new Database(dbPath);
     this.db = db;
     db.pragma("journal_mode = DELETE");
     db.pragma("synchronous = NORMAL");
@@ -417,7 +643,7 @@ class SqliteFormatter implements Formatter {
       this.db = undefined;
       throw new Error(
         `SQLite output schema version ${existingVersion} is newer than supported ` +
-          `version ${OUTPUT_SCHEMA_VERSION}: ${context.outputPath}`,
+          `version ${OUTPUT_SCHEMA_VERSION}: ${dbPath}`,
       );
     }
     db.exec(`
@@ -452,7 +678,9 @@ class SqliteFormatter implements Formatter {
       GROUP BY m.thread_root_id;
       CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(text, sender_name);
     `);
-    if (existingVersion === 0) {
+    // An incremental run never changes the schema version of an existing
+    // output. A normal run creates a fresh database and stamps it as today.
+    if (existingVersion === 0 && !this.incremental) {
       db.pragma(`user_version = ${OUTPUT_SCHEMA_VERSION}`);
     }
 
@@ -493,14 +721,17 @@ class SqliteFormatter implements Formatter {
       }
     });
 
-    await this.writeHeader();
+    // An incremental run updates export_meta lazily, only after the first new
+    // row is written. A no-op run must not touch the database at all.
+    if (!this.incremental) this.writeHeader();
   }
 
-  private async writeHeader(): Promise<void> {
+  private writeHeader(): void {
     if (!this.db || !this.insertMeta) throw new Error("SQLite writer is not open.");
     let exportedAt = new Date().toISOString();
-    if (this.resumed) {
-      // A resumed database keeps the timestamp of the original export run.
+    if (this.resumed || this.incremental) {
+      // A resumed or extended database keeps the timestamp of the original
+      // export run.
       const existing = this.db
         .prepare("SELECT value FROM export_meta WHERE key = 'exported_at'")
         .get() as { value: string } | undefined;
@@ -538,6 +769,7 @@ class SqliteFormatter implements Formatter {
 
   async checkpoint(): Promise<void> {
     this.flush();
+    if (this.incremental && this.count === 0) return;
     this.writeTotals();
   }
 
@@ -576,6 +808,10 @@ class SqliteFormatter implements Formatter {
 
   private flush(): void {
     if (!this.transaction || this.batch.length === 0) return;
+    if (this.incremental && !this.headerWritten) {
+      this.writeHeader();
+      this.headerWritten = true;
+    }
     const rows = this.batch;
     this.batch = [];
     this.transaction(rows);
@@ -583,11 +819,16 @@ class SqliteFormatter implements Formatter {
 
   private writeTotals(): void {
     if (!this.db || !this.insertMeta) return;
+    if (this.incremental && this.count === 0) return;
     const write = this.db.transaction(() => {
       // export_meta covers the whole database, including rows retained from a
-      // resumed partial, so the plan totals must be added to this run's deltas.
+      // resumed or extended output, so the plan totals must be added to this
+      // run's deltas.
       this.insertMeta!.run("total_tokens", String(this.baseTokens + this.tokensWritten));
       this.insertMeta!.run("message_count", String(this.baseMessageCount + this.count));
+      if (this.incremental) {
+        this.insertMeta!.run("updated_at", new Date().toISOString());
+      }
     });
     write();
   }
@@ -596,7 +837,7 @@ class SqliteFormatter implements Formatter {
     this.flush();
     this.writeTotals();
     if (this.db) {
-      this.db.pragma("optimize");
+      if (!this.incremental) this.db.pragma("optimize");
       this.db.close();
       this.db = undefined;
     }

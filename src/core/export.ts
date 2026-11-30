@@ -21,7 +21,14 @@ import {
   type FormatterContext,
 } from "./formatters.js";
 import {
+  supportsIncremental,
+  type IncrementalPlan,
+} from "./incremental.js";
+import {
+  loadJsonlThreadSeedsFromPath,
   loadSqliteThreadSeeds,
+  loadSqliteThreadSeedsFromPath,
+  loadToonThreadSeedsFromPath,
   resumeMatchesSettings,
   type ResumePlan,
 } from "./resume.js";
@@ -70,6 +77,11 @@ const STATE_CHECKPOINT_INTERVAL = 100;
 export interface ExportRuntime {
   /** Continue an unfinished single-file JSONL or SQLite export. */
   resume?: ResumePlan;
+  /**
+   * Extend a finished single-file output. Mutually exclusive with resume.
+   * The plan is produced by findIncrementalPlan().
+   */
+  incremental?: IncrementalPlan;
 }
 
 interface ExportSidecar {
@@ -84,12 +96,15 @@ interface ExportSidecar {
   fields: Field[];
   field_set_hash: string;
   settings_hash: string;
+  mode: "full" | "incremental";
   created_at: string;
   finished_at: string;
   status: "complete" | "cancelled" | "failed";
   message_count: number;
+  first_date: string | null;
   last_message_id: number | null;
   last_message_date: string | null;
+  added: number;
   chunk_manifest_path: null;
   bytes: number;
   tokens: number;
@@ -133,6 +148,20 @@ export async function runExport(
   const partial = `${output}.partial`;
   const partialKind: PartialKind = chunked ? "directory" : "file";
   const resume = runtime?.resume;
+  const incremental = runtime?.incremental;
+  const requestedSettingsHash = hashSettings(effectiveSettings);
+  // For incremental runs the per-run --limit is a fetch cap, not part of the
+  // output identity. The limit-free hash lets a run started with --limit 1 find
+  // a full export that had no limit, and keeps later runs discoverable.
+  const incrementalIdentityHash = hashSettings({
+    ...effectiveSettings,
+    limit: null,
+  });
+  if (resume && incremental) {
+    throw new ExportFailure(
+      "An export cannot be resumed and extended incrementally at the same time.",
+    );
+  }
   if (
     resume &&
     (!resumeMatchesSettings(resume, settings) ||
@@ -153,29 +182,80 @@ export async function runExport(
       "The unfinished export does not match the selected output path.",
     );
   }
+  if (incremental) {
+    if (
+      !supportsIncremental(settings) ||
+      settings.chunking.enabled ||
+      settings.compression !== "none"
+    ) {
+      throw new ExportFailure(
+        "Incremental exports support only uncompressed single-file outputs " +
+          "with chunking disabled.",
+      );
+    }
+    if (incremental.status !== "available" || !incremental.available) {
+      throw new ExportFailure(
+        "The incremental export plan is not available.",
+      );
+    }
+    if (
+      resolve(incremental.outputPath) !== output ||
+      incremental.format !== settings.format
+    ) {
+      throw new ExportFailure(
+        "The incremental export does not match the selected output path or format.",
+      );
+    }
+    if (
+      incremental.state.chatId !== settings.group.id ||
+      incremental.state.topicId !== settings.topicId ||
+      (incremental.state.settingsHash !== requestedSettingsHash &&
+        incremental.state.settingsHash !== incrementalIdentityHash)
+    ) {
+      throw new ExportFailure(
+        "The incremental export does not match the selected chat, topic or settings.",
+      );
+    }
+    if (!(await pathExists(output))) {
+      throw new ExportFailure(
+        `The previous output is missing: ${output}. Run a full export first.`,
+      );
+    }
+  }
 
   const resuming = resume !== undefined;
+  const incrementalMode = incremental !== undefined;
   const exportId = resume?.exportId ?? randomUUID();
-  const baseBytes = resume?.bytes ?? 0;
-  const baseTokens = resume?.tokens ?? 0;
-  const resumeAfterId = resume?.lastMessageId ?? undefined;
-  // A resumed file without a derivable first date must not claim the first
-  // resumed message as the start of the whole export.
-  const canDeriveFirstDate =
-    !resume || resume.messageCount === 0 || resume.firstDate !== undefined;
+  const baseMessageCount =
+    incremental?.messageCount ?? resume?.messageCount ?? 0;
+  const baseBytes = incremental?.bytes ?? resume?.bytes ?? 0;
+  const baseTokens = incremental?.tokens ?? resume?.tokens ?? 0;
+  const resumeAfterId = incremental
+    ? incremental.lastMessageId ?? undefined
+    : resume?.lastMessageId ?? undefined;
+  // A resumed or extended output without a derivable first date must not
+  // claim the first new message as the start of the whole export.
+  const canDeriveFirstDate = incrementalMode
+    ? incremental!.messageCount === 0 || incremental!.firstDate !== undefined
+    : !resume || resume.messageCount === 0 || resume.firstDate !== undefined;
   let writer: Formatter | undefined;
   let stateStore: StateStore | undefined;
   let stateRecord: ExportStateRecord | undefined;
   let stateTerminal = false;
   let pendingMessages: ExportedMessage[] = [];
   let counter: TokenCounter | undefined;
-  let written = resume?.messageCount ?? 0;
+  let written = baseMessageCount;
+  let added = 0;
   let bytes = baseBytes;
   let tokens = baseTokens;
   let chunks = 0;
-  let firstDate = resume?.firstDate;
-  let lastDate = resume?.lastMessageDate ?? undefined;
-  let lastMessageId = resume?.lastMessageId ?? undefined;
+  let firstDate = incremental?.firstDate ?? resume?.firstDate;
+  let lastDate =
+    incremental?.lastMessageDate ?? resume?.lastMessageDate ?? undefined;
+  let lastMessageId =
+    incremental?.lastMessageId ?? resume?.lastMessageId ?? undefined;
+  const skippedEdits: number[] = [];
+  const runWarnings: string[] = [];
   let lastText: string | undefined;
   let lastSender: string | undefined;
   let lastEmit = 0;
@@ -183,7 +263,7 @@ export async function runExport(
 
   const progress = (): ExportProgress => ({
     written,
-    total: settings.estimatedTotal,
+    total: incrementalMode ? undefined : settings.estimatedTotal,
     bytes,
     tokens,
     chunks: chunked ? chunks : undefined,
@@ -203,12 +283,17 @@ export async function runExport(
 
   const cancelled = (): ExportOutcome => ({
     status: "cancelled",
-    partialPath: partial,
+    partialPath:
+      incrementalMode &&
+      (settings.format === "jsonl" || settings.format === "sqlite")
+        ? output
+        : partial,
     partialKind,
     progress: progress(),
   });
 
   const progressUpdate = (): ExportProgressUpdate => ({
+    firstMessageDate: firstDate ?? null,
     lastMessageId: lastMessageId ?? null,
     lastMessageDate: lastDate ?? null,
     messageCount: written,
@@ -251,12 +336,15 @@ export async function runExport(
       fields: [...effectiveSettings.fields],
       field_set_hash: stateRecord.fieldSetHash,
       settings_hash: stateRecord.settingsHash,
+      mode: incrementalMode ? "incremental" : "full",
       created_at: stateRecord.startedAt,
       finished_at: finishedAt,
       status,
       message_count: written,
+      first_date: firstDate ?? null,
       last_message_id: lastMessageId ?? null,
       last_message_date: lastDate ?? null,
+      added: incrementalMode ? added : written,
       chunk_manifest_path: null,
       bytes,
       tokens,
@@ -287,6 +375,10 @@ export async function runExport(
     status: "cancelled" | "failed",
     error?: string,
   ): Promise<void> => {
+    // An incremental run appends to a valid finished output. Replacing its
+    // sidecar with a cancelled/failed status would misdescribe the document
+    // that is still there, so the previous sidecar stays untouched.
+    if (incrementalMode) return;
     try {
       await writeOutputSidecar(status, new Date().toISOString(), error);
     } catch {
@@ -299,8 +391,16 @@ export async function runExport(
     if (writer) {
       try {
         await writer.abort();
-        bytes = baseBytes + writer.bytes;
         tokens = baseTokens + writer.tokens;
+        if (incrementalMode) {
+          try {
+            bytes = (await stat(output)).size;
+          } catch {
+            bytes = baseBytes + writer.bytes;
+          }
+        } else {
+          bytes = baseBytes + writer.bytes;
+        }
         chunks = writer.chunks ?? 0;
       } catch {
         // Keep the partial output as-is.
@@ -347,6 +447,12 @@ export async function runExport(
           `Output already exists: ${output}. The unfinished export can no longer be resumed.`,
         );
       }
+    } else if (incrementalMode) {
+      if (!(await pathExists(output))) {
+        throw new ExportFailure(
+          `The previous output is missing: ${output}. Run a full export first.`,
+        );
+      }
     } else if (!settings.overwrite && (await pathExists(output))) {
       throw new ExportFailure(`Output already exists: ${output}`);
     }
@@ -376,6 +482,14 @@ export async function runExport(
         );
       }
       writer = createFormatter(effectiveSettings, partial, counter);
+    } else if (incrementalMode) {
+      // A killed incremental run may have left only staging files. Their rows
+      // are always re-fetched, so they are discarded instead of blocking the
+      // new run.
+      for (const path of [`${partial}`, `${partial}.raw`, `${partial}.rows`]) {
+        await rm(path, { force: true, recursive: true });
+      }
+      writer = createFormatter(effectiveSettings, partial, counter);
     } else {
       const leftovers = [`${partial}`, `${partial}.raw`, `${partial}.rows`];
       for (const path of leftovers) {
@@ -398,6 +512,22 @@ export async function runExport(
           );
         }
       } else {
+        if (incrementalMode) {
+          // A killed incremental run leaves its own running row behind. Its
+          // staging is re-fetched, so abandoning the row is safe. Completed
+          // rows are never touched and stay as bases for later runs.
+          for (const row of stateStore.listIncompleteExports()) {
+            if (
+              row.mode === "incremental" &&
+              row.chatId === settings.group.id &&
+              resolve(row.outputPath) === output &&
+              (row.settingsHash === requestedSettingsHash ||
+                row.settingsHash === incrementalIdentityHash)
+            ) {
+              stateStore.abandonExport(row.exportId);
+            }
+          }
+        }
         stateRecord = stateStore.createExport({
           exportId,
           chatId: settings.group.id,
@@ -409,7 +539,10 @@ export async function runExport(
           compression: settings.compression,
           chunkingEnabled: chunked,
           fieldSetHash: hashFieldSet(effectiveSettings.fields),
-          settingsHash: hashSettings(effectiveSettings),
+          settingsHash: incrementalMode
+            ? incrementalIdentityHash
+            : requestedSettingsHash,
+          mode: incrementalMode ? "incremental" : "full",
           schemaVersion: OUTPUT_SCHEMA_VERSION,
         });
       }
@@ -428,8 +561,21 @@ export async function runExport(
       counter,
       exportId: stateRecord.exportId,
       resume: resuming,
-      baseTokens: resume?.tokens ?? 0,
-      baseMessageCount: resume?.messageCount ?? 0,
+      baseTokens: incrementalMode ? incremental!.tokens : resume?.tokens ?? 0,
+      baseMessageCount: incrementalMode
+        ? incremental!.messageCount
+        : resume?.messageCount ?? 0,
+      incremental: incremental
+        ? {
+            outputPath: output,
+            messageCount: incremental.messageCount,
+            bytes: incremental.bytes,
+            tokens: incremental.tokens,
+            firstDate: incremental.firstDate,
+            lastMessageId: incremental.lastMessageId,
+            lastMessageDate: incremental.lastMessageDate,
+          }
+        : undefined,
     };
 
     await writer.init(context);
@@ -442,6 +588,22 @@ export async function runExport(
         : new ThreadIndex({ previews: settings.format === "markdown" });
     if (threads && resume?.kind === "sqlite") {
       threads.seed(loadSqliteThreadSeeds(resume));
+    }
+    if (threads && incrementalMode) {
+      switch (settings.format) {
+        case "sqlite":
+          threads.seed(loadSqliteThreadSeedsFromPath(output));
+          break;
+        case "jsonl":
+          threads.seed(await loadJsonlThreadSeedsFromPath(output));
+          break;
+        case "toon":
+          threads.seed(await loadToonThreadSeedsFromPath(output));
+          break;
+        default:
+          // Markdown has no machine-readable thread fields.
+          break;
+      }
     }
     const since = settings.since ? Date.parse(`${settings.since}T00:00:00Z`) / 1000 : undefined;
     const until = settings.until ? Date.parse(`${settings.until}T23:59:59Z`) / 1000 : undefined;
@@ -457,14 +619,39 @@ export async function runExport(
       }
       if (!(raw instanceof Api.Message)) continue;
       // The real client honors minId, but mock/older iterators may not. Never
-      // write a message at or below the retained resume point.
+      // write a message at or below the retained resume/incremental point.
       if (resumeAfterId !== undefined && raw.id <= resumeAfterId) continue;
       const text = raw.message;
       if (!text?.trim()) continue;
       if (settings.topicId === 1 && !isGeneralTopicMessage(raw)) continue;
       if (since !== undefined && raw.date < since) continue;
       if (until !== undefined && raw.date > until) continue;
-      if (settings.limit !== undefined && written >= settings.limit) break;
+      if (settings.limit !== undefined) {
+        // Incremental limits cap the messages added by this run; full and
+        // resume exports keep the historical total-based limit.
+        if (
+          incrementalMode
+            ? added >= settings.limit
+            : written >= settings.limit
+        ) {
+          break;
+        }
+      }
+
+      const contentHash = contentHashForMessage(raw);
+      if (incrementalMode && stateStore) {
+        // Edit history is not exported yet. A message whose stored content
+        // hash differs is skipped and reported instead of duplicating it in a
+        // format that cannot update an existing row.
+        const existingHash = stateStore.getMessageHash(
+          settings.group.id,
+          raw.id,
+        );
+        if (existingHash !== null && existingHash !== contentHash) {
+          skippedEdits.push(raw.id);
+          continue;
+        }
+      }
 
       const thread = threads?.resolve(raw);
       const record = formatMessage(raw, selected, thread);
@@ -474,6 +661,7 @@ export async function runExport(
       chunks = writer.chunks ?? 0;
 
       written += 1;
+      added += 1;
       const iso = formatIsoDate(raw.date);
       if (canDeriveFirstDate && (!firstDate || iso < firstDate)) firstDate = iso;
       if (!lastDate || iso > lastDate) lastDate = iso;
@@ -482,10 +670,10 @@ export async function runExport(
       lastSender = typeof record.sender_name === "string" ? record.sender_name : undefined;
       pendingMessages.push({
         id: raw.id,
-        contentHash: contentHashForMessage(raw),
+        contentHash,
       });
 
-      if (written % STATE_CHECKPOINT_INTERVAL === 0) {
+      if (added % STATE_CHECKPOINT_INTERVAL === 0) {
         await checkpoint();
         emitProgress(true);
       } else {
@@ -497,34 +685,52 @@ export async function runExport(
       return await finishCancelled();
     }
 
+    if (skippedEdits.length > 0) {
+      const sample = skippedEdits.slice(0, 10).join(", ");
+      const suffix =
+        skippedEdits.length > 10
+          ? `, … (${skippedEdits.length - 10} more)`
+          : "";
+      runWarnings.push(
+        `Skipped ${skippedEdits.length} edited message(s) whose stored content ` +
+          `changed (ids: ${sample}${suffix}). Edit history is not exported yet.`,
+      );
+    }
+
     onEvent({ type: "phase", phase: "finalizing" });
     emitProgress(true);
     await checkpoint();
     await writer.finalize();
-    bytes = baseBytes + writer.bytes;
     tokens = baseTokens + writer.tokens;
+    if (incrementalMode) {
+      bytes = (await stat(output)).size;
+    } else {
+      bytes = baseBytes + writer.bytes;
+    }
     chunks = writer.chunks ?? 0;
     writer = undefined;
 
-    if (chunked) {
-      if (settings.overwrite) {
-        await rm(output, { recursive: true, force: true });
-      }
-      await rename(partial, output);
-    } else {
-      if (settings.overwrite) {
+    if (!incrementalMode) {
+      if (chunked) {
+        if (settings.overwrite) {
+          await rm(output, { recursive: true, force: true });
+        }
         await rename(partial, output);
       } else {
-        try {
-          await link(partial, output);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error;
-          await copyFile(partial, output, constants.COPYFILE_EXCL);
+        if (settings.overwrite) {
+          await rename(partial, output);
+        } else {
+          try {
+            await link(partial, output);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error;
+            await copyFile(partial, output, constants.COPYFILE_EXCL);
+          }
+          await unlink(partial);
         }
-        await unlink(partial);
+        const finalStat = await stat(output);
+        bytes = finalStat.size;
       }
-      const finalStat = await stat(output);
-      bytes = finalStat.size;
     }
 
     if (stateStore && stateRecord) {
@@ -535,6 +741,7 @@ export async function runExport(
           messageCount: written,
           bytes,
           tokens,
+          firstMessageDate: firstDate ?? null,
           lastMessageId: lastMessageId ?? null,
           lastMessageDate: lastDate ?? null,
         });
@@ -548,14 +755,17 @@ export async function runExport(
 
     // A sidecar that cannot be written after the central state is complete is
     // reported as an error, but the output file and its state row stay intact.
-    try {
-      await writeOutputSidecar("complete", new Date().toISOString());
-    } catch (error) {
-      throw new ExportFailure(
-        `The export finished, but its metadata file could not be written: ${errorMessage(error)}`,
-        undefined,
-        progress(),
-      );
+    // A no-op incremental run leaves the previous sidecar untouched.
+    if (!incrementalMode || added > 0) {
+      try {
+        await writeOutputSidecar("complete", new Date().toISOString());
+      } catch (error) {
+        throw new ExportFailure(
+          `The export finished, but its metadata file could not be written: ${errorMessage(error)}`,
+          undefined,
+          progress(),
+        );
+      }
     }
 
     return {
@@ -569,14 +779,29 @@ export async function runExport(
         chunks: chunked ? chunks : undefined,
         durationMs: Date.now() - started,
         path: output,
+        added: incrementalMode ? added : written,
+        mode: incrementalMode ? "incremental" : "full",
+        exportId: stateRecord?.exportId ?? exportId,
+        ...(skippedEdits.length > 0
+          ? { skippedEdits: skippedEdits.length }
+          : {}),
+        ...(runWarnings.length > 0 ? { warnings: runWarnings } : {}),
       },
     };
   } catch (error) {
     if (writer) {
       try {
         await writer.abort();
-        bytes = baseBytes + writer.bytes;
         tokens = baseTokens + writer.tokens;
+        if (incrementalMode) {
+          try {
+            bytes = (await stat(output)).size;
+          } catch {
+            bytes = baseBytes + writer.bytes;
+          }
+        } else {
+          bytes = baseBytes + writer.bytes;
+        }
         chunks = writer.chunks ?? 0;
       } catch {
         // Keep the partial output as-is.

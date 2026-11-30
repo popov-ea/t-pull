@@ -43,6 +43,7 @@ export interface ExportArgs {
   chunkOverlap?: number;
   resume: boolean;
   restart: boolean;
+  incremental: boolean;
   jsonLogs: boolean;
   quiet: boolean;
 }
@@ -72,6 +73,7 @@ export interface ResolvedExportOptions {
   chunking: ChunkingSettings;
   resume: boolean;
   restart: boolean;
+  incremental: boolean;
   jsonLogs: boolean;
   quiet: boolean;
   outputDir: string;
@@ -281,6 +283,7 @@ const EXPORT_OPTIONS: Record<string, OptionSpec> = {
   "chunk-overlap": { type: "string" },
   resume: { type: "boolean" },
   restart: { type: "boolean" },
+  incremental: { type: "boolean" },
   "json-logs": { type: "boolean" },
   quiet: { type: "boolean" },
   help: { type: "boolean", short: "h" },
@@ -403,8 +406,21 @@ function parseExportValues(values: RawValues): ExportArgs {
 
   const resume = booleanValue(values, "resume");
   const restart = booleanValue(values, "restart");
+  const incremental = booleanValue(values, "incremental");
   if (resume && restart) {
     throw new CliUsageError("--resume and --restart cannot be combined.");
+  }
+  if (incremental && resume) {
+    throw new CliUsageError("--incremental and --resume cannot be combined.");
+  }
+  if (incremental && restart) {
+    throw new CliUsageError("--incremental and --restart cannot be combined.");
+  }
+  if (incremental && booleanValue(values, "overwrite")) {
+    throw new CliUsageError(
+      "--incremental and --overwrite cannot be combined: incremental exports " +
+        "extend the existing output in place.",
+    );
   }
 
   return {
@@ -426,6 +442,7 @@ function parseExportValues(values: RawValues): ExportArgs {
     chunkOverlap,
     resume,
     restart,
+    incremental,
     jsonLogs: booleanValue(values, "json-logs"),
     quiet: booleanValue(values, "quiet"),
   };
@@ -589,6 +606,27 @@ export function resolveExportOptions(
     overlapMessages,
   };
 
+  if (args.incremental) {
+    if (args.maxTokens !== undefined) {
+      throw new CliUsageError(
+        "--incremental cannot be combined with --max-tokens: incremental " +
+          "exports apply only to single-file outputs.",
+      );
+    }
+    if (compression !== "none") {
+      throw new CliUsageError(
+        "--incremental is not supported for compressed exports. Use " +
+          "--compression none.",
+      );
+    }
+    if (chunking.enabled) {
+      throw new CliUsageError(
+        "--incremental is not supported for chunked exports. Remove " +
+          "--max-tokens or pass --no-chunk.",
+      );
+    }
+  }
+
   return {
     chat: args.chat,
     output: args.output,
@@ -604,6 +642,7 @@ export function resolveExportOptions(
     chunking,
     resume: args.resume,
     restart: args.restart,
+    incremental: args.incremental,
     jsonLogs: args.jsonLogs,
     quiet: args.quiet,
     outputDir: fromEnv.outputDir ?? config.outputDir,

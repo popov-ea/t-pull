@@ -1,6 +1,8 @@
 import { createReadStream } from "node:fs";
 import { open, readFile, rm, stat } from "node:fs/promises";
+import { createInterface } from "node:readline";
 import { resolve } from "node:path";
+import { decode } from "@toon-format/toon";
 import Database from "better-sqlite3";
 import { pathExists } from "./config.js";
 import { OUTPUT_SCHEMA_VERSION } from "./schema.js";
@@ -992,7 +994,15 @@ export async function findSqliteResumePlan(
  * cross the resume boundary exactly like a clean run.
  */
 export function loadSqliteThreadSeeds(plan: SqliteResumePlan): ThreadSeed[] {
-  const db = new Database(plan.partialPath, {
+  return loadSqliteThreadSeedsFromPath(plan.partialPath);
+}
+
+/**
+ * Reads the ids and thread roots already present in a SQLite output database.
+ * Incremental exports use the finished database as their seed source.
+ */
+export function loadSqliteThreadSeedsFromPath(path: string): ThreadSeed[] {
+  const db = new Database(path, {
     readonly: true,
     fileMustExist: true,
   });
@@ -1010,6 +1020,71 @@ export function loadSqliteThreadSeeds(plan: SqliteResumePlan): ThreadSeed[] {
   } finally {
     db.close();
   }
+}
+
+function threadSeedFromRecord(value: unknown): ThreadSeed | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const id = record.id;
+  if (typeof id !== "number" || !Number.isSafeInteger(id)) return null;
+  const threadRootId = record.thread_root_id;
+  if (threadRootId === null) return { id, threadRootId: null };
+  if (
+    typeof threadRootId === "number" &&
+    Number.isSafeInteger(threadRootId)
+  ) {
+    return { id, threadRootId };
+  }
+  return null;
+}
+
+/**
+ * Reads id/thread-root pairs from a finished JSONL output. Malformed lines and
+ * records without thread fields are ignored, so flat outputs simply yield no
+ * seeds.
+ */
+export async function loadJsonlThreadSeedsFromPath(
+  path: string,
+): Promise<ThreadSeed[]> {
+  const seeds: ThreadSeed[] = [];
+  const input = createReadStream(path);
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line) as unknown;
+      } catch {
+        continue;
+      }
+      const seed = threadSeedFromRecord(parsed);
+      if (seed) seeds.push(seed);
+    }
+    return seeds;
+  } finally {
+    lines.close();
+    input.destroy();
+  }
+}
+
+/**
+ * Reads id/thread-root pairs from a finished TOON output. A document without
+ * thread columns yields no seeds.
+ */
+export async function loadToonThreadSeedsFromPath(
+  path: string,
+): Promise<ThreadSeed[]> {
+  const decoded = decode(await readFile(path, "utf8")) as {
+    messages?: unknown;
+  };
+  if (!Array.isArray(decoded?.messages)) return [];
+  const seeds: ThreadSeed[] = [];
+  for (const row of decoded.messages) {
+    const seed = threadSeedFromRecord(row);
+    if (seed) seeds.push(seed);
+  }
+  return seeds;
 }
 
 /**

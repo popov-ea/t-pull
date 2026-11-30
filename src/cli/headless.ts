@@ -17,6 +17,10 @@ import {
 } from "../core/export.js";
 import { formatBytes, formatDuration } from "../core/format.js";
 import {
+  findIncrementalPlan,
+  type IncrementalLookup,
+} from "../core/incremental.js";
+import {
   discardResume,
   findResumePlan,
   supportsResume,
@@ -135,7 +139,9 @@ Export options:
                                entire group.
   --since <YYYY-MM-DD>         Inclusive UTC start date.
   --until <YYYY-MM-DD>         Inclusive UTC end date.
-  --limit <n>                  Stop after a positive number of messages.
+  --limit <n>                  Stop after a positive number of messages. For
+                               incremental runs, limit the messages added by
+                               that run.
   --overwrite                  Replace an existing final output.
   --max-tokens <n>             Enable chunking with a token budget of at
                                least 128. SQLite stays a single file.
@@ -147,6 +153,10 @@ Export options:
                                SQLite export.
   --restart                    Discard an unfinished export and start over.
                                The final output is never deleted.
+  --incremental                Append new messages to an existing completed
+                               single-file output. Requires the same chat,
+                               settings and output path. Not available for
+                               chunked or zstd-compressed exports.
   --json-logs                  One JSON object per line on stderr; a final
                                summary JSON object on stdout.
   --quiet                      Suppress human progress. Errors are shown.
@@ -167,9 +177,11 @@ Flags take precedence over environment variables, which take precedence over
 the config file and built-in defaults.
 
 Exit codes:
-  0  Success, list-chats finished, or --resume found nothing to resume.
+  0  Success, list-chats finished, --resume found nothing to resume, or an
+     incremental export found nothing new.
   2  Configuration or usage error: bad flags/env/date/fields/topic, missing
-     credentials, unknown or ambiguous chat, or an output/partial conflict.
+     credentials, unknown or ambiguous chat, an output/partial conflict, or an
+     incremental base that is missing or cannot be verified.
   3  Authentication error: not signed in or a fatal session error.
   4  Flood wait exhausted: Telegram asked the client to wait longer than the
      client waits automatically.
@@ -179,7 +191,7 @@ Exit codes:
 
 Progress and errors go to stderr. Export data is written only to the output
 path. Run \`telegram-export\` once to sign in; the CLI never prompts. Chunked
-and zstd-compressed exports cannot be resumed.
+and zstd-compressed exports cannot be resumed or extended incrementally.
 `;
 }
 
@@ -334,10 +346,28 @@ class Reporter {
     this.stderr.write(`${message}\n`);
   }
 
+  nothingNew(): void {
+    const message = "Nothing new; output unchanged.";
+    if (this.mode === "json") {
+      this.json({
+        event: "nothing-new",
+        message,
+        added: 0,
+        exit_code: EXIT_SUCCESS,
+      });
+      return;
+    }
+    this.stderr.write(`${message}\n`);
+  }
+
   done(result: ExportResult): void {
     if (this.mode === "json") return;
+    const addedText =
+      result.mode === "incremental" && result.added !== undefined
+        ? ` (${result.added} new)`
+        : "";
     this.stderr.write(
-      `Done: ${result.path} · ${result.count} messages · ` +
+      `Done: ${result.path} · ${result.count} messages${addedText} · ` +
         `${formatBytes(result.bytes)} · ${formatTokens(result.tokens ?? 0)} tokens · ` +
         `${result.chunks ?? 0} chunks · ${formatDuration(result.durationMs)}\n`,
     );
@@ -642,7 +672,16 @@ async function runExportCommand(
     // A path that is already known can fail before a network connection is
     // made. Default paths need the resolved group title, so they are checked
     // again after the group is known.
-    if (options.output !== undefined && !options.resume) {
+    if (options.incremental && options.output !== undefined) {
+      const explicitOutput = expandPath(options.output, cwd);
+      if (!(await pathExists(explicitOutput))) {
+        throw new CliUsageError(
+          `The previous output is missing: ${explicitOutput}. ` +
+            "Run a full export first.",
+        );
+      }
+    }
+    if (options.output !== undefined && !options.resume && !options.incremental) {
       const explicitOutput = expandPath(options.output, cwd);
       await preflightFinalOutput(explicitOutput, {
         overwrite: options.overwrite,
@@ -742,7 +781,7 @@ async function runExportCommand(
       if (chunked && output.endsWith(".")) output = output.slice(0, -1);
     }
 
-    if (!options.resume) {
+    if (!options.resume && !options.incremental) {
       await preflightFinalOutput(output, {
         overwrite: options.overwrite,
         chunked,
@@ -767,7 +806,24 @@ async function runExportCommand(
     const resumable = supportsResume(settings);
     let runtime: ExportRuntime | undefined;
 
-    if (options.resume) {
+    if (options.incremental) {
+      let plan: IncrementalLookup;
+      try {
+        plan = await findIncrementalPlan(settings, output);
+      } catch (error) {
+        throw new CliUsageError(
+          `Could not check the incremental export state: ${errorMessage(error)}`,
+        );
+      }
+      for (const warning of plan.warnings) reporter.warning(warning);
+      if (!plan.available) {
+        throw new CliFailure(EXIT_CONFIG, {
+          message: `The export cannot be extended incrementally: ${plan.reason}`,
+          fatalAuth: false,
+        });
+      }
+      runtime = { incremental: plan };
+    } else if (options.resume) {
       if (!resumable) {
         const partial = `${output}.partial`;
         if (!(await pathExists(partial))) {
@@ -871,7 +927,7 @@ async function runExportCommand(
     if (await pathExists(`${output}.partial`)) {
       // A resume plan may legitimately point at the partial. Other branches
       // have already rejected leftovers; this is the last safety net.
-      if (!options.resume) {
+      if (!options.resume && !options.incremental) {
         throw new CliUsageError(
           partialHint(
             output,
@@ -884,16 +940,18 @@ async function runExportCommand(
     }
 
     let estimatedTotal: number | undefined;
-    try {
-      if (typeof service.estimate === "function") {
-        const total = await service.estimate(group, topicId);
-        estimatedTotal =
-          typeof total === "number" && Number.isFinite(total)
-            ? total
-            : undefined;
+    if (!options.incremental) {
+      try {
+        if (typeof service.estimate === "function") {
+          const total = await service.estimate(group, topicId);
+          estimatedTotal =
+            typeof total === "number" && Number.isFinite(total)
+              ? total
+              : undefined;
+        }
+      } catch {
+        estimatedTotal = undefined;
       }
-    } catch {
-      estimatedTotal = undefined;
     }
 
     const controller =
@@ -960,12 +1018,21 @@ async function runExportCommand(
       throw new CliFailure(exitCode, outcome.error, outcome.partialPath);
     }
 
-    const exportId = await readExportId(
-      outcome.result.path,
-      chunked,
-      options.format,
-      runtime?.resume?.exportId,
-    );
+    for (const warning of outcome.result.warnings ?? []) {
+      reporter.warning(warning);
+    }
+    const nothingNew =
+      options.incremental && outcome.result.added === 0;
+    if (nothingNew) reporter.nothingNew();
+
+    const exportId =
+      outcome.result.exportId ??
+      (await readExportId(
+        outcome.result.path,
+        chunked,
+        options.format,
+        runtime?.resume?.exportId,
+      ));
 
     if (options.jsonLogs) {
       stdout.write(
@@ -978,9 +1045,12 @@ async function runExportCommand(
           tokens: outcome.result.tokens ?? 0,
           chunks: outcome.result.chunks ?? 0,
           export_id: exportId,
+          mode: outcome.result.mode ?? (options.incremental ? "incremental" : "full"),
+          added: outcome.result.added ?? outcome.result.count,
+          skipped_edits: outcome.result.skippedEdits ?? 0,
         })}\n`,
       );
-    } else {
+    } else if (!nothingNew) {
       reporter.done(outcome.result);
     }
 
