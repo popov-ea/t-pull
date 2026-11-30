@@ -4,14 +4,19 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   ALL_FIELDS,
+  DEFAULT_CHUNKING,
   DEFAULT_COMPRESSION,
   DEFAULT_FORMAT,
   FORMAT_OPTIONS,
+  TOKEN_PROFILE_OPTIONS,
+  tokenProfileOption,
   type AppConfig,
+  type ChunkingSettings,
   type Compression,
   type Credentials,
   type ExportFormat,
   type Field,
+  type TokenProfile,
 } from "./types.js";
 
 const CONFIG_DIR = join(homedir(), ".config", "telegram-export");
@@ -45,6 +50,37 @@ async function writeSecure(path: string, content: string): Promise<void> {
   await chmod(path, 0o600);
 }
 
+function normalizeChunking(value: unknown): ChunkingSettings {
+  const stored = value as Partial<ChunkingSettings> | undefined;
+  const profile = TOKEN_PROFILE_OPTIONS.some((option) => option.key === stored?.tokenProfile)
+    ? (stored?.tokenProfile as TokenProfile)
+    : DEFAULT_CHUNKING.tokenProfile;
+  const budget =
+    Number.isSafeInteger(stored?.budget) && (stored?.budget as number) >= 128
+      ? (stored?.budget as number)
+      : DEFAULT_CHUNKING.budget;
+  const margin =
+    Number.isFinite(stored?.safetyMargin) &&
+    (stored?.safetyMargin as number) >= 0 &&
+    (stored?.safetyMargin as number) <= 50
+      ? Math.round(stored?.safetyMargin as number)
+      : tokenProfileOption(profile).defaultMargin;
+  const overlap =
+    Number.isInteger(stored?.overlapMessages) &&
+    (stored?.overlapMessages as number) >= 0 &&
+    (stored?.overlapMessages as number) <= 10
+      ? (stored?.overlapMessages as number)
+      : DEFAULT_CHUNKING.overlapMessages;
+
+  return {
+    enabled: Boolean(stored?.enabled),
+    budget,
+    tokenProfile: profile,
+    safetyMargin: margin,
+    overlapMessages: overlap,
+  };
+}
+
 export async function loadConfig(): Promise<AppConfig> {
   const stored = await readJson<Partial<AppConfig>>(configPath);
   const fields = Array.isArray(stored?.fields)
@@ -64,6 +100,7 @@ export async function loadConfig(): Promise<AppConfig> {
     fields,
     format,
     compression,
+    chunking: normalizeChunking(stored?.chunking),
   };
 }
 

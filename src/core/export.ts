@@ -4,19 +4,23 @@ import {
   link,
   mkdir,
   rename,
+  rm,
   stat,
   unlink,
 } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { Api } from "teleproto";
+import { ChunkedWriter } from "./chunk-writer.js";
 import { pathExists } from "./config.js";
 import { formatIsoDate, formatMessage, isGeneralTopicMessage } from "./format.js";
 import type { TelegramService } from "./telegram.js";
+import { createTokenCounter } from "./tokenizer.js";
 import type {
   ExportEvent,
   ExportOutcome,
   ExportProgress,
   ExportSettings,
+  PartialKind,
 } from "./types.js";
 import { createWriter, type ExportWriter } from "./writers.js";
 
@@ -25,6 +29,7 @@ export class ExportFailure extends Error {
     message: string,
     readonly partialPath?: string,
     readonly progress?: ExportProgress,
+    readonly partialKind?: PartialKind,
   ) {
     super(message);
     this.name = "ExportFailure";
@@ -38,10 +43,14 @@ export async function runExport(
   onEvent: (event: ExportEvent) => void,
 ): Promise<ExportOutcome> {
   const output = resolve(settings.output);
+  const chunked = settings.chunking.enabled && settings.format !== "sqlite";
   const partial = `${output}.partial`;
+  const partialKind: PartialKind = chunked ? "directory" : "file";
   let writer: ExportWriter | undefined;
   let written = 0;
   let bytes = 0;
+  let tokens = 0;
+  let chunks = 0;
   let firstDate: string | undefined;
   let lastDate: string | undefined;
   let lastText: string | undefined;
@@ -53,6 +62,8 @@ export async function runExport(
     written,
     total: settings.estimatedTotal,
     bytes,
+    tokens,
+    chunks: chunked ? chunks : undefined,
     elapsedMs: Date.now() - started,
     firstDate,
     lastDate,
@@ -67,6 +78,13 @@ export async function runExport(
     onEvent({ type: "progress", progress: progress() });
   };
 
+  const cancelled = (): ExportOutcome => ({
+    status: "cancelled",
+    partialPath: partial,
+    partialKind,
+    progress: progress(),
+  });
+
   try {
     onEvent({ type: "phase", phase: "preparing" });
     await mkdir(dirname(output), { recursive: true });
@@ -74,16 +92,28 @@ export async function runExport(
     if (!settings.overwrite && (await pathExists(output))) {
       throw new ExportFailure(`Output already exists: ${output}`);
     }
-    const leftovers = [`${partial}`, `${partial}.raw`, `${partial}.rows`];
-    for (const path of leftovers) {
-      if (await pathExists(path)) {
+
+    const counter = await createTokenCounter(settings.chunking.tokenProfile);
+
+    if (chunked) {
+      if (await pathExists(partial)) {
         throw new ExportFailure(
-          `A partial export already exists: ${path}. Delete it before starting again.`,
+          `A partial export already exists: ${partial}. Delete it before starting again.`,
         );
       }
+      writer = new ChunkedWriter(settings, partial, counter);
+    } else {
+      const leftovers = [`${partial}`, `${partial}.raw`, `${partial}.rows`];
+      for (const path of leftovers) {
+        if (await pathExists(path)) {
+          throw new ExportFailure(
+            `A partial export already exists: ${path}. Delete it before starting again.`,
+          );
+        }
+      }
+      writer = createWriter(settings, partial, counter);
     }
 
-    writer = createWriter(settings, partial);
     await writer.open();
     await writer.writeHeader();
     onEvent({ type: "phase", phase: "exporting" });
@@ -99,9 +129,12 @@ export async function runExport(
     })) {
       if (signal.aborted) {
         await writer.abort();
+        bytes = writer.bytes;
+        tokens = writer.tokens;
+        chunks = writer.chunks ?? 0;
         writer = undefined;
         emitProgress(true);
-        return { status: "cancelled", partialPath: partial, progress: progress() };
+        return cancelled();
       }
       if (!(raw instanceof Api.Message)) continue;
       const text = raw.message;
@@ -114,6 +147,8 @@ export async function runExport(
       const record = formatMessage(raw, selected);
       await writer.writeMessage(raw, record);
       bytes = writer.bytes;
+      tokens = writer.tokens;
+      chunks = writer.chunks ?? 0;
 
       written += 1;
       const iso = formatIsoDate(raw.date);
@@ -126,29 +161,42 @@ export async function runExport(
 
     if (signal.aborted) {
       await writer.abort();
+      bytes = writer.bytes;
+      tokens = writer.tokens;
+      chunks = writer.chunks ?? 0;
       writer = undefined;
       emitProgress(true);
-      return { status: "cancelled", partialPath: partial, progress: progress() };
+      return cancelled();
     }
 
     onEvent({ type: "phase", phase: "finalizing" });
     emitProgress(true);
     await writer.finish();
+    bytes = writer.bytes;
+    tokens = writer.tokens;
+    chunks = writer.chunks ?? 0;
     writer = undefined;
 
-    if (settings.overwrite) {
+    if (chunked) {
+      if (settings.overwrite) {
+        await rm(output, { recursive: true, force: true });
+      }
       await rename(partial, output);
     } else {
-      try {
-        await link(partial, output);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error;
-        await copyFile(partial, output, constants.COPYFILE_EXCL);
+      if (settings.overwrite) {
+        await rename(partial, output);
+      } else {
+        try {
+          await link(partial, output);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error;
+          await copyFile(partial, output, constants.COPYFILE_EXCL);
+        }
+        await unlink(partial);
       }
-      await unlink(partial);
+      const finalStat = await stat(output);
+      bytes = finalStat.size;
     }
-
-    const finalStat = await stat(output);
 
     return {
       status: "done",
@@ -156,24 +204,34 @@ export async function runExport(
         count: written,
         firstDate,
         lastDate,
-        bytes: finalStat.size,
+        bytes,
+        tokens,
+        chunks: chunked ? chunks : undefined,
         durationMs: Date.now() - started,
         path: output,
       },
     };
   } catch (error) {
     if (writer) {
-      await writer.abort();
+      try {
+        await writer.abort();
+        bytes = writer.bytes;
+        tokens = writer.tokens;
+        chunks = writer.chunks ?? 0;
+      } catch {
+        // Keep the partial output as-is.
+      }
       writer = undefined;
     }
     if (signal.aborted) {
-      return { status: "cancelled", partialPath: partial, progress: progress() };
+      return cancelled();
     }
     if (error instanceof ExportFailure) throw error;
     throw new ExportFailure(
       error instanceof Error ? error.message : String(error),
       (await pathExists(partial)) ? partial : undefined,
       progress(),
+      (await pathExists(partial)) ? partialKind : undefined,
     );
   }
 }

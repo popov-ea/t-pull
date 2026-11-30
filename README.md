@@ -49,7 +49,7 @@ The directory is created with mode `0700`, and the files with mode `0600`.
 The flow is:
 
 ```
-Home → Group → Topic (forums only) → Fields → Range → Format → Output → Review → Running → Result
+Home → Group → Topic (forums only) → Fields → Range → Format → Chunking → Output → Review → Running → Result
 ```
 
 - **Group** lists groups and supergroups, including archived ones. Type to filter by title, username, or ID.
@@ -57,7 +57,8 @@ Home → Group → Topic (forums only) → Fields → Range → Format → Outpu
 - **Fields** selects the metadata to include. `text` is always exported.
 - **Range** optionally sets a `since` date, an `until` date, and a maximum message count. Dates are UTC and inclusive. Leave a field empty for no restriction.
 - **Format** chooses TOON (default), JSONL, Markdown or SQLite. Each option shows what it is best for. Use Space on the Compression row to enable Zstandard.
-- **Output** sets the path; the file extension follows the selected format. `~` expands to your home directory, and missing folders are created. If the file already exists, the app asks before replacing it.
+- **Chunking** optionally splits text exports under a token budget, repeats the last N messages for context, and writes a manifest for RAG.
+- **Output** sets the file or folder path; the extension follows the selected format. `~` expands to your home directory, and missing folders are created. If the path already exists, the app asks before replacing it.
 - **Review** shows the full configuration. Nothing is written until you press Enter.
 - **Running** shows progress and can be cancelled with Esc or Ctrl+C.
 
@@ -66,7 +67,7 @@ Home → Group → Topic (forums only) → Fields → Range → Format → Outpu
 | Key | Action |
 |---|---|
 | `↑` `↓` | Move between items or fields |
-| `Enter` | Select, continue, or start |
+| `Enter` | Select, continue, start, or cycle a setting |
 | `Esc` | Go back; while exporting, cancel |
 | `Space` | Toggle a metadata field; toggle compression on the Format screen |
 | `a` / `n` | Select all / no metadata fields |
@@ -93,6 +94,41 @@ zstd -d group.jsonl.zst
 ```
 
 Zstandard is applied after the text file is written and reads the complete file into memory. For very large exports, write the format uncompressed and compress it with the `zstd` CLI afterwards.
+
+### Token chunking
+
+Token chunking is optional and off by default. When enabled, the output becomes a folder:
+
+```text
+release-planning-2026-01-15/
+  manifest.json
+  chunk-001.toon
+  chunk-002.toon
+  chunk-003.toon
+```
+
+- **Budget**: 4k, 8k, 16k, 32k, 64k, 128k or a custom token count.
+- **Token profile**: choose the tokenizer used to measure chunks.
+- **Safety margin**: 0–20% headroom for approximate profiles.
+- **Overlap**: repeat the last N messages at the start of the next chunk. Overlap counts toward the budget.
+- Each chunk is independently usable; TOON and Markdown include a header, and `manifest.json` supplies group/topic metadata for every format.
+- Zstandard compresses chunks independently.
+- A message is never split. If one message exceeds the budget, it is kept alone and marked `oversized` in the manifest.
+- SQLite is not chunked: it stays one searchable database, and the token total is stored in `export_meta`.
+
+#### Token profiles
+
+| Profile | Accuracy | Use |
+|---|---|---|
+| **OpenAI o200k** | Exact | GPT-4o / GPT-4.1 |
+| **OpenAI cl100k** | Exact | GPT-4 / GPT-3.5 |
+| **Claude (approx.)** | Approximate | Claude budgeting with a safety margin |
+| **Gemini (approx.)** | Approximate | Gemini budgeting with a safety margin |
+| **Generic estimate** | Approximate | Fast character-based estimate, conservative for Cyrillic |
+
+The default profile is **OpenAI o200k**. Change it for Claude/Gemini or a model-independent estimate.
+
+Tokenizers run locally in the app. They do not call an API, require an API key, or cost money. Only sending the resulting text to a paid model/API costs tokens.
 
 ### Metadata fields
 
@@ -188,11 +224,105 @@ ORDER BY m.date;
 
 Replies are available through `reply_to_id`, for example `SELECT id, sender_name, text FROM messages WHERE reply_to_id = 101` returns message 102.
 
+#### Chunked output
+
+With `Chunking: 150 tokens`, `Generic estimate` and overlap `1 message`, the same four messages become three chunks:
+
+```text
+release-planning-2026-01-15/
+  manifest.json
+  chunk-001.toon
+  chunk-002.toon
+  chunk-003.toon
+```
+
+`manifest.json` (trimmed):
+
+```json
+{
+  "schema_version": 1,
+  "status": "complete",
+  "format": "toon",
+  "chunking": {
+    "enabled": true,
+    "budget": 150,
+    "effective_budget": 150,
+    "token_profile": "generic",
+    "tokenizer": "generic",
+    "token_estimation": "approximate",
+    "safety_margin": 0,
+    "overlap_messages": 1
+  },
+  "totals": {
+    "messages": 4,
+    "tokens": 339,
+    "chunks": 3,
+    "overlap_messages": 2
+  },
+  "chunks": [
+    {
+      "index": 1,
+      "file": "chunk-001.toon",
+      "tokens": 116,
+      "messages": 2,
+      "new_messages": 2,
+      "overlap_messages": 0,
+      "first_message_id": 101,
+      "last_message_id": 102,
+      "oversized": false
+    },
+    {
+      "index": 2,
+      "file": "chunk-002.toon",
+      "tokens": 110,
+      "messages": 2,
+      "new_messages": 1,
+      "overlap_messages": 1,
+      "overlap_message_ids": [102],
+      "first_message_id": 102,
+      "first_new_message_id": 103,
+      "last_message_id": 103,
+      "oversized": false
+    },
+    {
+      "index": 3,
+      "file": "chunk-003.toon",
+      "tokens": 113,
+      "messages": 2,
+      "new_messages": 1,
+      "overlap_messages": 1,
+      "overlap_message_ids": [103],
+      "first_message_id": 103,
+      "first_new_message_id": 104,
+      "last_message_id": 104,
+      "oversized": false
+    }
+  ]
+}
+```
+
+Chunk 2 starts with the overlap message 102 from chunk 1, then adds message 103:
+
+```text
+meta:
+  group: Release planning
+  scope: Entire group
+  exported_at: "2026-01-15T10:10:00.000Z"
+  format_version: 1
+  message_count: 2
+  chunk_index: 2
+messages[2]{text,id,date,sender_id,sender_name,reply_to_id,edited_at}:
+  Thanks @alex. I'll add the notes to #planning.,102,"2026-01-15T10:03:00.000Z","1002",Maria,101,null
+  Here is the agenda for the call.,103,"2026-01-15T10:04:00.000Z","1001",Alex,null,"2026-01-15T10:06:00.000Z"
+```
+
+The `totals.tokens` includes chunk headers and repeated overlap messages, so it is higher than the single-file estimate.
+
 Only text and captions are exported. Messages without text are skipped, including media-only messages and service messages. Media files are never downloaded. Text is preserved, including line breaks.
 
 ## Partial files and cancellation
 
-The app writes to `<output>.partial` and renames it to the final path only after a successful run. During a run it may also create temporary `<output>.partial.raw` (Zstandard compression or TOON assembly) and `<output>.partial.rows` (TOON) files. If you cancel or the export fails, the partial file is kept so nothing already written is lost. There is no resume: delete or move the partial file before exporting to the same path again. An existing partial file is never overwritten automatically.
+The app writes to `<output>.partial` for single files, or `<output>.partial/` for chunked exports, and renames it to the final path only after a successful run. During a run it may also create temporary `.raw` (Zstandard/TOON) and `.rows` (TOON) files. If you cancel or the export fails, the partial file or folder is kept so nothing already written is lost; chunked exports also get a `manifest.json` with `"status": "partial"`. There is no resume: delete or move the partial output before exporting to the same path again. An existing partial output is never overwritten automatically.
 
 Telegram rate limits up to five minutes are waited out automatically. Longer waits fail with an error, and the partial file is retained.
 
@@ -200,6 +330,6 @@ Telegram rate limits up to five minutes are waited out automatically. Longer wai
 
 Only messages accessible to the signed-in account through Telegram's history API can be exported. Deleted or inaccessible messages cannot be recovered, and history visibility, group migrations, and Telegram API behavior can limit completeness.
 
-Exports can contain personal or confidential data. Secure the files, respect participant privacy, and consider your obligations before uploading them to an LLM provider. Large exports may exceed a model's context window; chunking and summarization are outside this tool.
+Exports can contain personal or confidential data. Secure the files, respect participant privacy, and consider your obligations before uploading them to an LLM provider. Large exports may exceed a model's context window; use token chunking to split them. Semantic summarization is outside this tool.
 
-No automated tests are included yet. A live export requires your own Telegram account and credentials.
+Run `npm test` for the tokenizer and chunking tests. A live export requires your own Telegram account and credentials.

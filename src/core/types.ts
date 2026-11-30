@@ -26,6 +26,102 @@ export const ALL_FIELDS: Field[] = FIELD_OPTIONS.map((option) => option.key);
 export type ExportFormat = "toon" | "jsonl" | "markdown" | "sqlite";
 export type Compression = "none" | "zstd";
 
+export type TokenProfile = "o200k" | "cl100k" | "claude" | "gemini" | "generic";
+export type TokenAccuracy = "exact" | "approximate";
+
+export interface TokenProfileOption {
+  key: TokenProfile;
+  label: string;
+  tokenizer: string;
+  accuracy: TokenAccuracy;
+  defaultMargin: number;
+  description: string;
+}
+
+export const TOKEN_PROFILE_OPTIONS: ReadonlyArray<TokenProfileOption> = [
+  {
+    key: "o200k",
+    label: "OpenAI o200k",
+    tokenizer: "o200k_base",
+    accuracy: "exact",
+    defaultMargin: 0,
+    description:
+      "Exact for GPT-4o and GPT-4.1. A good default for modern OpenAI models.",
+  },
+  {
+    key: "cl100k",
+    label: "OpenAI cl100k",
+    tokenizer: "cl100k_base",
+    accuracy: "exact",
+    defaultMargin: 0,
+    description: "Exact for GPT-4 and GPT-3.5.",
+  },
+  {
+    key: "claude",
+    label: "Claude (approx.)",
+    tokenizer: "cl100k_base",
+    accuracy: "approximate",
+    defaultMargin: 10,
+    description:
+      "Approximate Claude budgeting using the cl100k tokenizer plus a safety margin.",
+  },
+  {
+    key: "gemini",
+    label: "Gemini (approx.)",
+    tokenizer: "cl100k_base",
+    accuracy: "approximate",
+    defaultMargin: 10,
+    description:
+      "Approximate Gemini budgeting using the cl100k tokenizer plus a safety margin.",
+  },
+  {
+    key: "generic",
+    label: "Generic estimate",
+    tokenizer: "generic",
+    accuracy: "approximate",
+    defaultMargin: 10,
+    description:
+      "Fast character-based estimate, conservative for non-Latin text. No model-specific tokenizer.",
+  },
+];
+
+export const DEFAULT_TOKEN_PROFILE: TokenProfile = "o200k";
+
+export interface ChunkingSettings {
+  enabled: boolean;
+  budget: number;
+  tokenProfile: TokenProfile;
+  safetyMargin: number;
+  overlapMessages: number;
+}
+
+export const DEFAULT_CHUNKING: ChunkingSettings = {
+  enabled: false,
+  budget: 8192,
+  tokenProfile: DEFAULT_TOKEN_PROFILE,
+  safetyMargin: 0,
+  overlapMessages: 2,
+};
+
+export const CHUNK_BUDGET_PRESETS = [4096, 8192, 16384, 32768, 65536, 131072];
+export const SAFETY_MARGIN_PRESETS = [0, 5, 10, 15, 20];
+export const OVERLAP_PRESETS = [0, 1, 2, 3, 5, 10];
+
+export function tokenProfileOption(profile: TokenProfile): TokenProfileOption {
+  return (
+    TOKEN_PROFILE_OPTIONS.find((option) => option.key === profile) ??
+    TOKEN_PROFILE_OPTIONS[0]
+  );
+}
+
+export function tokenProfileLabel(profile: TokenProfile): string {
+  return tokenProfileOption(profile).label;
+}
+
+export function formatTokens(count: number): string {
+  return count.toLocaleString("en-US");
+}
+
 export interface FormatOption {
   key: ExportFormat;
   label: string;
@@ -135,6 +231,8 @@ export interface ExportProgress {
   written: number;
   total?: number;
   bytes: number;
+  tokens?: number;
+  chunks?: number;
   elapsedMs: number;
   firstDate?: string;
   lastDate?: string;
@@ -147,6 +245,8 @@ export interface ExportResult {
   firstDate?: string;
   lastDate?: string;
   bytes: number;
+  tokens?: number;
+  chunks?: number;
   durationMs: number;
   path: string;
 }
@@ -169,6 +269,8 @@ export interface ExportSettings {
   overwrite: boolean;
   format: ExportFormat;
   compression: Compression;
+  chunking: ChunkingSettings;
+  chunkIndex?: number;
   estimatedTotal?: number;
 }
 
@@ -185,16 +287,85 @@ export interface HumanError {
   fatalAuth: boolean;
 }
 
-export type ExportOutcome =
-  | { status: "done"; result: ExportResult }
-  | { status: "cancelled"; partialPath: string; progress: ExportProgress }
-  | { status: "error"; error: HumanError; partialPath?: string };
-
 export interface AppConfig {
   outputDir: string;
   fields: Field[];
   format: ExportFormat;
   compression: Compression;
+  chunking: ChunkingSettings;
+}
+
+export type PartialKind = "file" | "directory";
+
+export type ExportOutcome =
+  | { status: "done"; result: ExportResult }
+  | {
+      status: "cancelled";
+      partialPath: string;
+      partialKind?: PartialKind;
+      progress: ExportProgress;
+    }
+  | {
+      status: "error";
+      error: HumanError;
+      partialPath?: string;
+      partialKind?: PartialKind;
+    };
+
+export type ExportManifestStatus = "complete" | "partial";
+
+export interface ChunkManifestEntry {
+  chunk_id: string;
+  index: number;
+  file: string;
+  bytes: number;
+  uncompressed_bytes: number;
+  tokens: number;
+  messages: number;
+  new_messages: number;
+  overlap_messages: number;
+  overlap_message_ids: number[];
+  first_message_id?: number;
+  first_new_message_id?: number;
+  last_message_id?: number;
+  first_date?: string;
+  last_date?: string;
+  oversized: boolean;
+  over_budget: boolean;
+  sha256: string;
+}
+
+export interface ExportManifest {
+  schema_version: 1;
+  status: ExportManifestStatus;
+  export: {
+    group_id: string;
+    group_title: string;
+    topic_id: number | null;
+    topic_label: string;
+    exported_at: string;
+    fields: Field[];
+  };
+  format: ExportFormat;
+  compression: Compression;
+  chunking: {
+    enabled: true;
+    budget: number;
+    effective_budget: number;
+    token_profile: TokenProfile;
+    tokenizer: string;
+    token_estimation: TokenAccuracy;
+    safety_margin: number;
+    overlap_messages: number;
+  };
+  totals: {
+    messages: number;
+    tokens: number;
+    bytes: number;
+    chunks: number;
+    overlap_messages: number;
+  };
+  chunks: ChunkManifestEntry[];
 }
 
 export interface Credentials {

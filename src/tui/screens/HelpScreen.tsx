@@ -40,6 +40,14 @@ export function HelpScreen({ account, onBack }: HelpScreenProps) {
           for text formats.
         </Text>
         <Text dimColor>
+          Token chunking can split text exports under a token budget and write manifest.json;
+          SQLite stays one database.
+        </Text>
+        <Text dimColor>
+          Token profiles: exact OpenAI o200k/cl100k, approximate Claude/Gemini, or a generic
+          estimate.
+        </Text>
+        <Text dimColor>
           On cancel or failure the file keeps the .partial suffix. Existing files are replaced only
           after confirmation.
         </Text>

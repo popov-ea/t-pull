@@ -14,6 +14,7 @@ import { TelegramService } from "../core/telegram.js";
 import type {
   Account,
   AppConfig,
+  ChunkingSettings,
   Compression,
   Credentials,
   ExportFormat,
@@ -25,9 +26,10 @@ import type {
   HumanError,
   TopicSummary,
 } from "../core/types.js";
-import { DEFAULT_FORMAT, outputExtension } from "../core/types.js";
+import { DEFAULT_CHUNKING, DEFAULT_FORMAT, outputExtension } from "../core/types.js";
 import { AccountScreen } from "./screens/AccountScreen.js";
 import { BootScreen } from "./screens/BootScreen.js";
+import { ChunkingScreen } from "./screens/ChunkingScreen.js";
 import { FieldsScreen } from "./screens/FieldsScreen.js";
 import { FormatScreen } from "./screens/FormatScreen.js";
 import { GroupsScreen } from "./screens/GroupsScreen.js";
@@ -52,6 +54,7 @@ type Stage =
   | "fields"
   | "range"
   | "format"
+  | "chunking"
   | "output"
   | "review"
   | "running"
@@ -64,6 +67,7 @@ const EXPORT_STAGES = new Set<Stage>([
   "fields",
   "range",
   "format",
+  "chunking",
   "output",
   "review",
   "running",
@@ -87,6 +91,7 @@ export function App() {
   const [fields, setFields] = useState<Field[]>([]);
   const [format, setFormat] = useState<ExportFormat>(DEFAULT_FORMAT);
   const [compression, setCompression] = useState<Compression>("none");
+  const [chunking, setChunking] = useState<ChunkingSettings>(DEFAULT_CHUNKING);
   const [range, setRange] = useState<ExportRange>({});
   const [output, setOutput] = useState("");
   const [overwrite, setOverwrite] = useState(false);
@@ -118,6 +123,7 @@ export function App() {
         setFields(loadedConfig.fields);
         setFormat(loadedConfig.format);
         setCompression(loadedConfig.compression);
+        setChunking(loadedConfig.chunking);
 
         if (!loadedCredentials) {
           setStage("setup");
@@ -248,13 +254,14 @@ export function App() {
           fields: next,
           format,
           compression,
+          chunking,
         };
         setConfig(nextConfig);
         void saveConfig(nextConfig).catch(() => undefined);
       }
       setStage("range");
     },
-    [config, format, compression],
+    [config, format, compression, chunking],
   );
 
   const handleRange = useCallback((next: ExportRange) => {
@@ -275,13 +282,36 @@ export function App() {
           fields,
           format: nextFormat,
           compression: nextCompression,
+          chunking,
+        };
+        setConfig(nextConfig);
+        void saveConfig(nextConfig).catch(() => undefined);
+      }
+      setStage("chunking");
+    },
+    [config, fields, format, compression, chunking],
+  );
+
+  const handleChunking = useCallback(
+    (next: ChunkingSettings) => {
+      if (next.enabled !== chunking.enabled) {
+        setOutput("");
+      }
+      setChunking(next);
+      if (config) {
+        const nextConfig: AppConfig = {
+          outputDir: config.outputDir,
+          fields,
+          format,
+          compression,
+          chunking: next,
         };
         setConfig(nextConfig);
         void saveConfig(nextConfig).catch(() => undefined);
       }
       setStage("output");
     },
-    [config, fields, format, compression],
+    [config, fields, format, compression, chunking.enabled],
   );
 
   const handleOutput = useCallback(
@@ -294,13 +324,14 @@ export function App() {
           fields,
           format,
           compression,
+          chunking,
         };
         setConfig(nextConfig);
         void saveConfig(nextConfig).catch(() => undefined);
       }
       setStage("review");
     },
-    [config, fields, format, compression],
+    [config, fields, format, compression, chunking],
   );
 
   const handleDone = useCallback((result: ExportOutcome) => {
@@ -308,11 +339,14 @@ export function App() {
     setStage("result");
   }, []);
 
+  const chunked = chunking.enabled && format !== "sqlite";
+
   const suggestedOutput = useMemo(() => {
     if (!group || !config) return "";
     const base = topicId === null ? group.title : `${topicLabel} - ${group.title}`;
-    return defaultOutputPath(base, config.outputDir, outputExtension(format, compression));
-  }, [group, config, topicId, topicLabel, format, compression]);
+    const extension = chunked ? "" : outputExtension(format, compression);
+    return defaultOutputPath(base, config.outputDir, extension);
+  }, [group, config, topicId, topicLabel, format, compression, chunked]);
 
   const settings = useMemo<ExportSettings | null>(() => {
     if (!group) return null;
@@ -328,8 +362,20 @@ export function App() {
       overwrite,
       format,
       compression,
+      chunking,
     };
-  }, [group, topicId, topicLabel, fields, range, output, overwrite, format, compression]);
+  }, [
+    group,
+    topicId,
+    topicLabel,
+    fields,
+    range,
+    output,
+    overwrite,
+    format,
+    compression,
+    chunking,
+  ]);
 
   const renderStage = (): ReactNode => {
     if (stage === "boot") {
@@ -426,6 +472,16 @@ export function App() {
             onBack={() => setStage("range")}
           />
         );
+      case "chunking":
+        return (
+          <ChunkingScreen
+            account={account}
+            format={format}
+            initial={chunking}
+            onNext={handleChunking}
+            onBack={() => setStage("format")}
+          />
+        );
       case "output":
         return (
           <OutputScreen
@@ -434,8 +490,10 @@ export function App() {
             initial={output || undefined}
             format={format}
             compression={compression}
+            chunking={chunking}
+            chunked={chunked}
             onNext={handleOutput}
-            onBack={() => setStage("format")}
+            onBack={() => setStage("chunking")}
           />
         );
       case "review":
@@ -452,6 +510,8 @@ export function App() {
             overwrite={overwrite}
             format={format}
             compression={compression}
+            chunking={chunking}
+            chunked={chunked}
             onStart={() => setStage("running")}
             onBack={() => setStage("output")}
           />
@@ -474,6 +534,8 @@ export function App() {
             outcome={outcome}
             format={format}
             compression={compression}
+            chunking={chunking}
+            chunked={chunked}
             onHome={() => setStage("home")}
             onAgain={beginExport}
             onQuit={quit}

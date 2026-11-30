@@ -1,6 +1,6 @@
 {
   "name": "telegram-export",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Interactive Telegram group exporter",
@@ -11,6 +11,7 @@
     "build": "tsc",
     "start": "node dist/cli.js",
     "dev": "tsc --watch",
+    "test": "npm run build && node --test test/*.test.mjs",
     "prepare": "npm run build"
   },
   "dependencies": {
@@ -18,6 +19,7 @@
     "@toon-format/toon": "^4.4.0",
     "better-sqlite3": "^12.0.0",
     "big-integer": "^1.6.52",
+    "gpt-tokenizer": "^4.1.2",
     "ink": "^6.8.0",
     "react": "^19.3.1",
     "teleproto": "^1.234.0"

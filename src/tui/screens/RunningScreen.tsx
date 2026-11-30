@@ -17,6 +17,7 @@ import type {
   ExportProgress,
   ExportSettings,
 } from "../../core/types.js";
+import { formatTokens, tokenProfileLabel } from "../../core/types.js";
 import { Layout } from "../components/Layout.js";
 import { ProgressBar } from "../components/ProgressBar.js";
 import { Loading } from "../components/Spinner.js";
@@ -98,6 +99,7 @@ export function RunningScreen({ service, account, settings, onDone }: RunningScr
             status: "error",
             error: describeError(new Error(runError.message)),
             partialPath: runError.partialPath,
+            partialKind: runError.partialKind,
           });
           return;
         }
@@ -119,7 +121,13 @@ export function RunningScreen({ service, account, settings, onDone }: RunningScr
   });
 
   const barWidth = Math.max(10, columns - 6);
+  const chunked = settings.chunking.enabled && settings.format !== "sqlite";
   const scope = settings.topicId === null ? "Entire group" : `Topic #${settings.topicId}`;
+  const chunkingText = chunked
+    ? `Chunking: ${formatTokens(settings.chunking.budget)} tokens · ${tokenProfileLabel(
+        settings.chunking.tokenProfile,
+      )}`
+    : undefined;
   const count =
     progress.total !== undefined
       ? `${progress.written} / ~${progress.total}`
@@ -130,7 +138,10 @@ export function RunningScreen({ service, account, settings, onDone }: RunningScr
       <Text bold color={theme.accent}>
         {settings.group.title}
       </Text>
-      <Text dimColor>{scope}</Text>
+      <Text dimColor wrap="truncate">
+        {scope}
+        {chunkingText ? ` · ${chunkingText}` : ""}
+      </Text>
 
       <Box marginTop={1}>
         <Loading label={phaseLabel(phase, cancelling)} />
@@ -142,7 +153,13 @@ export function RunningScreen({ service, account, settings, onDone }: RunningScr
 
       <Box marginTop={1} flexDirection="column">
         <Text>
-          <Text bold>{count}</Text> messages · {formatBytes(progress.bytes)} ·{" "}
+          <Text bold>{count}</Text> messages
+          {progress.tokens !== undefined
+            ? ` · ${formatTokens(progress.tokens)} tokens`
+            : ""}
+          {progress.chunks !== undefined ? ` · ${progress.chunks} chunks` : ""}
+          {" · "}
+          {formatBytes(progress.bytes)} ·{" "}
           {formatRate(progress.written, progress.elapsedMs)} ·{" "}
           {formatDuration(progress.elapsedMs)}
         </Text>
@@ -157,7 +174,8 @@ export function RunningScreen({ service, account, settings, onDone }: RunningScr
       {cancelling ? (
         <Box marginTop={1}>
           <Text color={theme.warning}>
-            Cancelling. The partial file is kept so nothing already written is lost.
+            Cancelling. The partial {chunked ? "folder" : "file"} is kept so nothing already
+            written is lost.
           </Text>
         </Box>
       ) : null}

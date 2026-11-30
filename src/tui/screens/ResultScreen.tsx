@@ -3,7 +3,10 @@ import { formatBytes, formatDateOnly, formatDuration } from "../../core/format.j
 import {
   compressionLabel,
   formatOption,
+  formatTokens,
+  tokenProfileLabel,
   type Account,
+  type ChunkingSettings,
   type Compression,
   type ExportFormat,
   type ExportOutcome,
@@ -16,6 +19,8 @@ interface ResultScreenProps {
   outcome: ExportOutcome;
   format: ExportFormat;
   compression: Compression;
+  chunking: ChunkingSettings;
+  chunked: boolean;
   onHome: () => void;
   onAgain: () => void;
   onQuit: () => void;
@@ -39,6 +44,8 @@ export function ResultScreen({
   outcome,
   format,
   compression,
+  chunking,
+  chunked,
   onHome,
   onAgain,
   onQuit,
@@ -48,6 +55,10 @@ export function ResultScreen({
     format !== "sqlite" && compression !== "none"
       ? ` · ${compressionLabel(compression)}`
       : "";
+  const partialLabel =
+    chunked || (outcome.status !== "done" && outcome.partialKind === "directory")
+      ? "folder"
+      : "file";
 
   useInput((input, key) => {
     if (key.escape || key.return) {
@@ -77,7 +88,15 @@ export function ResultScreen({
           >
             <Text>{outcome.result.path}</Text>
             <Text dimColor>
-              {outcome.result.count} messages · {formatBytes(outcome.result.bytes)} ·{" "}
+              {outcome.result.count} messages
+              {outcome.result.tokens !== undefined
+                ? ` · ${formatTokens(outcome.result.tokens)} tokens`
+                : ""}
+              {outcome.result.chunks !== undefined
+                ? ` · ${outcome.result.chunks} chunks`
+                : ""}
+              {" · "}
+              {formatBytes(outcome.result.bytes)} ·{" "}
               {formatDuration(outcome.result.durationMs)}
             </Text>
             <Text dimColor>
@@ -86,13 +105,22 @@ export function ResultScreen({
             </Text>
             <Text dimColor>
               Format: {selectedFormat.label}
-              {compressionText}
+              {compressionText} · {tokenProfileLabel(chunking.tokenProfile)}
             </Text>
+            {chunked ? (
+              <Text dimColor>Manifest: {outcome.result.path}/manifest.json</Text>
+            ) : null}
           </Box>
           <Box marginTop={1}>
             <Text dimColor>
-              {formatHint(format)}
-              {format !== "sqlite" && compression === "zstd"
+              {chunked
+                ? `Chunked for RAG/LLM context. The manifest lists chunk ranges and token counts.${
+                    compression === "zstd"
+                      ? " Chunks are Zstandard-compressed; unpack with `zstd -d`."
+                      : ""
+                  }`
+                : formatHint(format)}
+              {!chunked && format !== "sqlite" && compression === "zstd"
                 ? " Unpack with `zstd -d` before reading."
                 : ""}
             </Text>
@@ -113,14 +141,18 @@ export function ResultScreen({
             <Text>{outcome.progress.written} messages were written before stopping.</Text>
             {outcome.partialPath ? (
               <>
-                <Text dimColor>Partial file: {outcome.partialPath}</Text>
                 <Text dimColor>
-                  Delete it before exporting to the same path again. The partial file is not
-                  renamed to the final output path.
+                  Partial {partialLabel}: {outcome.partialPath}
+                </Text>
+                <Text dimColor>
+                  Delete it before exporting to the same path again. The partial{" "}
+                  {partialLabel} is not renamed to the final output path.
                 </Text>
               </>
             ) : (
-              <Text dimColor>Cancelled before the output file was created.</Text>
+              <Text dimColor>
+                Cancelled before the output {partialLabel} was created.
+              </Text>
             )}
           </Box>
         </>
@@ -140,7 +172,9 @@ export function ResultScreen({
             {outcome.error.hint ? <Text dimColor>{outcome.error.hint}</Text> : null}
             {outcome.error.code ? <Text dimColor>Code: {outcome.error.code}</Text> : null}
             {outcome.partialPath ? (
-              <Text dimColor>Partial file kept at: {outcome.partialPath}</Text>
+              <Text dimColor>
+                Partial {partialLabel} kept at: {outcome.partialPath}
+              </Text>
             ) : null}
           </Box>
         </>

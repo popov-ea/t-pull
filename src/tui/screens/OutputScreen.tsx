@@ -4,8 +4,11 @@ import { expandPath, isDirectory, pathExists } from "../../core/config.js";
 import {
   compressionLabel,
   formatOption,
+  formatTokens,
   outputExtension,
+  tokenProfileLabel,
   type Account,
+  type ChunkingSettings,
   type Compression,
   type ExportFormat,
 } from "../../core/types.js";
@@ -20,6 +23,8 @@ interface OutputScreenProps {
   initial?: string;
   format: ExportFormat;
   compression: Compression;
+  chunking: ChunkingSettings;
+  chunked: boolean;
   onNext: (value: { output: string; overwrite: boolean }) => void;
   onBack: () => void;
 }
@@ -30,6 +35,8 @@ export function OutputScreen({
   initial,
   format,
   compression,
+  chunking,
+  chunked,
   onNext,
   onBack,
 }: OutputScreenProps) {
@@ -43,12 +50,19 @@ export function OutputScreen({
     format !== "sqlite" && compression !== "none"
       ? ` · ${compressionLabel(compression)}`
       : "";
+  const chunkingText = chunked
+    ? ` · ${formatTokens(chunking.budget)} tokens · ${tokenProfileLabel(
+        chunking.tokenProfile,
+      )} · manifest.json`
+    : format === "sqlite"
+      ? " · no chunking"
+      : " · single file";
 
   const continueWith = async (): Promise<void> => {
     if (busy.current) return;
     const trimmed = path.trim();
     if (!trimmed) {
-      setError("Enter an output file path.");
+      setError(chunked ? "Enter an output folder path." : "Enter an output file path.");
       return;
     }
 
@@ -57,6 +71,19 @@ export function OutputScreen({
     setChecking(true);
     setError(null);
     try {
+      if (chunked) {
+        if (await pathExists(resolved)) {
+          if (!(await isDirectory(resolved))) {
+            setError("That path is a file. Choose a folder name.");
+            return;
+          }
+          setPending(resolved);
+          return;
+        }
+        onNext({ output: resolved, overwrite: false });
+        return;
+      }
+
       if (await isDirectory(resolved)) {
         setError("That path is a directory. Choose a file name.");
         return;
@@ -80,25 +107,32 @@ export function OutputScreen({
       hints={pending ? "y/Enter overwrite · n/Esc cancel" : "Enter continue · Esc back"}
     >
       <Text bold color={theme.accent}>
-        Output file
+        {chunked ? "Output folder" : "Output file"}
       </Text>
       <Text dimColor wrap="truncate">
-        Format: {selectedFormat.label}{compressionText} · {selectedFormat.bestFor}
+        Format: {selectedFormat.label}
+        {compressionText}
+        {chunkingText}
       </Text>
       <Text dimColor wrap="wrap">
-        {selectedFormat.summary}. ~ expands to your home directory. Missing folders are created
-        automatically.
+        {chunked
+          ? "A folder with chunk files and manifest.json. ~ expands to your home directory. Missing folders are created automatically."
+          : `${selectedFormat.summary}. ~ expands to your home directory. Missing folders are created automatically.`}
       </Text>
 
       <Box flexDirection="column" marginTop={1}>
-        <Text bold>Path</Text>
+        <Text bold>{chunked ? "Folder" : "Path"}</Text>
         <Box marginLeft={2}>
           <TextInput
             value={path}
             onChange={setPath}
             focus={pending === null}
             width={64}
-            placeholder={`~/exports/group${outputExtension(format, compression)}`}
+            placeholder={
+              chunked
+                ? "~/exports/group-2026-01-15/"
+                : `~/exports/group${outputExtension(format, compression)}`
+            }
             onSubmit={() => {
               void continueWith();
             }}
@@ -117,9 +151,13 @@ export function OutputScreen({
       {pending !== null ? (
         <Box marginTop={1}>
           <ConfirmDialog
-            title="File already exists"
+            title={chunked ? "Folder already exists" : "File already exists"}
             message={pending}
-            hint="Confirming replaces the existing file. Its current contents are lost."
+            hint={
+              chunked
+                ? "Confirming replaces the entire folder and its contents."
+                : "Confirming replaces the existing file. Its current contents are lost."
+            }
             onConfirm={() => {
               const target = pending;
               setPending(null);

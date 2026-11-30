@@ -12,13 +12,25 @@ import { encode } from "@toon-format/toon";
 import { compress as zstdCompress, init as initZstd } from "@bokuweb/zstd-wasm";
 import Database from "better-sqlite3";
 import type { Api } from "teleproto";
-import { formatIsoDate, senderDisplayName } from "./format.js";
+import {
+  jsonlLine,
+  markdownBlock,
+  markdownHeader,
+  topicLabel,
+  toonFields,
+  toonHeader,
+  toonNormalized,
+  toonRow,
+} from "./render.js";
+import type { TokenCounter } from "./tokenizer.js";
 import type { ExportSettings } from "./types.js";
 
 export type OutputRecord = Record<string, string | number | null | undefined>;
 
 export interface ExportWriter {
   readonly bytes: number;
+  readonly tokens: number;
+  readonly chunks?: number;
   open(): Promise<void>;
   writeHeader(): Promise<void>;
   writeMessage(message: Api.Message, record: OutputRecord): Promise<void>;
@@ -41,19 +53,16 @@ async function compressFile(rawPath: string, targetPath: string): Promise<void> 
   await unlink(rawPath);
 }
 
-function topicLabel(settings: ExportSettings): string {
-  if (settings.topicId === null) return "Entire group";
-  return settings.topicLabel ?? `Topic #${settings.topicId}`;
-}
-
 abstract class TextWriter implements ExportWriter {
   protected handle: FileHandle | undefined;
   protected readonly rawPath: string;
   protected bytesWritten = 0;
+  protected tokensWritten = 0;
 
   constructor(
     protected readonly settings: ExportSettings,
     protected readonly partialPath: string,
+    protected readonly counter: TokenCounter,
   ) {
     this.rawPath =
       settings.compression === "zstd" ? `${partialPath}.raw` : partialPath;
@@ -61,6 +70,10 @@ abstract class TextWriter implements ExportWriter {
 
   get bytes(): number {
     return this.bytesWritten;
+  }
+
+  get tokens(): number {
+    return this.tokensWritten;
   }
 
   async open(): Promise<void> {
@@ -71,6 +84,7 @@ abstract class TextWriter implements ExportWriter {
     if (!this.handle) throw new Error("Writer is not open.");
     await this.handle.write(text);
     this.bytesWritten += Buffer.byteLength(text);
+    this.tokensWritten += this.counter.count(text);
   }
 
   private async closeHandle(): Promise<void> {
@@ -108,42 +122,17 @@ class JsonlWriter extends TextWriter {
   }
 
   async writeMessage(_message: Api.Message, record: OutputRecord): Promise<void> {
-    await this.write(`${JSON.stringify(record)}\n`);
+    await this.write(jsonlLine(record));
   }
 }
 
 class MarkdownWriter extends TextWriter {
   async writeHeader(): Promise<void> {
-    const lines = [
-      `# ${this.settings.group.title}`,
-      "",
-      `> ${topicLabel(this.settings)} · exported ${new Date().toISOString()}`,
-      "",
-    ];
-    await this.write(`${lines.join("\n")}\n`);
+    await this.write(markdownHeader(this.settings, this.settings.chunkIndex));
   }
 
   async writeMessage(message: Api.Message): Promise<void> {
-    const showDate = this.settings.fields.includes("date");
-    const showSender = this.settings.fields.includes("sender_name");
-    const showReply = this.settings.fields.includes("reply_to_id");
-    const iso = formatIsoDate(message.date);
-    const stamp = `${iso.slice(0, 10)} ${iso.slice(11, 16)}`;
-
-    const headerParts: string[] = [];
-    if (showSender) {
-      headerParts.push(`**${senderDisplayName(message) ?? "Unknown sender"}**`);
-    }
-    if (showDate) headerParts.push(stamp);
-    const header = headerParts.join(" · ");
-
-    const reply =
-      showReply && message.replyToMsgId !== undefined
-        ? `> Replying to #${message.replyToMsgId}\n`
-        : "";
-    const text = message.message.replace(/\s+$/u, "");
-
-    await this.write(`${header ? `${header}\n` : ""}${reply}${text}\n\n`);
+    await this.write(markdownBlock(message, this.settings.fields));
   }
 }
 
@@ -155,19 +144,25 @@ class ToonWriter implements ExportWriter {
   private batch: OutputRecord[] = [];
   private count = 0;
   private bytesWritten = 0;
+  private tokensWritten = 0;
   private assembled = false;
 
   constructor(
     private readonly settings: ExportSettings,
     private readonly partialPath: string,
+    private readonly counter: TokenCounter,
   ) {
     this.rowsPath = `${partialPath}.rows`;
     this.rawPath = `${partialPath}.raw`;
-    this.fieldNames = ["text", ...settings.fields];
+    this.fieldNames = toonFields(settings.fields);
   }
 
   get bytes(): number {
     return this.bytesWritten;
+  }
+
+  get tokens(): number {
+    return this.tokensWritten;
   }
 
   async open(): Promise<void> {
@@ -179,14 +174,16 @@ class ToonWriter implements ExportWriter {
   }
 
   async writeMessage(message: Api.Message, record: OutputRecord): Promise<void> {
-    const normalized: OutputRecord = { text: record.text ?? message.message };
-    for (const field of this.settings.fields) {
-      normalized[field] = record[field] ?? null;
-    }
+    const normalized = toonNormalized(
+      { ...record, text: record.text ?? message.message },
+      this.settings.fields,
+    );
+    const row = toonRow(normalized, this.settings.fields);
 
     this.batch.push(normalized);
     this.count += 1;
-    this.bytesWritten += Buffer.byteLength(JSON.stringify(normalized));
+    this.bytesWritten += Buffer.byteLength(row);
+    this.tokensWritten += this.counter.count(row);
 
     if (this.batch.length >= 500) await this.flushBatch();
   }
@@ -215,21 +212,15 @@ class ToonWriter implements ExportWriter {
     await this.flushBatch();
     await this.closeRows();
 
-    const meta = {
-      group: this.settings.group.title,
-      scope: topicLabel(this.settings),
-      exported_at: new Date().toISOString(),
-      format_version: 1,
-      message_count: this.count,
-    };
-    const metaText = encode({ meta });
-    const messagesHeader =
-      this.count === 0
-        ? "messages: []"
-        : `messages[${this.count}]{${this.fieldNames.join(",")}}:`;
-    await writeFile(this.rawPath, `${metaText}\n${messagesHeader}\n`, {
-      mode: 0o600,
-    });
+    const header = toonHeader(
+      this.settings,
+      this.count,
+      this.settings.chunkIndex,
+    );
+    this.bytesWritten += Buffer.byteLength(header);
+    this.tokensWritten += this.counter.count(header);
+
+    await writeFile(this.rawPath, header, { mode: 0o600 });
 
     if (this.count > 0) {
       await pipeline(
@@ -273,18 +264,25 @@ class SqliteWriter implements ExportWriter {
   private db: Database.Database | undefined;
   private insertMessage: Database.Statement | undefined;
   private insertFts: Database.Statement | undefined;
+  private insertMeta: Database.Statement | undefined;
   private transaction: ((rows: SqliteRow[]) => void) | undefined;
   private batch: SqliteRow[] = [];
   private count = 0;
   private bytesWritten = 0;
+  private tokensWritten = 0;
 
   constructor(
     private readonly settings: ExportSettings,
     private readonly partialPath: string,
+    private readonly counter: TokenCounter,
   ) {}
 
   get bytes(): number {
     return this.bytesWritten;
+  }
+
+  get tokens(): number {
+    return this.tokensWritten;
   }
 
   async open(): Promise<void> {
@@ -316,6 +314,9 @@ class SqliteWriter implements ExportWriter {
     this.insertFts = db.prepare(`
       INSERT INTO messages_fts (rowid, text, sender_name) VALUES (?, ?, ?)
     `);
+    this.insertMeta = db.prepare(
+      "INSERT OR REPLACE INTO export_meta (key, value) VALUES (?, ?)",
+    );
 
     const insertMessage = this.insertMessage;
     const insertFts = this.insertFts;
@@ -336,7 +337,7 @@ class SqliteWriter implements ExportWriter {
   }
 
   async writeHeader(): Promise<void> {
-    if (!this.db) throw new Error("SQLite writer is not open.");
+    if (!this.db || !this.insertMeta) throw new Error("SQLite writer is not open.");
     const meta: Record<string, string> = {
       group: this.settings.group.title,
       group_id: this.settings.group.id,
@@ -345,12 +346,13 @@ class SqliteWriter implements ExportWriter {
       exported_at: new Date().toISOString(),
       format_version: "1",
       fields: JSON.stringify(this.settings.fields),
+      token_profile: this.settings.chunking.tokenProfile,
+      tokenizer: this.counter.tokenizer,
+      token_estimation: this.counter.accuracy,
+      safety_margin: String(this.settings.chunking.safetyMargin),
     };
-    const insert = this.db.prepare(
-      "INSERT OR REPLACE INTO export_meta (key, value) VALUES (?, ?)",
-    );
     const write = this.db.transaction(() => {
-      for (const [key, value] of Object.entries(meta)) insert.run(key, value);
+      for (const [key, value] of Object.entries(meta)) this.insertMeta!.run(key, value);
     });
     write();
   }
@@ -368,6 +370,7 @@ class SqliteWriter implements ExportWriter {
     this.batch.push(row);
     this.count += 1;
     this.bytesWritten += Buffer.byteLength(JSON.stringify(row));
+    this.tokensWritten += this.counter.count(row.text);
     if (this.batch.length >= 250) this.flush();
   }
 
@@ -378,8 +381,18 @@ class SqliteWriter implements ExportWriter {
     this.transaction(rows);
   }
 
+  private writeTotals(): void {
+    if (!this.db || !this.insertMeta) return;
+    const write = this.db.transaction(() => {
+      this.insertMeta!.run("total_tokens", String(this.tokensWritten));
+      this.insertMeta!.run("message_count", String(this.count));
+    });
+    write();
+  }
+
   async finish(): Promise<void> {
     this.flush();
+    this.writeTotals();
     if (this.db) {
       this.db.pragma("optimize");
       this.db.close();
@@ -390,6 +403,7 @@ class SqliteWriter implements ExportWriter {
   async abort(): Promise<void> {
     try {
       this.flush();
+      this.writeTotals();
     } finally {
       if (this.db) {
         this.db.close();
@@ -402,15 +416,16 @@ class SqliteWriter implements ExportWriter {
 export function createWriter(
   settings: ExportSettings,
   partialPath: string,
+  counter: TokenCounter,
 ): ExportWriter {
   switch (settings.format) {
     case "jsonl":
-      return new JsonlWriter(settings, partialPath);
+      return new JsonlWriter(settings, partialPath, counter);
     case "markdown":
-      return new MarkdownWriter(settings, partialPath);
+      return new MarkdownWriter(settings, partialPath, counter);
     case "toon":
-      return new ToonWriter(settings, partialPath);
+      return new ToonWriter(settings, partialPath, counter);
     case "sqlite":
-      return new SqliteWriter(settings, partialPath);
+      return new SqliteWriter(settings, partialPath, counter);
   }
 }

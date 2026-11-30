@@ -3,13 +3,17 @@ import {
   FIELD_OPTIONS,
   compressionLabel,
   formatOption,
+  formatTokens,
+  tokenProfileLabel,
   type Account,
+  type ChunkingSettings,
   type Compression,
   type ExportFormat,
   type ExportRange,
   type Field,
   type GroupSummary,
 } from "../../core/types.js";
+import { effectiveBudget } from "../../core/tokenizer.js";
 import { Layout } from "../components/Layout.js";
 import { theme } from "../theme.js";
 
@@ -24,6 +28,8 @@ interface ReviewScreenProps {
   overwrite: boolean;
   format: ExportFormat;
   compression: Compression;
+  chunking: ChunkingSettings;
+  chunked: boolean;
   onStart: () => void;
   onBack: () => void;
 }
@@ -55,6 +61,8 @@ export function ReviewScreen({
   overwrite,
   format,
   compression,
+  chunking,
+  chunked,
   onStart,
   onBack,
 }: ReviewScreenProps) {
@@ -63,6 +71,17 @@ export function ReviewScreen({
     format !== "sqlite" && compression !== "none"
       ? ` · ${compressionLabel(compression)}`
       : "";
+  const chunkingText = chunked
+    ? `${formatTokens(chunking.budget)} tokens · ${tokenProfileLabel(
+        chunking.tokenProfile,
+      )} · effective ${formatTokens(
+        effectiveBudget(chunking.budget, chunking.safetyMargin),
+      )} · overlap ${chunking.overlapMessages} · manifest.json`
+    : format === "sqlite"
+      ? `not applied to SQLite · estimate with ${tokenProfileLabel(
+          chunking.tokenProfile,
+        )} in export_meta`
+      : `Off (single file) · estimate with ${tokenProfileLabel(chunking.tokenProfile)}`;
 
   useInput((_input, key) => {
     if (key.return) {
@@ -79,7 +98,10 @@ export function ReviewScreen({
       <Text bold color={theme.accent}>
         Review export
       </Text>
-      <Text dimColor>Nothing has been written yet. Starting creates the output file.</Text>
+      <Text dimColor>
+        Nothing has been written yet. Starting creates the{" "}
+        {chunked ? "output folder and manifest" : "output file"}.
+      </Text>
 
       <Box
         flexDirection="column"
@@ -111,13 +133,23 @@ export function ReviewScreen({
             {compressionText} · {selectedFormat.bestFor}
           </Text>
         </Box>
+        <Box flexDirection="column">
+          <Box>
+            <Text dimColor>Chunking: </Text>
+            <Text>{chunkingText}</Text>
+          </Box>
+        </Box>
         <Box>
-          <Text dimColor>Output: </Text>
+          <Text dimColor>{chunked ? "Folder: " : "Output: "}</Text>
           <Text>{output}</Text>
         </Box>
         {overwrite ? (
           <Box>
-            <Text color={theme.warning}>Existing file will be replaced.</Text>
+            <Text color={theme.warning}>
+              {chunked
+                ? "Existing folder and its contents will be replaced."
+                : "Existing file will be replaced."}
+            </Text>
           </Box>
         ) : null}
       </Box>
