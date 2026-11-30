@@ -32,9 +32,9 @@ export function FieldsScreen({ account, initial, onNext, onBack }: FieldsScreenP
       <Text bold color={theme.accent}>
         Metadata fields
       </Text>
-      <Text dimColor>
-        Message text is always exported. Fields that Telegram does not provide are omitted for that
-        message.
+      <Text dimColor wrap="wrap">
+        Text is always exported. JSONL and TOON omit unavailable fields; SQLite stores them as NULL.
+        Transcript and Markdown show sender, date and reply target only when selected.
       </Text>
 
       <Box marginTop={1}>

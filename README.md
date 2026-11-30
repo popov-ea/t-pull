@@ -106,6 +106,8 @@ Zstandard is applied after the text file is written and reads the complete file 
 | `reply_to_id` | ID of the message this one replies to |
 | `edited_at` | UTC timestamp of the last edit, when edited |
 
+JSONL and TOON include only selected fields and omit unavailable ones. SQLite always creates all columns and stores unselected or unavailable values as `NULL`. Transcript and Markdown render sender, date and reply target only when those fields are selected.
+
 ### Examples
 
 JSONL:

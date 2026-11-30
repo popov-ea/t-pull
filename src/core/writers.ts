@@ -128,27 +128,31 @@ class TranscriptWriter extends TextWriter {
   }
 
   async writeMessage(message: Api.Message): Promise<void> {
+    const showDate = this.settings.fields.includes("date");
+    const showSender = this.settings.fields.includes("sender_name");
+    const showReply = this.settings.fields.includes("reply_to_id");
     const iso = formatIsoDate(message.date);
     const date = iso.slice(0, 10);
     const time = iso.slice(11, 16);
 
-    if (date !== this.previousDate) {
+    if (showDate && date !== this.previousDate) {
       if (this.wroteMessage) await this.write("\n");
       await this.write(`## ${date}\n`);
       this.previousDate = date;
       this.previousSender = undefined;
     }
 
-    const sender = senderDisplayName(message);
-    const showSender = sender !== undefined && sender !== this.previousSender;
-    const senderPart = showSender ? `${sender}: ` : "";
+    const sender = showSender ? senderDisplayName(message) : undefined;
+    const showSenderPrefix = sender !== undefined && sender !== this.previousSender;
+    const senderPart = showSenderPrefix ? `${sender}: ` : "";
     const replyPart =
-      this.settings.fields.includes("reply_to_id") && message.replyToMsgId !== undefined
+      showReply && message.replyToMsgId !== undefined
         ? `↳#${message.replyToMsgId} `
         : "";
+    const timePart = showDate ? `[${time}] ` : "";
     const text = message.message.replace(/\s+$/u, "");
 
-    await this.write(`[${time}] ${senderPart}${replyPart}${text}\n`);
+    await this.write(`${timePart}${senderPart}${replyPart}${text}\n`);
     this.previousSender = sender;
     this.wroteMessage = true;
   }
@@ -166,16 +170,26 @@ class MarkdownWriter extends TextWriter {
   }
 
   async writeMessage(message: Api.Message): Promise<void> {
+    const showDate = this.settings.fields.includes("date");
+    const showSender = this.settings.fields.includes("sender_name");
+    const showReply = this.settings.fields.includes("reply_to_id");
     const iso = formatIsoDate(message.date);
     const stamp = `${iso.slice(0, 10)} ${iso.slice(11, 16)}`;
-    const sender = senderDisplayName(message) ?? "Unknown sender";
+
+    const headerParts: string[] = [];
+    if (showSender) {
+      headerParts.push(`**${senderDisplayName(message) ?? "Unknown sender"}**`);
+    }
+    if (showDate) headerParts.push(stamp);
+    const header = headerParts.join(" · ");
+
     const reply =
-      this.settings.fields.includes("reply_to_id") && message.replyToMsgId !== undefined
+      showReply && message.replyToMsgId !== undefined
         ? `> Replying to #${message.replyToMsgId}\n`
         : "";
     const text = message.message.replace(/\s+$/u, "");
 
-    await this.write(`**${sender}** · ${stamp}\n${reply}${text}\n\n`);
+    await this.write(`${header ? `${header}\n` : ""}${reply}${text}\n\n`);
   }
 }
 
