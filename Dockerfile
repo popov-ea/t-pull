@@ -53,6 +53,7 @@ WORKDIR /app
 # Only runtime files: package metadata, production dependencies and compiled
 # output. Sources, tests, schema files and user exports stay out of the image.
 COPY --from=builder --chown=10001:10001 /app/package.json ./package.json
+COPY --chown=10001:10001 LICENSE ./LICENSE
 COPY --from=builder --chown=10001:10001 /app/node_modules ./node_modules
 COPY --from=builder --chown=10001:10001 /app/dist ./dist
 

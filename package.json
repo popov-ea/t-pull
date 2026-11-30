@@ -3,7 +3,15 @@
   "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Interactive Telegram group exporter",
+  "description": "Export Telegram group chats and forum topics to TOON, JSONL, Markdown or SQLite for LLM, RAG and data workflows. Interactive TUI and scriptable CLI.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/popov-ea/telegram-export.git"
+  },
+  "bugs": {
+    "url": "https://github.com/popov-ea/telegram-export/issues"
+  },
   "exports": {
     ".": {
       "types": "./dist/headless.d.ts",

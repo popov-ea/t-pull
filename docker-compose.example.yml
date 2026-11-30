@@ -14,9 +14,10 @@
 
 services:
   telegram-export:
-    image: ghcr.io/popov-ea/telegram-export:latest
-    # To build locally instead of pulling the published image:
-    # build: .
+    build: .
+    image: telegram-export:local
+    # To use a published GHCR image instead, remove `build: .` and use:
+    # image: ghcr.io/popov-ea/telegram-export:latest
     user: "10001:10001"
     working_dir: /data
     # Pass-through only: if these are unset on the host they stay unset in the
