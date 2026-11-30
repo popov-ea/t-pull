@@ -67,6 +67,21 @@ export function HelpScreen({ account, onBack }: HelpScreenProps) {
       </Box>
 
       <Box flexDirection="column" marginTop={1}>
+        <Text bold>Scriptable CLI</Text>
+        <Text dimColor>
+          For scripts and servers without a terminal, use telegram-export-cli. It shares
+          the same export engine, state database and resume data.
+        </Text>
+        <Text dimColor>
+          telegram-export-cli export --chat &lt;id|@username|title&gt; --output &lt;path&gt;
+        </Text>
+        <Text dimColor>
+          Run telegram-export-cli --help for flags, environment variables and exit codes.
+          Sign in here once before using the CLI.
+        </Text>
+      </Box>
+
+      <Box flexDirection="column" marginTop={1}>
         <Text bold>Privacy</Text>
         <Text dimColor>
           Everything runs locally. The app talks only to Telegram and stores credentials, session

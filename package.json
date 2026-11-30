@@ -5,11 +5,13 @@
   "type": "module",
   "description": "Interactive Telegram group exporter",
   "bin": {
-    "telegram-export": "dist/cli.js"
+    "telegram-export": "dist/cli.js",
+    "telegram-export-cli": "dist/headless.js"
   },
   "scripts": {
     "build": "tsc",
     "start": "node dist/cli.js",
+    "cli": "node dist/headless.js",
     "dev": "tsc --watch",
     "test": "npm run build && node --test test/*.test.mjs",
     "prepare": "npm run build"

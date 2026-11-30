@@ -24,9 +24,11 @@ function printHelp(): void {
     `telegram-export ${readVersion()}\n\n` +
       "Interactive terminal app that exports Telegram group text to JSONL.\n\n" +
       "Usage:\n" +
-      "  telegram-export            start the interactive interface\n" +
-      "  telegram-export --help     show this message\n" +
-      "  telegram-export --version  print the version\n\n" +
+      "  telegram-export              start the interactive interface\n" +
+      "  telegram-export-cli          scriptable export commands\n" +
+      "                               (see telegram-export-cli --help)\n" +
+      "  telegram-export --help       show this message\n" +
+      "  telegram-export --version    print the version\n\n" +
       "Exports are configured inside the app. It must run in a real terminal.\n",
   );
 }

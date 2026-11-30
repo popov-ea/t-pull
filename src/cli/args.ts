@@ -1,0 +1,611 @@
+import { parseArgs } from "node:util";
+import { isValidDateString } from "../core/config.js";
+import {
+  ALL_FIELDS,
+  COMPRESSION_OPTIONS,
+  FORMAT_OPTIONS,
+  THREADING_OPTIONS,
+  TOKEN_PROFILE_OPTIONS,
+  type AppConfig,
+  type ChunkingSettings,
+  type Compression,
+  type ExportFormat,
+  type Field,
+  type ThreadingMode,
+  type TokenProfile,
+} from "../core/types.js";
+
+export const CLI_NAME = "telegram-export-cli";
+
+export class CliUsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CliUsageError";
+  }
+}
+
+export interface ExportArgs {
+  chat: string;
+  output?: string;
+  format?: ExportFormat;
+  fields?: Field[];
+  compression?: Compression;
+  threading?: ThreadingMode;
+  topic?: number;
+  since?: string;
+  until?: string;
+  limit?: number;
+  overwrite: boolean;
+  maxTokens?: number;
+  noChunk: boolean;
+  tokenizer?: TokenProfile;
+  safetyMargin?: number;
+  chunkOverlap?: number;
+  resume: boolean;
+  restart: boolean;
+  jsonLogs: boolean;
+  quiet: boolean;
+}
+
+export type ExportCommand =
+  | { kind: "help" }
+  | { kind: "version" }
+  | { kind: "export"; args: ExportArgs };
+
+export type ListChatsCommand =
+  | { kind: "help" }
+  | { kind: "version" }
+  | { kind: "list"; json: boolean };
+
+export interface ResolvedExportOptions {
+  chat: string;
+  output?: string;
+  format: ExportFormat;
+  fields: Field[];
+  compression: Compression;
+  threading: ThreadingMode;
+  topic: number | null;
+  since?: string;
+  until?: string;
+  limit?: number;
+  overwrite: boolean;
+  chunking: ChunkingSettings;
+  resume: boolean;
+  restart: boolean;
+  jsonLogs: boolean;
+  quiet: boolean;
+  outputDir: string;
+}
+
+type OptionSpec = {
+  type: "string" | "boolean";
+  short?: string;
+};
+
+type RawValues = Record<string, string | boolean | undefined>;
+
+interface ParsedArgs {
+  values: RawValues;
+  positionals: string[];
+}
+
+/**
+ * node:util parseArgs treats a value that starts with a dash as another
+ * option. Telegram group ids are negative, so `--chat -100123` must keep
+ * working; rewriting it to the `--chat=-100123` form is lossless.
+ */
+function normalizeNegativeChatValues(args: readonly string[]): string[] {
+  const normalized: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index];
+    const next = args[index + 1];
+    if (
+      argument === "--chat" &&
+      next !== undefined &&
+      /^-\d+$/.test(next)
+    ) {
+      normalized.push(`--chat=${next}`);
+      index += 1;
+      continue;
+    }
+    normalized.push(argument);
+  }
+  return normalized;
+}
+
+function parseStrict(
+  args: readonly string[],
+  options: Record<string, OptionSpec>,
+): ParsedArgs {
+  try {
+    const parsed = parseArgs({
+      args: normalizeNegativeChatValues(args),
+      strict: true,
+      allowPositionals: true,
+      options,
+    }) as unknown as ParsedArgs;
+    return parsed;
+  } catch (error) {
+    throw new CliUsageError(error instanceof Error ? error.message : String(error));
+  }
+}
+
+function stringValue(values: RawValues, key: string): string | undefined {
+  const value = values[key];
+  return typeof value === "string" ? value : undefined;
+}
+
+function booleanValue(values: RawValues, key: string): boolean {
+  return values[key] === true;
+}
+
+function trimString(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : trimmed;
+}
+
+function invalidInteger(source: string, raw: string, expectation: string): never {
+  throw new CliUsageError(
+    `Invalid ${source}: "${raw}". Expected ${expectation}.`,
+  );
+}
+
+function parseInteger(
+  raw: string,
+  source: string,
+  minimum: number,
+  maximum: number | undefined,
+  expectation: string,
+): number {
+  const value = raw.trim();
+  if (!/^\d+$/.test(value)) return invalidInteger(source, raw, expectation);
+  const parsed = Number(value);
+  if (
+    !Number.isSafeInteger(parsed) ||
+    parsed < minimum ||
+    (maximum !== undefined && parsed > maximum)
+  ) {
+    return invalidInteger(source, raw, expectation);
+  }
+  return parsed;
+}
+
+export function parseFormat(raw: string, source: string): ExportFormat {
+  const value = raw.trim().toLowerCase();
+  const option = FORMAT_OPTIONS.find((candidate) => candidate.key === value);
+  if (!option) {
+    throw new CliUsageError(
+      `Invalid ${source}: "${raw}". Expected one of: ` +
+        `${FORMAT_OPTIONS.map((candidate) => candidate.key).join(", ")}.`,
+    );
+  }
+  return option.key;
+}
+
+export function parseCompression(raw: string, source: string): Compression {
+  const value = raw.trim().toLowerCase();
+  const option = COMPRESSION_OPTIONS.find((candidate) => candidate.key === value);
+  if (!option) {
+    throw new CliUsageError(
+      `Invalid ${source}: "${raw}". Expected one of: ` +
+        `${COMPRESSION_OPTIONS.map((candidate) => candidate.key).join(", ")}.`,
+    );
+  }
+  return option.key;
+}
+
+export function parseThreading(raw: string, source: string): ThreadingMode {
+  const value = raw.trim().toLowerCase();
+  const option = THREADING_OPTIONS.find((candidate) => candidate.key === value);
+  if (!option) {
+    throw new CliUsageError(
+      `Invalid ${source}: "${raw}". Expected one of: ` +
+        `${THREADING_OPTIONS.map((candidate) => candidate.key).join(", ")}.`,
+    );
+  }
+  return option.key;
+}
+
+export function parseTokenProfile(raw: string, source: string): TokenProfile {
+  const value = raw.trim().toLowerCase();
+  const option = TOKEN_PROFILE_OPTIONS.find((candidate) => candidate.key === value);
+  if (!option) {
+    throw new CliUsageError(
+      `Invalid ${source}: "${raw}". Expected one of: ` +
+        `${TOKEN_PROFILE_OPTIONS.map((candidate) => candidate.key).join(", ")}.`,
+    );
+  }
+  return option.key;
+}
+
+export function parseFields(raw: string, source: string): Field[] {
+  const value = raw.trim();
+  if (!value) {
+    throw new CliUsageError(`Invalid ${source}: the value is empty.`);
+  }
+  if (value.toLowerCase() === "all") return [...ALL_FIELDS];
+
+  const selected = new Set<Field>();
+  for (const part of value.split(",")) {
+    const field = part.trim();
+    if (!field) {
+      throw new CliUsageError(
+        `Invalid ${source}: "${raw}" contains an empty field. ` +
+          `Expected "all" or a comma-separated list of: ${ALL_FIELDS.join(", ")}.`,
+      );
+    }
+    if (!ALL_FIELDS.includes(field as Field)) {
+      throw new CliUsageError(
+        `Invalid ${source}: unknown field "${field}". ` +
+          `Expected "all" or a comma-separated list of: ${ALL_FIELDS.join(", ")}.`,
+      );
+    }
+    if (selected.has(field as Field)) {
+      throw new CliUsageError(
+        `Invalid ${source}: duplicate field "${field}".`,
+      );
+    }
+    selected.add(field as Field);
+  }
+  // The TUI always writes fields in the canonical order, so the CLI does too.
+  return ALL_FIELDS.filter((field) => selected.has(field));
+}
+
+export function parseDate(raw: string, source: string): string {
+  const value = raw.trim();
+  if (!isValidDateString(value)) {
+    throw new CliUsageError(
+      `Invalid ${source}: "${raw}". Expected a date in YYYY-MM-DD format.`,
+    );
+  }
+  return value;
+}
+
+const EXPORT_OPTIONS: Record<string, OptionSpec> = {
+  chat: { type: "string" },
+  output: { type: "string" },
+  format: { type: "string" },
+  fields: { type: "string" },
+  compression: { type: "string" },
+  threading: { type: "string" },
+  topic: { type: "string" },
+  since: { type: "string" },
+  until: { type: "string" },
+  limit: { type: "string" },
+  overwrite: { type: "boolean" },
+  "max-tokens": { type: "string" },
+  "no-chunk": { type: "boolean" },
+  tokenizer: { type: "string" },
+  "safety-margin": { type: "string" },
+  "chunk-overlap": { type: "string" },
+  resume: { type: "boolean" },
+  restart: { type: "boolean" },
+  "json-logs": { type: "boolean" },
+  quiet: { type: "boolean" },
+  help: { type: "boolean", short: "h" },
+  version: { type: "boolean", short: "v" },
+};
+
+function parseExportValues(values: RawValues): ExportArgs {
+  const chat = trimString(stringValue(values, "chat"));
+  if (!chat) {
+    throw new CliUsageError(
+      "Missing required option --chat <id|@username|title>.",
+    );
+  }
+
+  const outputValue = stringValue(values, "output");
+  const output =
+    outputValue === undefined ? undefined : trimString(outputValue);
+  if (outputValue !== undefined && !output) {
+    throw new CliUsageError("Invalid --output: the path is empty.");
+  }
+
+  const formatValue = stringValue(values, "format");
+  const format =
+    formatValue === undefined ? undefined : parseFormat(formatValue, "--format");
+
+  const fieldsValue = stringValue(values, "fields");
+  const fields =
+    fieldsValue === undefined ? undefined : parseFields(fieldsValue, "--fields");
+
+  const compressionValue = stringValue(values, "compression");
+  const compression =
+    compressionValue === undefined
+      ? undefined
+      : parseCompression(compressionValue, "--compression");
+
+  const threadingValue = stringValue(values, "threading");
+  const threading =
+    threadingValue === undefined
+      ? undefined
+      : parseThreading(threadingValue, "--threading");
+
+  const topicValue = stringValue(values, "topic");
+  const topic =
+    topicValue === undefined
+      ? undefined
+      : parseInteger(topicValue, "--topic", 1, undefined, "a positive topic id");
+
+  const sinceValue = stringValue(values, "since");
+  const since =
+    sinceValue === undefined ? undefined : parseDate(sinceValue, "--since");
+
+  const untilValue = stringValue(values, "until");
+  const until =
+    untilValue === undefined ? undefined : parseDate(untilValue, "--until");
+
+  if (since !== undefined && until !== undefined && since > until) {
+    throw new CliUsageError(
+      `Invalid range: --since ${since} is after --until ${until}.`,
+    );
+  }
+
+  const limitValue = stringValue(values, "limit");
+  const limit =
+    limitValue === undefined
+      ? undefined
+      : parseInteger(
+          limitValue,
+          "--limit",
+          1,
+          undefined,
+          "a positive whole number of messages",
+        );
+
+  const maxTokensValue = stringValue(values, "max-tokens");
+  const maxTokens =
+    maxTokensValue === undefined
+      ? undefined
+      : parseInteger(
+          maxTokensValue,
+          "--max-tokens",
+          128,
+          undefined,
+          "a whole number of at least 128 tokens",
+        );
+
+  const noChunk = booleanValue(values, "no-chunk");
+  if (maxTokens !== undefined && noChunk) {
+    throw new CliUsageError("--max-tokens and --no-chunk cannot be combined.");
+  }
+
+  const tokenizerValue = stringValue(values, "tokenizer");
+  const tokenizer =
+    tokenizerValue === undefined
+      ? undefined
+      : parseTokenProfile(tokenizerValue, "--tokenizer");
+
+  const marginValue = stringValue(values, "safety-margin");
+  const safetyMargin =
+    marginValue === undefined
+      ? undefined
+      : parseInteger(
+          marginValue,
+          "--safety-margin",
+          0,
+          50,
+          "a whole number between 0 and 50",
+        );
+
+  const overlapValue = stringValue(values, "chunk-overlap");
+  const chunkOverlap =
+    overlapValue === undefined
+      ? undefined
+      : parseInteger(
+          overlapValue,
+          "--chunk-overlap",
+          0,
+          10,
+          "a whole number between 0 and 10",
+        );
+
+  const resume = booleanValue(values, "resume");
+  const restart = booleanValue(values, "restart");
+  if (resume && restart) {
+    throw new CliUsageError("--resume and --restart cannot be combined.");
+  }
+
+  return {
+    chat,
+    output,
+    format,
+    fields,
+    compression,
+    threading,
+    topic,
+    since,
+    until,
+    limit,
+    overwrite: booleanValue(values, "overwrite"),
+    maxTokens,
+    noChunk,
+    tokenizer,
+    safetyMargin,
+    chunkOverlap,
+    resume,
+    restart,
+    jsonLogs: booleanValue(values, "json-logs"),
+    quiet: booleanValue(values, "quiet"),
+  };
+}
+
+export function parseExportCommand(args: readonly string[]): ExportCommand {
+  const { values, positionals } = parseStrict(args, EXPORT_OPTIONS);
+
+  if (booleanValue(values, "help")) return { kind: "help" };
+  if (booleanValue(values, "version")) return { kind: "version" };
+  if (positionals.length > 0) {
+    throw new CliUsageError(`Unexpected argument: ${positionals[0]}`);
+  }
+  return { kind: "export", args: parseExportValues(values) };
+}
+
+export function parseListChatsCommand(args: readonly string[]): ListChatsCommand {
+  const { values, positionals } = parseStrict(args, {
+    json: { type: "boolean" },
+    help: { type: "boolean", short: "h" },
+    version: { type: "boolean", short: "v" },
+  });
+
+  if (booleanValue(values, "help")) return { kind: "help" };
+  if (booleanValue(values, "version")) return { kind: "version" };
+  if (positionals.length > 0) {
+    throw new CliUsageError(`Unexpected argument: ${positionals[0]}`);
+  }
+  return { kind: "list", json: booleanValue(values, "json") };
+}
+
+function readEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const value = env[name];
+  if (value === undefined) return undefined;
+  if (!value.trim()) {
+    throw new CliUsageError(`Invalid value for ${name}: the value is empty.`);
+  }
+  return value;
+}
+
+function envFormat(env: NodeJS.ProcessEnv): ExportFormat | undefined {
+  const raw = readEnv(env, "TELEGRAM_EXPORT_FORMAT");
+  return raw === undefined
+    ? undefined
+    : parseFormat(raw, "TELEGRAM_EXPORT_FORMAT");
+}
+
+function envCompression(env: NodeJS.ProcessEnv): Compression | undefined {
+  const raw = readEnv(env, "TELEGRAM_EXPORT_COMPRESSION");
+  return raw === undefined
+    ? undefined
+    : parseCompression(raw, "TELEGRAM_EXPORT_COMPRESSION");
+}
+
+function envThreading(env: NodeJS.ProcessEnv): ThreadingMode | undefined {
+  const raw = readEnv(env, "TELEGRAM_EXPORT_THREADING");
+  return raw === undefined
+    ? undefined
+    : parseThreading(raw, "TELEGRAM_EXPORT_THREADING");
+}
+
+function envFields(env: NodeJS.ProcessEnv): Field[] | undefined {
+  const raw = readEnv(env, "TELEGRAM_EXPORT_FIELDS");
+  return raw === undefined
+    ? undefined
+    : parseFields(raw, "TELEGRAM_EXPORT_FIELDS");
+}
+
+function envTokenizer(env: NodeJS.ProcessEnv): TokenProfile | undefined {
+  const raw = readEnv(env, "TELEGRAM_EXPORT_TOKENIZER");
+  return raw === undefined
+    ? undefined
+    : parseTokenProfile(raw, "TELEGRAM_EXPORT_TOKENIZER");
+}
+
+function envOutputDir(env: NodeJS.ProcessEnv): string | undefined {
+  return readEnv(env, "TELEGRAM_EXPORT_OUTPUT_DIR");
+}
+
+/**
+ * Applies the documented precedence: flags, then environment, then the config
+ * file, then the built-in defaults already normalized by loadConfig().
+ *
+ * This is deliberately a pure function of its inputs so config profiles can
+ * supply a different base config later without changing the CLI flow.
+ */
+export function resolveExportOptions(
+  args: ExportArgs,
+  config: AppConfig,
+  env: NodeJS.ProcessEnv,
+): ResolvedExportOptions {
+  // Validate every environment value even when a flag overrides it: a broken
+  // environment is a configuration error the caller should see.
+  const fromEnv = {
+    format: envFormat(env),
+    compression: envCompression(env),
+    threading: envThreading(env),
+    fields: envFields(env),
+    tokenizer: envTokenizer(env),
+    outputDir: envOutputDir(env),
+  };
+
+  const format = args.format ?? fromEnv.format ?? config.format;
+  const threading = args.threading ?? fromEnv.threading ?? config.threading;
+  const fields = args.fields ?? fromEnv.fields ?? config.fields;
+
+  // Zstandard is not applied to SQLite. Normalize it to "none" so the state
+  // hash and resume checks match an export configured through the TUI.
+  const requestedCompression =
+    args.compression ?? fromEnv.compression ?? config.compression;
+  const compression: Compression =
+    format === "sqlite" ? "none" : requestedCompression;
+
+  const tokenProfile =
+    args.tokenizer ?? fromEnv.tokenizer ?? config.chunking.tokenProfile;
+
+  const configuredEnabled = args.noChunk
+    ? false
+    : args.maxTokens !== undefined
+      ? true
+      : config.chunking.enabled;
+  // SQLite is never chunked; the TUI stores chunking as disabled for it.
+  const enabled = format === "sqlite" ? false : configuredEnabled;
+
+  const budget = args.maxTokens ?? config.chunking.budget;
+  if (!Number.isSafeInteger(budget) || budget < 128) {
+    throw new CliUsageError(
+      `Invalid configuration: chunking budget must be a whole number of at ` +
+        `least 128 tokens (got ${String(budget)}).`,
+    );
+  }
+  const safetyMargin = args.safetyMargin ?? config.chunking.safetyMargin;
+  if (
+    !Number.isInteger(safetyMargin) ||
+    safetyMargin < 0 ||
+    safetyMargin > 50
+  ) {
+    throw new CliUsageError(
+      `Invalid configuration: chunking safety margin must be between 0 and 50 ` +
+        `(got ${String(safetyMargin)}).`,
+    );
+  }
+  const overlapMessages =
+    args.chunkOverlap ?? config.chunking.overlapMessages;
+  if (
+    !Number.isInteger(overlapMessages) ||
+    overlapMessages < 0 ||
+    overlapMessages > 10
+  ) {
+    throw new CliUsageError(
+      `Invalid configuration: chunk overlap must be between 0 and 10 ` +
+        `(got ${String(overlapMessages)}).`,
+    );
+  }
+
+  const chunking: ChunkingSettings = {
+    enabled,
+    budget,
+    tokenProfile,
+    safetyMargin,
+    overlapMessages,
+  };
+
+  return {
+    chat: args.chat,
+    output: args.output,
+    format,
+    fields: [...fields],
+    compression,
+    threading,
+    topic: args.topic ?? null,
+    since: args.since,
+    until: args.until,
+    limit: args.limit,
+    overwrite: args.overwrite,
+    chunking,
+    resume: args.resume,
+    restart: args.restart,
+    jsonLogs: args.jsonLogs,
+    quiet: args.quiet,
+    outputDir: fromEnv.outputDir ?? config.outputDir,
+  };
+}

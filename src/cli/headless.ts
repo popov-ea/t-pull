@@ -1,0 +1,1201 @@
+import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  defaultOutputPath,
+  expandPath,
+  isDirectory,
+  loadConfig as defaultLoadConfig,
+  loadCredentials as defaultLoadCredentials,
+  pathExists,
+} from "../core/config.js";
+import { describeError } from "../core/errors.js";
+import {
+  ExportFailure,
+  runExport,
+  type ExportRuntime,
+} from "../core/export.js";
+import { formatBytes, formatDuration } from "../core/format.js";
+import {
+  discardResume,
+  findResumePlan,
+  supportsResume,
+  type ResumeLookup,
+} from "../core/resume.js";
+import { TelegramService } from "../core/telegram.js";
+import {
+  formatTokens,
+  outputExtension,
+  type AppConfig,
+  type Compression,
+  type Credentials,
+  type ExportOutcome,
+  type ExportPhase,
+  type ExportProgress,
+  type ExportResult,
+  type ExportSettings,
+  type ExportFormat,
+  type GroupSummary,
+  type HumanError,
+} from "../core/types.js";
+import {
+  CLI_NAME,
+  CliUsageError,
+  parseExportCommand,
+  parseListChatsCommand,
+  resolveExportOptions,
+  type ExportArgs,
+} from "./args.js";
+
+export const EXIT_SUCCESS = 0;
+export const EXIT_CONFIG = 2;
+export const EXIT_AUTH = 3;
+export const EXIT_FLOOD = 4;
+export const EXIT_PARTIAL = 5;
+
+const CREDENTIAL_HINT =
+  "Set TELEGRAM_API_ID and TELEGRAM_API_HASH, or run `telegram-export` " +
+  "once to save credentials.";
+const AUTH_HINT =
+  "Sign in once via `telegram-export` (the TUI), then run this command again.";
+
+export interface CliWriter {
+  write(chunk: string): unknown;
+}
+
+export interface CliDeps {
+  createService?: (credentials: Credentials) => Promise<TelegramService>;
+  loadConfig?: () => Promise<AppConfig>;
+  loadCredentials?: () => Promise<Credentials | null>;
+  stdout?: CliWriter;
+  stderr?: CliWriter;
+  cwd?: string;
+  /** Test hook. Production uses a fresh AbortController per export. */
+  createAbortController?: () => AbortController;
+  /** Test hook for a second SIGINT/SIGTERM. Production exits immediately. */
+  forceExit?: (code: number) => void;
+}
+
+class CliFailure extends Error {
+  constructor(
+    readonly exitCode: number,
+    readonly human: HumanError,
+    readonly partialPath?: string,
+  ) {
+    super(human.message);
+    this.name = "CliFailure";
+  }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function readVersion(): string {
+  try {
+    const raw = readFileSync(
+      new URL("../../package.json", import.meta.url),
+      "utf8",
+    );
+    const parsed = JSON.parse(raw) as { version?: string };
+    return parsed.version ?? "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+
+function helpText(): string {
+  return `\
+${CLI_NAME} ${readVersion()}
+
+Scriptable, no-TTY Telegram group exporter. The interactive interface is
+\`telegram-export\`; both commands share the same export engine, state store
+and resume logic.
+
+Usage:
+  ${CLI_NAME} export --chat <id|@username|title> --output <path> [options]
+  ${CLI_NAME} list-chats [--json]
+  ${CLI_NAME} --help
+  ${CLI_NAME} --version
+
+Commands:
+  export       Export a group to a file or, with chunking, to a folder.
+  list-chats   List groups available to the signed-in account.
+
+Export options:
+  --chat <id|@username|title>  Group to export (required).
+  --output <path>              Output file, or folder when chunking.
+                               Defaults to the config output directory.
+  --format <format>            toon, jsonl, markdown or sqlite.
+  --fields <list>              all, or comma-separated: id,date,sender_id,
+                               sender_name,reply_to_id,edited_at.
+  --compression <mode>         none or zstd. Ignored for sqlite.
+  --threading <mode>           flat, nested or both.
+  --topic <id>                 Forum topic id. 1 is General; default is the
+                               entire group.
+  --since <YYYY-MM-DD>         Inclusive UTC start date.
+  --until <YYYY-MM-DD>         Inclusive UTC end date.
+  --limit <n>                  Stop after a positive number of messages.
+  --overwrite                  Replace an existing final output.
+  --max-tokens <n>             Enable chunking with a token budget of at
+                               least 128. SQLite stays a single file.
+  --no-chunk                   Disable chunking even when config enables it.
+  --tokenizer <profile>        o200k, cl100k, claude, gemini or generic.
+  --safety-margin <0-50>       Chunk budget safety margin percentage.
+  --chunk-overlap <0-10>       Messages repeated between chunks.
+  --resume                     Continue an unfinished single-file JSONL or
+                               SQLite export.
+  --restart                    Discard an unfinished export and start over.
+                               The final output is never deleted.
+  --json-logs                  One JSON object per line on stderr; a final
+                               summary JSON object on stdout.
+  --quiet                      Suppress human progress. Errors are shown.
+  -h, --help                   Show this help.
+  -v, --version                Print the version.
+
+Environment:
+  TELEGRAM_API_ID, TELEGRAM_API_HASH   Telegram API credentials.
+  TELEGRAM_EXPORT_STATE_DB             State database path.
+  TELEGRAM_EXPORT_FORMAT               toon, jsonl, markdown or sqlite.
+  TELEGRAM_EXPORT_THREADING            flat, nested or both.
+  TELEGRAM_EXPORT_COMPRESSION          none or zstd.
+  TELEGRAM_EXPORT_FIELDS               all, or a comma-separated field list.
+  TELEGRAM_EXPORT_TOKENIZER            o200k, cl100k, claude, gemini or generic.
+  TELEGRAM_EXPORT_OUTPUT_DIR           Default output directory.
+
+Flags take precedence over environment variables, which take precedence over
+the config file and built-in defaults.
+
+Exit codes:
+  0  Success, list-chats finished, or --resume found nothing to resume.
+  2  Configuration or usage error: bad flags/env/date/fields/topic, missing
+     credentials, unknown or ambiguous chat, or an output/partial conflict.
+  3  Authentication error: not signed in or a fatal session error.
+  4  Flood wait exhausted: Telegram asked the client to wait longer than the
+     client waits automatically.
+  5  Export failed or was cancelled after it started; the partial output is
+     kept.
+  1  Unexpected crash.
+
+Progress and errors go to stderr. Export data is written only to the output
+path. Run \`telegram-export\` once to sign in; the CLI never prompts. Chunked
+and zstd-compressed exports cannot be resumed.
+`;
+}
+
+function usageHuman(message: string): HumanError {
+  return {
+    message,
+    hint: `Run \`${CLI_NAME} --help\` for usage.`,
+    fatalAuth: false,
+  };
+}
+
+function isFloodWait(human: HumanError): boolean {
+  return /FLOOD_WAIT_\d+/.test(`${human.code ?? ""} ${human.message}`);
+}
+
+function isCredentialError(human: HumanError): boolean {
+  return (
+    human.code === "API_ID_INVALID" ||
+    human.code === "API_HASH_INVALID" ||
+    human.code === "API_ID_PUBLISHED_FLOOD"
+  );
+}
+
+function classifyServiceError(
+  error: unknown,
+  phase: "startup" | "runtime",
+): CliFailure {
+  const human = describeError(error);
+  if (human.fatalAuth) return new CliFailure(EXIT_AUTH, human);
+  if (isFloodWait(human)) return new CliFailure(EXIT_FLOOD, human);
+  if (phase === "startup" && isCredentialError(human)) {
+    return new CliFailure(EXIT_CONFIG, {
+      ...human,
+      hint: CREDENTIAL_HINT,
+    });
+  }
+  return new CliFailure(EXIT_PARTIAL, human);
+}
+
+function humanErrorText(human: HumanError, partialPath?: string): string {
+  let text = `Error: ${human.message}\n`;
+  if (human.code) text += `Code: ${human.code}\n`;
+  if (human.hint) text += `Hint: ${human.hint}\n`;
+  if (partialPath) text += `Partial export kept: ${partialPath}\n`;
+  return text;
+}
+
+type ReporterMode = "human" | "json";
+
+class Reporter {
+  private lastProgressAt = 0;
+  private lastPercent = -1;
+  private lastWritten = -1;
+
+  constructor(
+    private readonly mode: ReporterMode,
+    private readonly quiet: boolean,
+    private readonly stderr: CliWriter,
+  ) {}
+
+  phase(phase: ExportPhase): void {
+    if (this.mode === "json") {
+      this.json({ event: "phase", phase });
+      return;
+    }
+    if (this.quiet) return;
+    this.stderr.write(`${phaseLabel(phase)}\n`);
+  }
+
+  progress(progress: ExportProgress): void {
+    const percent =
+      progress.total !== undefined && progress.total > 0
+        ? Math.floor((progress.written / progress.total) * 100)
+        : undefined;
+
+    if (!this.shouldEmit(progress, percent)) return;
+
+    if (this.mode === "json") {
+      this.json({
+        event: "progress",
+        exported: progress.written,
+        total: progress.total ?? null,
+        bytes: progress.bytes,
+        tokens: progress.tokens ?? null,
+        chunks: progress.chunks ?? null,
+        ...(percent === undefined ? {} : { percent }),
+      });
+      return;
+    }
+
+    if (this.quiet) return;
+    const totalText =
+      progress.total !== undefined ? ` / ~${progress.total}` : "";
+    const percentText = percent === undefined ? "" : ` (${percent}%)`;
+    const chunksText =
+      progress.chunks === undefined ? "" : ` · ${progress.chunks} chunks`;
+    this.stderr.write(
+      `Progress: ${progress.written}${totalText}${percentText} messages · ` +
+        `${formatBytes(progress.bytes)} · ` +
+        `${formatTokens(progress.tokens ?? 0)} tokens${chunksText} · ` +
+        `${formatDuration(progress.elapsedMs)}\n`,
+    );
+  }
+
+  warning(message: string): void {
+    if (this.mode === "json") {
+      this.json({ event: "warning", message });
+      return;
+    }
+    this.stderr.write(`Warning: ${message}\n`);
+  }
+
+  error(human: HumanError, exitCode: number, partialPath?: string): void {
+    if (this.mode === "json") {
+      this.json({
+        event: "error",
+        message: human.message,
+        code: human.code ?? null,
+        hint: human.hint ?? null,
+        exit_code: exitCode,
+        ...(partialPath === undefined ? {} : { partial: partialPath }),
+      });
+      return;
+    }
+    this.stderr.write(humanErrorText(human, partialPath));
+  }
+
+  cancelled(partialPath: string): void {
+    const message = `Export cancelled. The partial output is kept at ${partialPath}.`;
+    if (this.mode === "json") {
+      this.json({
+        event: "cancelled",
+        message,
+        exit_code: EXIT_PARTIAL,
+        partial: partialPath,
+      });
+      return;
+    }
+    this.stderr.write(`${message}\n`);
+  }
+
+  nothingToResume(): void {
+    const message = "No unfinished export found; nothing to resume.";
+    if (this.mode === "json") {
+      this.json({
+        event: "nothing-to-resume",
+        message,
+        exit_code: EXIT_SUCCESS,
+      });
+      return;
+    }
+    this.stderr.write(`${message}\n`);
+  }
+
+  done(result: ExportResult): void {
+    if (this.mode === "json") return;
+    this.stderr.write(
+      `Done: ${result.path} · ${result.count} messages · ` +
+        `${formatBytes(result.bytes)} · ${formatTokens(result.tokens ?? 0)} tokens · ` +
+        `${result.chunks ?? 0} chunks · ${formatDuration(result.durationMs)}\n`,
+    );
+  }
+
+  private shouldEmit(
+    progress: ExportProgress,
+    percent: number | undefined,
+  ): boolean {
+    const now = Date.now();
+    if (this.lastProgressAt === 0) {
+      this.lastProgressAt = now;
+      this.lastPercent = percent ?? -1;
+      this.lastWritten = progress.written;
+      return true;
+    }
+
+    // A repeated checkpoint at the same count is not progress.
+    if (progress.written === this.lastWritten) return false;
+
+    const elapsed = now - this.lastProgressAt;
+    const percentStep =
+      percent !== undefined && this.lastPercent >= 0
+        ? percent - this.lastPercent
+        : 0;
+    const atEnd =
+      progress.total !== undefined &&
+      progress.total > 0 &&
+      progress.written >= progress.total;
+
+    // The 500 ms floor keeps tiny exports from printing once per message while
+    // still honoring "about once a second or every 5 percent".
+    if (elapsed >= 1000 || atEnd || (elapsed >= 500 && percentStep >= 5)) {
+      this.lastProgressAt = now;
+      this.lastPercent = percent ?? -1;
+      this.lastWritten = progress.written;
+      return true;
+    }
+    return false;
+  }
+
+  private json(value: Record<string, unknown>): void {
+    this.stderr.write(
+      `${JSON.stringify({ ts: new Date().toISOString(), ...value })}\n`,
+    );
+  }
+}
+
+function phaseLabel(phase: ExportPhase): string {
+  switch (phase) {
+    case "preparing":
+      return "Preparing output...";
+    case "exporting":
+      return "Exporting messages...";
+    case "finalizing":
+      return "Finalizing output...";
+  }
+}
+
+function candidateList(groups: readonly GroupSummary[]): string {
+  if (groups.length === 0) return "  (no groups are available)";
+  return groups
+    .map((group) => {
+      const flags = [
+        group.archived ? "archived" : undefined,
+        group.isForum ? "forum" : undefined,
+      ].filter(Boolean);
+      return (
+        `  ${group.id}  ${group.title}` +
+        (group.username ? `  @${group.username}` : "") +
+        (flags.length > 0 ? `  [${flags.join(", ")}]` : "")
+      );
+    })
+    .join("\n");
+}
+
+function resolveChat(
+  groups: readonly GroupSummary[],
+  query: string,
+): GroupSummary {
+  const exactId = groups.find((group) => group.id === query);
+  if (exactId) return exactId;
+
+  if (query.startsWith("@")) {
+    const username = query.slice(1).toLowerCase();
+    const matches = groups.filter(
+      (group) => (group.username ?? "").toLowerCase() === username,
+    );
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) {
+      throw new CliUsageError(
+        `Group query "${query}" is ambiguous. Candidates:\n` +
+          candidateList(matches),
+      );
+    }
+  }
+
+  const exactTitles = groups.filter((group) => group.title === query);
+  if (exactTitles.length === 1) return exactTitles[0];
+  if (exactTitles.length > 1) {
+    throw new CliUsageError(
+      `Group query "${query}" is ambiguous. Candidates:\n` +
+        candidateList(exactTitles),
+    );
+  }
+
+  const titleMatches = groups.filter(
+    (group) => group.title.toLowerCase() === query.toLowerCase(),
+  );
+  if (titleMatches.length === 1) return titleMatches[0];
+  if (titleMatches.length > 1) {
+    throw new CliUsageError(
+      `Group query "${query}" is ambiguous. Candidates:\n` +
+        candidateList(titleMatches),
+    );
+  }
+
+  if (groups.length === 0) {
+    throw new CliUsageError(
+      `No group matches "${query}". No groups are available for this account.`,
+    );
+  }
+  throw new CliUsageError(
+    `No group matches "${query}". Candidates:\n${candidateList(groups)}`,
+  );
+}
+
+async function loadConfigOrFail(deps: CliDeps): Promise<AppConfig> {
+  try {
+    return await (deps.loadConfig ?? defaultLoadConfig)();
+  } catch (error) {
+    throw new CliUsageError(
+      `Could not load the configuration: ${errorMessage(error)}`,
+    );
+  }
+}
+
+async function loadCredentialsOrFail(
+  deps: CliDeps,
+): Promise<Credentials | null> {
+  try {
+    return await (deps.loadCredentials ?? defaultLoadCredentials)();
+  } catch (error) {
+    throw new CliUsageError(
+      `Could not load Telegram credentials: ${errorMessage(error)} ` +
+        "Run `telegram-export` once to save them.",
+    );
+  }
+}
+
+function chunkedFor(format: ExportFormat, enabled: boolean): boolean {
+  return enabled && format !== "sqlite";
+}
+
+function isResumableMode(
+  format: ExportFormat,
+  compression: Compression,
+  chunked: boolean,
+): boolean {
+  if (chunked) return false;
+  if (format === "jsonl") return compression === "none";
+  return format === "sqlite";
+}
+
+function partialConflictHint(
+  output: string,
+  format: ExportFormat,
+  compression: Compression,
+  chunked: boolean,
+): string {
+  const partial = `${output}.partial`;
+  if (!isResumableMode(format, compression, chunked)) {
+    return (
+      `A partial export already exists: ${partial}. This export mode ` +
+      "cannot be resumed. Delete or move the partial output before exporting " +
+      "to the same path again."
+    );
+  }
+  return (
+    `A partial export already exists: ${partial}. Pass --resume to continue ` +
+    "it or --restart to discard it and start over."
+  );
+}
+
+function partialHint(
+  output: string,
+  format: ExportFormat,
+  compression: Compression,
+  chunked: boolean,
+): string {
+  const partial = `${output}.partial`;
+  if (!isResumableMode(format, compression, chunked)) {
+    return partialConflictHint(output, format, compression, chunked);
+  }
+  return (
+    `A partial export already exists: ${partial}. No unfinished export is ` +
+    "recorded in the state database for this path. Delete or move the partial " +
+    "output before exporting to the same path again."
+  );
+}
+
+async function preflightFinalOutput(
+  output: string,
+  options: {
+    overwrite: boolean;
+    chunked: boolean;
+  },
+): Promise<void> {
+  if (await pathExists(output)) {
+    if (!options.overwrite) {
+      throw new CliUsageError(
+        `Output already exists: ${output}. Pass --overwrite to replace it.`,
+      );
+    }
+    if (!options.chunked && (await isDirectory(output))) {
+      throw new CliUsageError(
+        `Output path is a directory: ${output}. Choose a file path or enable chunking.`,
+      );
+    }
+  }
+}
+
+async function preflightPartialConflict(
+  output: string,
+  format: ExportFormat,
+  compression: Compression,
+  chunked: boolean,
+): Promise<void> {
+  if (await pathExists(`${output}.partial`)) {
+    throw new CliUsageError(
+      partialConflictHint(output, format, compression, chunked),
+    );
+  }
+}
+
+async function readExportId(
+  output: string,
+  chunked: boolean,
+  format: ExportFormat,
+  fallback?: string,
+): Promise<string | null> {
+  try {
+    if (chunked) {
+      const manifest = JSON.parse(
+        await readFile(join(output, "manifest.json"), "utf8"),
+      ) as { export_id?: unknown };
+      return typeof manifest.export_id === "string"
+        ? manifest.export_id
+        : (fallback ?? null);
+    }
+
+    if (format === "sqlite") {
+      const { default: Database } = await import("better-sqlite3");
+      const db = new Database(output, { readonly: true, fileMustExist: true });
+      try {
+        const row = db
+          .prepare("SELECT value FROM export_meta WHERE key = 'export_id'")
+          .get() as { value?: unknown } | undefined;
+        return typeof row?.value === "string" ? row.value : (fallback ?? null);
+      } finally {
+        db.close();
+      }
+    }
+
+    const meta = JSON.parse(
+      await readFile(`${output}.meta.json`, "utf8"),
+    ) as { export_id?: unknown };
+    return typeof meta.export_id === "string"
+      ? meta.export_id
+      : (fallback ?? null);
+  } catch {
+    return fallback ?? null;
+  }
+}
+
+async function runExportCommand(
+  args: ExportArgs,
+  deps: CliDeps,
+  stdout: CliWriter,
+  stderr: CliWriter,
+  cwd: string,
+): Promise<number> {
+  const reporter = new Reporter(
+    args.jsonLogs ? "json" : "human",
+    args.quiet,
+    stderr,
+  );
+  let service: TelegramService | undefined;
+
+  try {
+    const config = await loadConfigOrFail(deps);
+    const options = resolveExportOptions(args, config, process.env);
+    const chunked = chunkedFor(options.format, options.chunking.enabled);
+
+    const credentials = await loadCredentialsOrFail(deps);
+    if (!credentials) {
+      throw new CliUsageError(
+        `Telegram API credentials are missing. ${CREDENTIAL_HINT}`,
+      );
+    }
+
+    // A path that is already known can fail before a network connection is
+    // made. Default paths need the resolved group title, so they are checked
+    // again after the group is known.
+    if (options.output !== undefined && !options.resume) {
+      const explicitOutput = expandPath(options.output, cwd);
+      await preflightFinalOutput(explicitOutput, {
+        overwrite: options.overwrite,
+        chunked,
+      });
+      // Non-resumable leftovers can fail before opening a connection. A
+      // resumable partial needs the state lookup (and --restart may discard
+      // it), so it is handled after the group is resolved.
+      if (
+        !isResumableMode(options.format, options.compression, chunked)
+      ) {
+        await preflightPartialConflict(
+          explicitOutput,
+          options.format,
+          options.compression,
+          chunked,
+        );
+      }
+    }
+
+    try {
+      service = await (
+        deps.createService ?? TelegramService.create
+      )(credentials);
+    } catch (error) {
+      throw classifyServiceError(error, "startup");
+    }
+
+    let authorized: boolean;
+    try {
+      authorized = await service.isAuthorized();
+    } catch (error) {
+      throw classifyServiceError(error, "runtime");
+    }
+    if (!authorized) {
+      throw new CliFailure(EXIT_AUTH, {
+        message: "Not signed in to Telegram.",
+        hint: AUTH_HINT,
+        fatalAuth: true,
+      });
+    }
+
+    let groups: GroupSummary[];
+    try {
+      groups = await service.groups();
+    } catch (error) {
+      throw classifyServiceError(error, "runtime");
+    }
+
+    let group: GroupSummary;
+    try {
+      group = resolveChat(groups, options.chat);
+    } catch (error) {
+      if (error instanceof CliUsageError) throw error;
+      throw new CliUsageError(`Could not resolve the chat: ${errorMessage(error)}`);
+    }
+
+    let topicId = options.topic;
+    let topicLabel: string;
+    if (topicId === null) {
+      topicLabel = "Entire group";
+    } else if (topicId === 1) {
+      topicLabel = "General";
+    } else {
+      if (!group.isForum) {
+        throw new CliUsageError(
+          `Topic ${topicId} is only available in forum groups; ` +
+            `"${group.title}" is not a forum.`,
+        );
+      }
+      let resolvedLabel: string | undefined;
+      try {
+        if (typeof service.topics === "function") {
+          const topics = await service.topics(group);
+          resolvedLabel = topics.find((topic) => topic.id === topicId)?.title;
+        }
+      } catch {
+        resolvedLabel = undefined;
+      }
+      topicLabel = resolvedLabel ?? `Topic ${topicId}`;
+    }
+
+    const outputDir = expandPath(options.outputDir, cwd);
+    const extension = chunked
+      ? ""
+      : outputExtension(options.format, options.compression);
+    const baseTitle =
+      topicId === null ? group.title : `${topicLabel} - ${group.title}`;
+
+    let output: string;
+    if (options.output !== undefined) {
+      output = expandPath(options.output, cwd);
+    } else {
+      output = defaultOutputPath(baseTitle, outputDir, extension);
+      // defaultOutputPath always adds an extension separator; a chunked export
+      // is a folder and must not keep a trailing dot.
+      if (chunked && output.endsWith(".")) output = output.slice(0, -1);
+    }
+
+    if (!options.resume) {
+      await preflightFinalOutput(output, {
+        overwrite: options.overwrite,
+        chunked,
+      });
+    }
+
+    const settings: ExportSettings = {
+      group,
+      topicId,
+      topicLabel,
+      fields: options.fields,
+      since: options.since,
+      until: options.until,
+      limit: options.limit,
+      output,
+      overwrite: options.overwrite,
+      format: options.format,
+      compression: options.compression,
+      threading: options.threading,
+      chunking: options.chunking,
+    };
+    const resumable = supportsResume(settings);
+    let runtime: ExportRuntime | undefined;
+
+    if (options.resume) {
+      if (!resumable) {
+        const partial = `${output}.partial`;
+        if (!(await pathExists(partial))) {
+          // There is nothing to resume for this mode. Only an existing partial
+          // is a configuration error, as required for chunked/zstd exports.
+          reporter.nothingToResume();
+          return EXIT_SUCCESS;
+        }
+        throw new CliUsageError(
+          "This export cannot be resumed. Only unfinished single-file JSONL " +
+            "exports without compression and SQLite exports can be resumed. " +
+            `Delete or move the partial output (${partial}) before exporting again.`,
+        );
+      }
+
+      let plan: ResumeLookup | null;
+      try {
+        plan = await findResumePlan(settings, output);
+      } catch (error) {
+        throw new CliUsageError(
+          `Could not check the export state database: ${errorMessage(error)}`,
+        );
+      }
+
+      if (!plan) {
+        reporter.nothingToResume();
+        return EXIT_SUCCESS;
+      }
+      if (!plan.available) {
+        for (const warning of plan.warnings) reporter.warning(warning);
+        throw new CliFailure(
+          EXIT_PARTIAL,
+          {
+            message: `The unfinished export cannot be resumed: ${plan.reason}`,
+            fatalAuth: false,
+          },
+          plan.partialPath,
+        );
+      }
+      for (const warning of plan.warnings) reporter.warning(warning);
+      runtime = { resume: plan };
+    } else if (options.restart) {
+      let plan: ResumeLookup | null = null;
+      if (resumable) {
+        try {
+          plan = await findResumePlan(settings, output);
+        } catch (error) {
+          throw new CliUsageError(
+            `Could not check the export state database: ${errorMessage(error)}`,
+          );
+        }
+      }
+      if (plan) {
+        try {
+          await discardResume(plan);
+        } catch (error) {
+          throw new CliUsageError(
+            `Could not discard the unfinished export: ${errorMessage(error)}`,
+          );
+        }
+      }
+      if (await pathExists(`${output}.partial`)) {
+        throw new CliUsageError(
+          partialHint(
+            output,
+            options.format,
+            options.compression,
+            chunked,
+          ),
+        );
+      }
+    } else {
+      let plan: ResumeLookup | null = null;
+      if (resumable) {
+        try {
+          plan = await findResumePlan(settings, output);
+        } catch (error) {
+          throw new CliUsageError(
+            `Could not check the export state database: ${errorMessage(error)}`,
+          );
+        }
+      }
+      if (plan) {
+        throw new CliUsageError(
+          `An unfinished export exists for ${output}. Pass --resume to ` +
+            "continue it or --restart to discard the partial output and start over.",
+        );
+      }
+      if (await pathExists(`${output}.partial`)) {
+        throw new CliUsageError(
+          partialHint(
+            output,
+            options.format,
+            options.compression,
+            chunked,
+          ),
+        );
+      }
+    }
+
+    if (await pathExists(`${output}.partial`)) {
+      // A resume plan may legitimately point at the partial. Other branches
+      // have already rejected leftovers; this is the last safety net.
+      if (!options.resume) {
+        throw new CliUsageError(
+          partialHint(
+            output,
+            options.format,
+            options.compression,
+            chunked,
+          ),
+        );
+      }
+    }
+
+    let estimatedTotal: number | undefined;
+    try {
+      if (typeof service.estimate === "function") {
+        const total = await service.estimate(group, topicId);
+        estimatedTotal =
+          typeof total === "number" && Number.isFinite(total)
+            ? total
+            : undefined;
+      }
+    } catch {
+      estimatedTotal = undefined;
+    }
+
+    const controller =
+      deps.createAbortController?.() ?? new AbortController();
+    const forceExit = deps.forceExit ?? ((code: number) => process.exit(code));
+    let signalCount = 0;
+    const onSignal = (): void => {
+      signalCount += 1;
+      if (signalCount === 1) {
+        controller.abort();
+        return;
+      }
+      forceExit(EXIT_PARTIAL);
+    };
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+
+    let exportStarted = false;
+    let outcome: ExportOutcome;
+    try {
+      outcome = await runExport(
+        service,
+        { ...settings, estimatedTotal },
+        controller.signal,
+        (event) => {
+          if (event.type === "phase") {
+            if (event.phase === "exporting") exportStarted = true;
+            reporter.phase(event.phase);
+          } else {
+            reporter.progress(event.progress);
+          }
+        },
+        runtime,
+      );
+    } catch (error) {
+      if (error instanceof ExportFailure) {
+        const human = describeError(error);
+        const exitCode = human.fatalAuth
+          ? EXIT_AUTH
+          : isFloodWait(human)
+            ? EXIT_FLOOD
+            : exportStarted
+              ? EXIT_PARTIAL
+              : EXIT_CONFIG;
+        throw new CliFailure(exitCode, human, error.partialPath);
+      }
+      throw classifyServiceError(error, "runtime");
+    } finally {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+    }
+
+    if (outcome.status === "cancelled") {
+      reporter.cancelled(outcome.partialPath);
+      return EXIT_PARTIAL;
+    }
+
+    if (outcome.status === "error") {
+      const exitCode = outcome.error.fatalAuth
+        ? EXIT_AUTH
+        : isFloodWait(outcome.error)
+          ? EXIT_FLOOD
+          : EXIT_PARTIAL;
+      throw new CliFailure(exitCode, outcome.error, outcome.partialPath);
+    }
+
+    const exportId = await readExportId(
+      outcome.result.path,
+      chunked,
+      options.format,
+      runtime?.resume?.exportId,
+    );
+
+    if (options.jsonLogs) {
+      stdout.write(
+        `${JSON.stringify({
+          status: "done",
+          output: outcome.result.path,
+          format: options.format,
+          messages: outcome.result.count,
+          bytes: outcome.result.bytes,
+          tokens: outcome.result.tokens ?? 0,
+          chunks: outcome.result.chunks ?? 0,
+          export_id: exportId,
+        })}\n`,
+      );
+    } else {
+      reporter.done(outcome.result);
+    }
+
+    return EXIT_SUCCESS;
+  } catch (error) {
+    if (error instanceof CliUsageError) {
+      reporter.error(usageHuman(error.message), EXIT_CONFIG);
+      return EXIT_CONFIG;
+    }
+    if (error instanceof CliFailure) {
+      reporter.error(error.human, error.exitCode, error.partialPath);
+      return error.exitCode;
+    }
+    const human = describeError(error);
+    reporter.error(human, service === undefined ? EXIT_CONFIG : EXIT_PARTIAL);
+    return service === undefined ? EXIT_CONFIG : EXIT_PARTIAL;
+  } finally {
+    if (service) {
+      try {
+        await service.close();
+      } catch {
+        // Closing never changes the export outcome.
+      }
+    }
+  }
+}
+
+function formatGroupTable(groups: readonly GroupSummary[]): string {
+  if (groups.length === 0) return "No groups found.\n";
+  const rows = groups.map((group) => ({
+    id: group.id,
+    title: group.title,
+    username: group.username ? `@${group.username}` : "",
+    flags: [
+      group.archived ? "archived" : undefined,
+      group.isForum ? "forum" : undefined,
+    ]
+      .filter(Boolean)
+      .join(","),
+  }));
+  const idWidth = Math.max(2, ...rows.map((row) => row.id.length));
+  const titleWidth = Math.max(5, ...rows.map((row) => row.title.length));
+  const usernameWidth = Math.max(
+    8,
+    ...rows.map((row) => row.username.length),
+  );
+  const header =
+    `${"ID".padEnd(idWidth)}  ${"TITLE".padEnd(titleWidth)}  ` +
+    `${"USERNAME".padEnd(usernameWidth)}  FLAGS\n`;
+  const body = rows
+    .map(
+      (row) =>
+        `${row.id.padEnd(idWidth)}  ${row.title.padEnd(titleWidth)}  ` +
+        `${row.username.padEnd(usernameWidth)}  ${row.flags}`,
+    )
+    .join("\n");
+  return `${header}${body}\n`;
+}
+
+async function runListChatsCommand(
+  json: boolean,
+  deps: CliDeps,
+  stdout: CliWriter,
+  stderr: CliWriter,
+): Promise<number> {
+  let service: TelegramService | undefined;
+  try {
+    const credentials = await loadCredentialsOrFail(deps);
+    if (!credentials) {
+      throw new CliUsageError(
+        `Telegram API credentials are missing. ${CREDENTIAL_HINT}`,
+      );
+    }
+
+    try {
+      service = await (
+        deps.createService ?? TelegramService.create
+      )(credentials);
+    } catch (error) {
+      throw classifyServiceError(error, "startup");
+    }
+
+    let authorized: boolean;
+    try {
+      authorized = await service.isAuthorized();
+    } catch (error) {
+      throw classifyServiceError(error, "runtime");
+    }
+    if (!authorized) {
+      throw new CliFailure(EXIT_AUTH, {
+        message: "Not signed in to Telegram.",
+        hint: AUTH_HINT,
+        fatalAuth: true,
+      });
+    }
+
+    let groups: GroupSummary[];
+    try {
+      groups = await service.groups();
+    } catch (error) {
+      throw classifyServiceError(error, "runtime");
+    }
+
+    if (json) {
+      stdout.write(
+        `${JSON.stringify(
+          groups.map((group) => ({
+            id: group.id,
+            title: group.title,
+            username: group.username ?? null,
+            archived: group.archived,
+            is_forum: group.isForum,
+          })),
+          null,
+          2,
+        )}\n`,
+      );
+    } else {
+      // Stdout is reserved for machine-readable output. The human table goes
+      // to stderr, like progress and diagnostics.
+      stderr.write(formatGroupTable(groups));
+    }
+    return EXIT_SUCCESS;
+  } catch (error) {
+    if (error instanceof CliUsageError) {
+      stderr.write(humanErrorText(usageHuman(error.message)));
+      return EXIT_CONFIG;
+    }
+    if (error instanceof CliFailure) {
+      stderr.write(humanErrorText(error.human, error.partialPath));
+      return error.exitCode;
+    }
+    const human = describeError(error);
+    stderr.write(humanErrorText(human));
+    return service === undefined ? EXIT_CONFIG : EXIT_PARTIAL;
+  } finally {
+    if (service) {
+      try {
+        await service.close();
+      } catch {
+        // Closing never changes the command outcome.
+      }
+    }
+  }
+}
+
+/**
+ * Runs the headless CLI and returns a stable exit code. The caller (the
+ * dist/headless.js wrapper) maps it to process.exitCode.
+ */
+export async function runCli(
+  argv: readonly string[],
+  deps: CliDeps = {},
+): Promise<number> {
+  const stdout = deps.stdout ?? process.stdout;
+  const stderr = deps.stderr ?? process.stderr;
+  const cwd = deps.cwd ?? process.cwd();
+
+  try {
+    const [command, ...rest] = argv;
+
+    if (command === undefined) {
+      stderr.write(helpText());
+      return EXIT_CONFIG;
+    }
+    if (command === "--help" || command === "-h") {
+      stdout.write(helpText());
+      return EXIT_SUCCESS;
+    }
+    if (command === "--version" || command === "-v") {
+      stdout.write(`${readVersion()}\n`);
+      return EXIT_SUCCESS;
+    }
+
+    if (command === "export") {
+      const parsed = parseExportCommand(rest);
+      if (parsed.kind === "help") {
+        stdout.write(helpText());
+        return EXIT_SUCCESS;
+      }
+      if (parsed.kind === "version") {
+        stdout.write(`${readVersion()}\n`);
+        return EXIT_SUCCESS;
+      }
+      return await runExportCommand(parsed.args, deps, stdout, stderr, cwd);
+    }
+
+    if (command === "list-chats") {
+      const parsed = parseListChatsCommand(rest);
+      if (parsed.kind === "help") {
+        stdout.write(helpText());
+        return EXIT_SUCCESS;
+      }
+      if (parsed.kind === "version") {
+        stdout.write(`${readVersion()}\n`);
+        return EXIT_SUCCESS;
+      }
+      return await runListChatsCommand(parsed.json, deps, stdout, stderr);
+    }
+
+    throw new CliUsageError(
+      `Unknown command: ${command}. Expected "export" or "list-chats".`,
+    );
+  } catch (error) {
+    if (error instanceof CliUsageError) {
+      const reporter = new Reporter(
+        argv.includes("--json-logs") ? "json" : "human",
+        false,
+        stderr,
+      );
+      reporter.error(usageHuman(error.message), EXIT_CONFIG);
+      return EXIT_CONFIG;
+    }
+    const message = errorMessage(error);
+    stderr.write(`Unexpected error: ${message}\n`);
+    return 1;
+  }
+}

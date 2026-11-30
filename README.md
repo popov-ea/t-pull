@@ -1,8 +1,8 @@
 # telegram-export
 
-An interactive terminal app that exports the text of a Telegram group to TOON (default), JSONL, Markdown or SQLite, suitable for further processing with an LLM. It signs in with your own Telegram account through [teleproto](https://www.npmjs.com/package/teleproto), the maintained fork of GramJS.
+A Telegram group exporter with an interactive terminal app and a scriptable headless CLI. It exports text to TOON (default), JSONL, Markdown or SQLite, suitable for further processing with an LLM, and signs in with your own Telegram account through [teleproto](https://www.npmjs.com/package/teleproto), the maintained fork of GramJS.
 
-The app is TUI-only: there are no export commands or flags. Everything is configured on screen. The interface is in English.
+`telegram-export` is the interactive TUI. `telegram-export-cli` is a no-TTY command-line interface that shares the same export engine, state database and resume data. Both are in English.
 
 ## Requirements
 
@@ -19,13 +19,17 @@ npm run build
 npm start
 ```
 
-`npm start` runs `node dist/cli.js`. The app must run in a real terminal; it refuses to start when stdin or stdout is not a TTY.
+`npm start` runs `node dist/cli.js`. The TUI must run in a real terminal; it refuses to start when stdin or stdout is not a TTY.
 
 `better-sqlite3` is a native module. If you switch Node versions, run `npm install` again so it matches the active Node version.
 
 ```bash
 node dist/cli.js --help
 node dist/cli.js --version
+
+node dist/headless.js --help
+node dist/headless.js --version
+npm run cli -- export --chat "Release planning" --output ./release-planning.jsonl --format jsonl
 ```
 
 ## First run
@@ -63,6 +67,102 @@ Home → Group → Topic (forums only) → Fields → Range → Format → Threa
 - **Output** sets the file or folder path; the extension follows the selected format. `~` expands to your home directory, and missing folders are created. If the path already exists, the app asks before replacing it.
 - **Review** shows the full configuration. Nothing is written until you press Enter.
 - **Running** shows progress and can be cancelled with Esc or Ctrl+C.
+
+## Headless CLI
+
+`telegram-export-cli` runs without a TTY and is intended for scripts, cron jobs and servers. It never prompts for a phone number or code: sign in once with `telegram-export`, then reuse the saved session and credentials.
+
+```bash
+telegram-export-cli export --chat <id|@username|title> --output <path> [options]
+telegram-export-cli list-chats [--json]
+telegram-export-cli --help
+telegram-export-cli --version
+```
+
+With the npm script, put `--` before the command flags:
+
+```bash
+npm run cli -- export --chat "Release planning" --output ./release-planning.jsonl --format jsonl
+npm run cli -- list-chats --json
+```
+
+`--chat` accepts an exact Telegram group id (including negative ids such as `-1001234567890`), an `@username`, or a group title. Resolution tries an exact id, then an exact `@username`, then an exact title, then a unique case-insensitive title match. A missing or ambiguous query exits with code 2 and prints the candidates.
+
+`list-chats --json` prints the array on stdout. Without `--json`, the human-readable table goes to stderr, keeping stdout reserved for machine-readable output.
+
+### Export options
+
+| Option | Meaning |
+|---|---|
+| `--chat <id\|@username\|title>` | Group to export. Required. |
+| `--output <path>` | Output file, or folder when chunking. `~` expands to your home directory. Defaults to the configured output directory plus a slug and date. |
+| `--format <format>` | `toon`, `jsonl`, `markdown` or `sqlite`. |
+| `--fields <list>` | `all`, or a comma-separated list of `id`, `date`, `sender_id`, `sender_name`, `reply_to_id`, `edited_at`. |
+| `--compression <mode>` | `none` or `zstd`. Ignored for SQLite. |
+| `--threading <mode>` | `flat`, `nested` or `both`. |
+| `--topic <id>` | Forum topic id. `1` is General; the default is the entire group. Topic ids above 1 are rejected on groups without topics. |
+| `--since <YYYY-MM-DD>` | Inclusive UTC start date. |
+| `--until <YYYY-MM-DD>` | Inclusive UTC end date. |
+| `--limit <n>` | Stop after a positive number of messages. |
+| `--overwrite` | Replace an existing final output. |
+| `--max-tokens <n>` | Enable chunking with a token budget of at least 128. SQLite stays a single file. |
+| `--no-chunk` | Disable chunking even when the config file enables it. |
+| `--tokenizer <profile>` | `o200k`, `cl100k`, `claude`, `gemini` or `generic`. |
+| `--safety-margin <0-50>` | Chunk budget safety margin percentage. |
+| `--chunk-overlap <0-10>` | Messages repeated between chunks. |
+| `--resume` | Continue an unfinished single-file JSONL or SQLite export. |
+| `--restart` | Discard an unfinished export and start over. The final output is never deleted. |
+| `--json-logs` | Machine-readable progress on stderr and a final summary object on stdout. |
+| `--quiet` | Suppress human progress; errors are always printed. |
+
+Defaults come from the config file written by the TUI. The precedence is flags, then environment variables, then the config file, then built-in defaults. The CLI does not read or write config profiles.
+
+### Environment
+
+| Variable | Meaning |
+|---|---|
+| `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Telegram API credentials. They override `credentials.json`. |
+| `TELEGRAM_EXPORT_STATE_DB` | State database path. The CLI and TUI share this state. |
+| `TELEGRAM_EXPORT_FORMAT` | `toon`, `jsonl`, `markdown` or `sqlite`. |
+| `TELEGRAM_EXPORT_THREADING` | `flat`, `nested` or `both`. |
+| `TELEGRAM_EXPORT_COMPRESSION` | `none` or `zstd`. |
+| `TELEGRAM_EXPORT_FIELDS` | `all`, or a comma-separated field list. |
+| `TELEGRAM_EXPORT_TOKENIZER` | `o200k`, `cl100k`, `claude`, `gemini` or `generic`. |
+| `TELEGRAM_EXPORT_OUTPUT_DIR` | Default output directory. |
+
+Invalid environment values are configuration errors and name the variable in the message.
+
+### Progress, logs and stdout
+
+Export data is always written to the output file or folder. Human progress, phase messages and the final summary go to stderr. The summary line includes the path, message count, bytes, tokens and chunks.
+
+With `--json-logs`, every stderr line is a standalone JSON object with an ISO timestamp and an `event` field (`phase`, `progress`, `warning`, `error`, `cancelled` or `nothing-to-resume`). On success, stdout contains exactly one JSON object:
+
+```json
+{"status":"done","output":"/exports/release.jsonl","format":"jsonl","messages":1200,"bytes":1234567,"tokens":345678,"chunks":0,"export_id":"…"}
+```
+
+On error or cancellation, stdout stays empty and the error or cancellation event is written to stderr. `--quiet` suppresses human progress, but errors are still shown.
+
+### Resume and partial files
+
+Single-file JSONL exports without compression and SQLite exports can be resumed. Chunked and zstd-compressed exports cannot be resumed; if their partial output exists, the CLI exits with code 2 and asks you to delete or move it.
+
+- `--resume` continues an unfinished export. If nothing is unfinished it prints `No unfinished export found; nothing to resume.` and exits 0.
+- `--restart` abandons an unfinished export and starts over. It never deletes the final output, so `--overwrite` is still required when the final path exists.
+- Without either flag, an existing unfinished export is a configuration error.
+- `SIGINT` and `SIGTERM` abort a running export. `runExport` records the cancellation, the partial output is kept, and the CLI exits 5. A second signal may force the process to exit.
+
+### Exit codes
+
+| Code | Meaning |
+|---:|---|
+| 0 | Success, `list-chats` finished, or `--resume` found nothing to resume. |
+| 2 | Configuration or usage error: bad flags, environment, date, fields or topic; missing credentials; unknown or ambiguous chat; output or partial conflict. |
+| 3 | Authentication error: not signed in, or a fatal session error. Sign in once with `telegram-export`. |
+| 4 | Flood wait exhausted: Telegram asked the client to wait longer than it waits automatically. The partial output is kept. |
+| 5 | The export failed or was cancelled after it started. The partial output is kept. |
+| 1 | Unexpected crash, not a normal CLI failure. |
 
 ## Keyboard
 
@@ -400,4 +500,4 @@ Only messages accessible to the signed-in account through Telegram's history API
 
 Exports can contain personal or confidential data. Secure the files, respect participant privacy, and consider your obligations before uploading them to an LLM provider. Large exports may exceed a model's context window; use token chunking to split them. Semantic summarization is outside this tool.
 
-Run `npm test` for the tokenizer, chunking and threading tests. A live export requires your own Telegram account and credentials.
+Run `npm test` for the tokenizer, chunking, threading, resume and headless CLI tests. The CLI tests use a mocked Telegram client and temporary state databases; they do not open network connections. A live export requires your own Telegram account and credentials.
