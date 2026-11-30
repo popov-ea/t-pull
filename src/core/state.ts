@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import type { Api } from "teleproto";
 import { CONFIG_DIR } from "./config.js";
+import type { PresetName } from "./presets.js";
 import type { RedactionIdMode, RedactionMode } from "./redaction.js";
 import { OUTPUT_SCHEMA_VERSION, STATE_SCHEMA_VERSION } from "./schema.js";
 import {
@@ -54,6 +55,10 @@ export interface CreateExportInput {
   mediaMode?: "none" | "photos" | "all";
   mediaFiles?: number;
   mediaBytes?: number;
+  /** Structured extraction preset used by this run. */
+  preset?: PresetName | "none";
+  /** Hash of the effective preset rules; null when no preset is selected. */
+  presetRulesHash?: string | null;
   schemaVersion?: number;
   startedAt?: string;
 }
@@ -80,6 +85,8 @@ export interface ExportStateRecord {
   readonly mediaMode: "none" | "photos" | "all";
   readonly mediaFiles: number;
   readonly mediaBytes: number;
+  readonly preset: PresetName | "none";
+  readonly presetRulesHash: string | null;
   readonly schemaVersion: number;
   readonly status: StateExportStatus;
   readonly startedAt: string;
@@ -159,6 +166,22 @@ export interface SettingsHashInput {
     maxBytes: number;
     dir?: string | null;
   } | null;
+  /**
+   * Structured extraction preset. It changes the output meaning completely,
+   * so it is part of the export identity only when selected.
+   */
+  preset?: { name: string; rulesHash: string } | null;
+  /**
+   * Formatter plugin. It defines the output format and may change the bytes,
+   * so it is part of the export identity only when selected. Only the options
+   * hash is used; options themselves may contain secrets.
+   */
+  plugin?: {
+    name: string;
+    apiVersion: number;
+    optionsHash: string;
+    moduleHash?: string | null;
+  } | null;
 }
 
 export interface ContentHashInput {
@@ -192,6 +215,8 @@ interface ExportRow {
   media_mode: string;
   media_files: number;
   media_bytes: number;
+  preset: string;
+  preset_rules_hash: string | null;
   schema_version: number;
   status: string;
   started_at: string;
@@ -258,6 +283,28 @@ export function hashSettings(settings: SettingsHashInput): string {
       types: [...new Set(settings.media.types)].sort(),
       max_bytes: settings.media.maxBytes,
       dir: settings.media.dir ?? null,
+    };
+  }
+  // A preset replaces the output with an extracted dataset. It participates in
+  // the identity only when selected, so historical and non-preset hashes stay
+  // unchanged.
+  if (settings.preset) {
+    canonical.preset = {
+      name: settings.preset.name,
+      rules_hash: settings.preset.rulesHash,
+    };
+  }
+  // A formatter plugin replaces the output writer. The plugin name, API
+  // version and options hash identify it; options are never hashed directly
+  // and never persisted.
+  if (settings.plugin) {
+    canonical.plugin = {
+      name: settings.plugin.name,
+      api_version: settings.plugin.apiVersion,
+      options_hash: settings.plugin.optionsHash,
+      ...(settings.plugin.moduleHash
+        ? { module_hash: settings.plugin.moduleHash }
+        : {}),
     };
   }
   return sha256(JSON.stringify(canonical));
@@ -367,6 +414,8 @@ export class StateStore {
           media_mode TEXT NOT NULL DEFAULT 'none',
           media_files INTEGER NOT NULL DEFAULT 0,
           media_bytes INTEGER NOT NULL DEFAULT 0,
+          preset TEXT NOT NULL DEFAULT 'none',
+          preset_rules_hash TEXT,
           schema_version INTEGER NOT NULL,
           status TEXT NOT NULL CHECK (
             status IN ('running', 'complete', 'cancelled', 'failed', 'abandoned')
@@ -415,12 +464,13 @@ export class StateStore {
   /**
    * v1 -> v2 adds incremental-export bookkeeping; v2 -> v3 adds profile
    * provenance; v3 -> v4 adds redaction provenance; v4 -> v5 adds media
-   * provenance. Older databases take all steps in one transaction. Existing
-   * rows are preserved; legacy rows get mode 'full', an unknown first date, no
-   * profile, redaction none and media none/0.
+   * provenance; v5 -> v6 adds preset provenance. Older databases take all
+   * steps in one transaction. Existing rows are preserved; legacy rows get
+   * mode 'full', an unknown first date, no profile, redaction none, media
+   * none/0 and no preset.
    */
   private migrateSchema(fromVersion: number): void {
-    if (fromVersion < 1 || fromVersion > 4) {
+    if (fromVersion < 1 || fromVersion >= STATE_SCHEMA_VERSION) {
       throw new Error(
         `State database schema version ${fromVersion} cannot be migrated to ` +
           `${STATE_SCHEMA_VERSION}: ${this.path}`,
@@ -465,6 +515,8 @@ export class StateStore {
       addColumn("media_mode", "media_mode TEXT NOT NULL DEFAULT 'none'");
       addColumn("media_files", "media_files INTEGER NOT NULL DEFAULT 0");
       addColumn("media_bytes", "media_bytes INTEGER NOT NULL DEFAULT 0");
+      addColumn("preset", "preset TEXT NOT NULL DEFAULT 'none'");
+      addColumn("preset_rules_hash", "preset_rules_hash TEXT");
 
       this.db.pragma(`user_version = ${STATE_SCHEMA_VERSION}`);
     });
@@ -480,13 +532,13 @@ export class StateStore {
         export_id, chat_id, chat_title, topic_id, output_path, format, threading,
         compression, chunking_enabled, field_set_hash, settings_hash, mode,
         profile_name, profile_hash, redaction, redact_ids, redactions_hash,
-        media_mode, media_files, media_bytes,
+        media_mode, media_files, media_bytes, preset, preset_rules_hash,
         schema_version, status, started_at, updated_at
       ) VALUES (
         @exportId, @chatId, @chatTitle, @topicId, @outputPath, @format, @threading,
         @compression, @chunkingEnabled, @fieldSetHash, @settingsHash, @mode,
         @profileName, @profileHash, @redaction, @redactIds, @redactionsHash,
-        @mediaMode, @mediaFiles, @mediaBytes,
+        @mediaMode, @mediaFiles, @mediaBytes, @preset, @presetRulesHash,
         @schemaVersion, 'running', @startedAt, @startedAt
       )
     `);
@@ -512,6 +564,8 @@ export class StateStore {
       mediaMode: input.mediaMode ?? "none",
       mediaFiles: input.mediaFiles ?? 0,
       mediaBytes: input.mediaBytes ?? 0,
+      preset: input.preset ?? "none",
+      presetRulesHash: input.presetRulesHash ?? null,
       schemaVersion,
       startedAt,
     });
@@ -860,6 +914,8 @@ export class StateStore {
       mediaMode: (row.media_mode as "none" | "photos" | "all" | undefined) ?? "none",
       mediaFiles: row.media_files ?? 0,
       mediaBytes: row.media_bytes ?? 0,
+      preset: (row.preset as PresetName | "none" | undefined) ?? "none",
+      presetRulesHash: row.preset_rules_hash ?? null,
       schemaVersion: row.schema_version,
       status: row.status as StateExportStatus,
       startedAt: row.started_at,

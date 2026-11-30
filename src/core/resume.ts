@@ -18,6 +18,9 @@ import type { ExportSettings, OutputRecord } from "./types.js";
 // rewriting existing content: JSONL and SQLite. Chunked and compressed JSONL
 // exports have different completion semantics and remain out of scope.
 export function supportsResume(settings: ExportSettings): boolean {
+  if (settings.preset || settings.plugin || settings.format === "plugin") {
+    return false;
+  }
   if (settings.chunking.enabled) return false;
   if (settings.format === "jsonl") return settings.compression === "none";
   return settings.format === "sqlite";
@@ -25,6 +28,8 @@ export function supportsResume(settings: ExportSettings): boolean {
 
 export function supportsJsonlResume(settings: ExportSettings): boolean {
   return (
+    settings.preset === undefined &&
+    settings.plugin === undefined &&
     settings.format === "jsonl" &&
     settings.compression === "none" &&
     !settings.chunking.enabled
@@ -32,7 +37,12 @@ export function supportsJsonlResume(settings: ExportSettings): boolean {
 }
 
 export function supportsSqliteResume(settings: ExportSettings): boolean {
-  return settings.format === "sqlite" && !settings.chunking.enabled;
+  return (
+    settings.preset === undefined &&
+    settings.plugin === undefined &&
+    settings.format === "sqlite" &&
+    !settings.chunking.enabled
+  );
 }
 
 /** Whether an existing plan can continue the export described by settings. */

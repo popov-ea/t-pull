@@ -121,6 +121,10 @@
         "resume": {
           "type": "boolean"
         },
+        "fast": {
+          "type": "boolean",
+          "description": "Opt-in fast fetch: an MTProto takeout session where possible plus bounded parallel range requests. Full text exports only: cannot be combined with resume, incremental or media. The TUI blocks fast profiles; the CLI applies them."
+        },
         "quiet": {
           "type": "boolean"
         },
@@ -162,7 +166,36 @@
           "type": "string",
           "minLength": 1,
           "description": "Media directory. Defaults to a sibling named <output>.media. Relative paths resolve against the current directory; ~ expands to the home directory."
+        },
+        "preset": {
+          "enum": ["none", "qa", "decisions", "action-items"],
+          "description": "Structured extraction preset. Preset exports are single-file JSONL; the TUI applies the selection on its Preset screen, and the CLI supports presets with --preset."
+        },
+        "preset_rules": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Preset rules override file. Relative paths resolve against the current directory; ~ expands to the home directory. Requires preset to be qa, decisions or action-items."
+        },
+        "formatter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["module"],
+          "description": "Formatter plugin. Runs local code with full trust; CLI-only in the TUI. Forces format plugin, all fields, nested threading, compression none and chunking off.",
+          "properties": {
+            "module": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Package name, relative path or absolute path of the plugin module. Relative paths and ~ resolve against the current directory."
+            },
+            "options": {
+              "type": "object",
+              "description": "JSON options passed to create(). May contain secrets; only a canonical SHA-256 hash is stored in the state database and sidecar."
+            }
+          }
         }
+      },
+      "dependentRequired": {
+        "preset_rules": ["preset"]
       },
       "allOf": [
         {
@@ -186,6 +219,71 @@
                 "const": true
               }
             }
+          }
+        },
+        {
+          "if": {
+            "required": ["preset"],
+            "properties": {
+              "preset": {
+                "enum": ["qa", "decisions", "action-items"]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "format": {
+                "const": "jsonl"
+              },
+              "chunking": {
+                "const": false
+              },
+              "incremental": {
+                "const": false
+              },
+              "resume": {
+                "const": false
+              }
+            },
+            "not": {
+              "required": ["max_tokens"]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["formatter"]
+          },
+          "then": {
+            "properties": {
+              "compression": {
+                "const": "none"
+              },
+              "chunking": {
+                "const": false
+              },
+              "incremental": {
+                "const": false
+              },
+              "resume": {
+                "const": false
+              },
+              "preset": {
+                "const": "none"
+              }
+            },
+            "allOf": [
+              {
+                "not": {
+                  "required": ["format"]
+                }
+              },
+              {
+                "not": {
+                  "required": ["max_tokens"]
+                }
+              }
+            ]
           }
         }
       ]

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import {
   defaultOutputPath,
   expandPath,
@@ -35,6 +35,10 @@ import {
   type ResumeLookup,
 } from "../core/resume.js";
 import {
+  loadFormatterPlugin,
+  type LoadedFormatterPlugin,
+} from "../core/plugins.js";
+import {
   emptyProfilesFile,
   loadProfilesFile,
   ProfileError,
@@ -52,6 +56,7 @@ import {
   type RedactionSettings,
   type Redactor,
 } from "../core/redaction.js";
+import { StateStore } from "../core/state.js";
 import { TelegramService } from "../core/telegram.js";
 import {
   formatTokens,
@@ -77,6 +82,11 @@ import {
   resolveExportOptions,
   type ExportArgs,
 } from "./args.js";
+import {
+  parsePushCommand,
+  pushHelpText,
+  runPushCommand,
+} from "./push.js";
 
 export const EXIT_SUCCESS = 0;
 export const EXIT_CONFIG = 2;
@@ -101,6 +111,8 @@ export interface CliDeps {
   stdout?: CliWriter;
   stderr?: CliWriter;
   cwd?: string;
+  /** Test hook. Production uses process.env. */
+  env?: NodeJS.ProcessEnv;
   /** Test hook. Production uses a fresh AbortController per export. */
   createAbortController?: () => AbortController;
   /** Test hook for a second SIGINT/SIGTERM. Production exits immediately. */
@@ -146,6 +158,8 @@ and resume logic.
 Usage:
   ${CLI_NAME} export --chat <id|@username|title> --output <path> [options]
   ${CLI_NAME} export --profile <name> [--profiles <path>] [options]
+  ${CLI_NAME} push --input <path> --collection <name> \\
+    --embeddings openai|ollama|none [options]
   ${CLI_NAME} list-chats [--json]
   ${CLI_NAME} list-profiles [--json] [--profiles <path>]
   ${CLI_NAME} --help
@@ -153,6 +167,7 @@ Usage:
 
 Commands:
   export         Export a group to a file or, with chunking, to a folder.
+  push           Push an existing JSONL or SQLite export to Qdrant.
   list-chats     List groups available to the signed-in account.
   list-profiles  List named export profiles from the profiles file.
 
@@ -188,6 +203,12 @@ Export options:
                                single-file output. Requires the same chat,
                                settings and output path. Not available for
                                chunked or zstd-compressed exports.
+  --fast                       Opt-in fast fetch: an MTProto takeout session
+                               where possible plus bounded parallel range
+                               requests. Text-only full exports only: resume,
+                               incremental and media are rejected. The output
+                               is identical to a normal export. May hit
+                               account limits; no speed guarantee.
   --json-logs                  One JSON object per line on stderr; a final
                                summary JSON object on stdout.
   --quiet                      Suppress human progress. Errors are shown.
@@ -219,6 +240,21 @@ Export options:
   --profiles <path>            Profiles file path. Requires --profile for
                                export. Defaults to
                                ~/.config/telegram-export/profiles.json.
+  --preset <name>              none, qa, decisions or action-items. Replaces
+                               the normal export with a JSONL dataset: a header
+                               line with the system prompt, then one item per
+                               extraction. Single file only; resume,
+                               incremental and chunking are not supported.
+  --preset-rules <path>        Preset rules override JSON. Missing file uses
+                               the built-in English/Russian cues. Defaults to
+                               ~/.config/telegram-export/presets.json.
+  --formatter <module>         Custom formatter plugin module: package name,
+                               relative path or absolute path. The plugin
+                               defines the output format. CLI-only; the TUI
+                               cannot apply plugin profiles.
+  --formatter-options <json>   JSON options passed to the plugin. May contain
+                               secrets: the exporter stores only a SHA-256
+                               hash, never the options.
   -h, --help                   Show this help.
   -v, --version                Print the version.
 
@@ -239,6 +275,27 @@ Environment:
   TELEGRAM_EXPORT_MEDIA_TYPES          Comma-separated media type list.
   TELEGRAM_EXPORT_MEDIA_MAX_SIZE       Maximum declared media size in bytes.
   TELEGRAM_EXPORT_MEDIA_DIR            Media directory path.
+  TELEGRAM_EXPORT_PRESET               none, qa, decisions or action-items.
+  TELEGRAM_EXPORT_PRESET_RULES         Preset rules override file path.
+  TELEGRAM_EXPORT_FORMATTER            Formatter plugin module.
+  TELEGRAM_EXPORT_FORMATTER_OPTIONS    JSON options for the formatter plugin.
+  TELEGRAM_EXPORT_FAST                 1/true enables the opt-in fast fetch.
+
+Presets are deterministic and offline. A preset forces JSONL, all fields,
+nested threading and no chunking; compression none or zstd is allowed. The
+output path must end with .jsonl (or .jsonl.zst). Resume, incremental and
+--max-tokens are rejected with exit 2. --restart discards an unfinished preset
+output. The interactive app selects presets on its Preset screen.
+
+Formatter plugins are loaded with full trust: they run arbitrary local code in
+the exporter process. The v1 contract is the telegram-export/formatter
+subpath. Plugin output is a single-file text format: all fields, nested
+threading, compression none, and no chunking, resume or incremental mode. The
+output path is required because there is no default extension. --preset,
+--format, --compression zstd, --max-tokens, --resume and --incremental are
+rejected with exit 2 before connecting; --restart discards a partial. State
+and the .meta.json sidecar store the plugin module, name, API version and
+option/module hashes only, never the options.
 
 Redaction is best-effort and always warns: it may miss PII, especially names
 first seen in later messages. The map contains original values, is written
@@ -256,18 +313,39 @@ a hidden .media-index.json. Downloads are resumable through <name>.part and
 deduplicated by file identity. A text-only export started without --media is
 byte-identical to earlier versions.
 
+Fast mode (--fast or TELEGRAM_EXPORT_FAST=1) is an opt-in fetch strategy for
+full text exports. It opens an MTProto takeout session where possible and
+fetches contiguous id ranges in parallel, deduplicates by id and sorts
+ascending before the normal formatter pipeline. If a takeout session is
+unavailable it warns and continues without one. The same settings produce
+identical output; fast mode does not change the settings hash. It rejects
+resume, incremental mode and media, may hit account limits, and cannot be
+selected in the TUI (fast profiles are CLI-only). There is no speed guarantee;
+live benchmarks need your own credentials.
+
+Push reads an existing JSONL or SQLite export and writes one Qdrant point per
+message. It never reads Telegram and never touches the TUI, credentials or the
+state database. Point ids are deterministic per chat and message, and a rerun
+embeds only messages whose content hash is new or changed. Push accepts only
+single files (no chunk folders, TOON, Markdown or .zst) and does no token
+chunking: long messages go to the embedding provider as-is. Deletions are not
+detected, so points for removed source messages remain; --recreate rebuilds
+the collection. Run \`${CLI_NAME} push --help\` for flags and environment.
+
 Exit codes:
-  0  Success, list-chats finished, --resume found nothing to resume, or an
-     incremental export found nothing new.
+  0  Success, list-chats finished, --resume found nothing to resume, an
+     incremental export found nothing new, or a push completed with nothing
+     to do.
   2  Configuration or usage error: bad flags/env/date/fields/topic, bad or
-     missing profiles, an invalid or unwritable redaction map, missing
-     credentials, unknown or ambiguous chat, an output/partial conflict, or an
-     incremental base that is missing or cannot be verified.
+     missing profiles, bad preset rules, an invalid or unwritable redaction
+     map, missing credentials, unknown or ambiguous chat, an output/partial
+     conflict, an incremental base that is missing or cannot be verified, or
+     a push input/configuration/collection-size mismatch.
   3  Authentication error: not signed in or a fatal session error.
   4  Flood wait exhausted: Telegram asked the client to wait longer than the
      client waits automatically.
   5  Export failed or was cancelled after it started; the partial output is
-     kept.
+     kept. For push: embedding or Qdrant failure after processing started.
   1  Unexpected crash.
 
 Progress and errors go to stderr. Export data is written only to the output
@@ -441,7 +519,7 @@ class Reporter {
     this.stderr.write(`${message}\n`);
   }
 
-  done(result: ExportResult, redacted = false): void {
+  done(result: ExportResult, redacted = false, presetName?: string): void {
     if (this.mode === "json") return;
     const addedText =
       result.mode === "incremental" && result.added !== undefined
@@ -452,10 +530,13 @@ class Reporter {
         ? ""
         : ` · ${result.mediaFiles} media files · ` +
           `${formatBytes(result.mediaBytes ?? 0)}`;
+    const presetText = presetName ? ` · preset ${presetName}` : "";
+    const pluginText = result.pluginName ? ` · plugin ${result.pluginName}` : "";
+    const fastText = result.fast ? " · fast" : "";
     this.stderr.write(
       `Done: ${result.path} · ${result.count} messages${addedText} · ` +
         `${formatBytes(result.bytes)} · ${formatTokens(result.tokens ?? 0)} tokens · ` +
-        `${result.chunks ?? 0} chunks${mediaText} · ` +
+        `${result.chunks ?? 0} chunks${mediaText}${presetText}${pluginText}${fastText} · ` +
         `${formatDuration(result.durationMs)}` +
         `${redacted ? " · redacted" : ""}\n`,
     );
@@ -508,6 +589,8 @@ function phaseLabel(phase: ExportPhase): string {
   switch (phase) {
     case "preparing":
       return "Preparing output...";
+    case "fetching":
+      return "Fetching messages (fast mode)...";
     case "exporting":
       return "Exporting messages...";
     case "finalizing":
@@ -629,24 +712,65 @@ function chunkedFor(format: ExportFormat, enabled: boolean): boolean {
   return enabled && format !== "sqlite";
 }
 
+function presetOutputSuffix(compression: Compression): string {
+  return compression === "zstd" ? ".jsonl.zst" : ".jsonl";
+}
+
+function assertPresetOutputPath(
+  output: string,
+  compression: Compression,
+): void {
+  const suffix = presetOutputSuffix(compression);
+  if (!output.endsWith(suffix)) {
+    throw new CliUsageError(
+      `Preset exports produce JSONL: the output path must end with ${suffix} ` +
+        `(got ${output}).`,
+    );
+  }
+}
+
+/**
+ * `--restart` discards preset or plugin leftovers. Those exports are never
+ * resumable, so no resume plan is involved; running state rows for the same
+ * output are abandoned so the history does not keep a zombie export.
+ */
+async function discardSingleFilePartial(output: string): Promise<void> {
+  for (const path of [
+    `${output}.partial`,
+    `${output}.partial.raw`,
+    `${output}.partial.rows`,
+  ]) {
+    await rm(path, { force: true, recursive: true });
+  }
+  if (!(await pathExists(output))) {
+    await rm(`${output}.meta.json`, { force: true });
+  }
+  const store = new StateStore();
+  try {
+    for (const row of store.listIncompleteExports()) {
+      if (resolve(row.outputPath) === resolve(output)) {
+        store.abandonExport(row.exportId);
+      }
+    }
+  } finally {
+    store.close();
+  }
+}
+
 function isResumableMode(
   format: ExportFormat,
   compression: Compression,
   chunked: boolean,
 ): boolean {
   if (chunked) return false;
+  if (format === "plugin") return false;
   if (format === "jsonl") return compression === "none";
   return format === "sqlite";
 }
 
-function partialConflictHint(
-  output: string,
-  format: ExportFormat,
-  compression: Compression,
-  chunked: boolean,
-): string {
+function partialConflictHint(output: string, resumable: boolean): string {
   const partial = `${output}.partial`;
-  if (!isResumableMode(format, compression, chunked)) {
+  if (!resumable) {
     return (
       `A partial export already exists: ${partial}. This export mode ` +
       "cannot be resumed. Delete or move the partial output before exporting " +
@@ -659,15 +783,10 @@ function partialConflictHint(
   );
 }
 
-function partialHint(
-  output: string,
-  format: ExportFormat,
-  compression: Compression,
-  chunked: boolean,
-): string {
+function partialHint(output: string, resumable: boolean): string {
   const partial = `${output}.partial`;
-  if (!isResumableMode(format, compression, chunked)) {
-    return partialConflictHint(output, format, compression, chunked);
+  if (!resumable) {
+    return partialConflictHint(output, false);
   }
   return (
     `A partial export already exists: ${partial}. No unfinished export is ` +
@@ -699,14 +818,10 @@ async function preflightFinalOutput(
 
 async function preflightPartialConflict(
   output: string,
-  format: ExportFormat,
-  compression: Compression,
-  chunked: boolean,
+  resumable: boolean,
 ): Promise<void> {
   if (await pathExists(`${output}.partial`)) {
-    throw new CliUsageError(
-      partialConflictHint(output, format, compression, chunked),
-    );
+    throw new CliUsageError(partialConflictHint(output, resumable));
   }
 }
 
@@ -765,6 +880,7 @@ async function runExportCommand(
     stderr,
   );
   let service: TelegramService | undefined;
+  let pluginSelected = false;
 
   try {
     const resolvedProfile = await loadResolvedProfile(args, cwd);
@@ -778,9 +894,46 @@ async function runExportCommand(
     }
 
     const config = await loadConfigOrFail(deps);
-    const options = resolveExportOptions(args, config, process.env, profile);
+    const options = resolveExportOptions(
+      args,
+      config,
+      process.env,
+      profile,
+      cwd,
+    );
+    pluginSelected = options.formatter !== undefined;
+    let loadedPlugin: LoadedFormatterPlugin | undefined;
+    if (options.formatter) {
+      // A plugin defines an arbitrary format, so there is no default
+      // extension: the output must be explicit and must not be a directory.
+      if (options.output === undefined) {
+        throw new CliUsageError(
+          "Formatter plugin exports require an explicit output path: the " +
+            "plugin defines its own format and there is no default extension. " +
+            "Pass --output or set output in the profile.",
+        );
+      }
+      const explicitOutput = expandPath(options.output, cwd);
+      if (await isDirectory(explicitOutput)) {
+        throw new CliUsageError(
+          `Output path is a directory: ${explicitOutput}. Formatter plugin ` +
+            "exports are single files; choose a file path.",
+        );
+      }
+      try {
+        loadedPlugin = await loadFormatterPlugin(options.formatter, cwd);
+      } catch (error) {
+        throw new CliUsageError(errorMessage(error));
+      }
+    }
     const chunked = chunkedFor(options.format, options.chunking.enabled);
     const mediaEnabled = isMediaEnabled(options.media);
+    // Preset and plugin outputs are never resumable; a partial conflict must
+    // say so.
+    const resumableMode =
+      options.preset === undefined && options.formatter === undefined
+        ? isResumableMode(options.format, options.compression, chunked)
+        : false;
 
     // An explicit media directory can be validated before any network work.
     // The default sibling depends on the output path and is prepared by
@@ -842,22 +995,18 @@ async function runExportCommand(
     }
     if (options.output !== undefined && !options.resume && !options.incremental) {
       const explicitOutput = expandPath(options.output, cwd);
+      if (options.preset) {
+        assertPresetOutputPath(explicitOutput, options.compression);
+      }
       await preflightFinalOutput(explicitOutput, {
         overwrite: options.overwrite,
         chunked,
       });
       // Non-resumable leftovers can fail before opening a connection. A
-      // resumable partial needs the state lookup (and --restart may discard
-      // it), so it is handled after the group is resolved.
-      if (
-        !isResumableMode(options.format, options.compression, chunked)
-      ) {
-        await preflightPartialConflict(
-          explicitOutput,
-          options.format,
-          options.compression,
-          chunked,
-        );
+      // resumable partial needs the state lookup, and --restart may discard a
+      // preset partial, so those are handled after the group is resolved.
+      if (!resumableMode && !options.restart) {
+        await preflightPartialConflict(explicitOutput, resumableMode);
       }
     }
 
@@ -939,6 +1088,9 @@ async function runExportCommand(
       // is a folder and must not keep a trailing dot.
       if (chunked && output.endsWith(".")) output = output.slice(0, -1);
     }
+    if (options.preset) {
+      assertPresetOutputPath(output, options.compression);
+    }
 
     if (!options.resume && !options.incremental) {
       await preflightFinalOutput(output, {
@@ -977,6 +1129,8 @@ async function runExportCommand(
       chunking: options.chunking,
       ...(redactionEnabled ? { redaction: redactionSettings } : {}),
       ...(mediaSettings ? { media: mediaSettings } : {}),
+      ...(options.preset ? { preset: options.preset } : {}),
+      ...(loadedPlugin ? { plugin: loadedPlugin.settings } : {}),
     };
     const resumable = supportsResume(settings);
     let runtime: ExportRuntime | undefined;
@@ -1041,6 +1195,15 @@ async function runExportCommand(
       for (const warning of plan.warnings) reporter.warning(warning);
       runtime = { resume: plan };
     } else if (options.restart) {
+      if (options.preset || options.formatter) {
+        try {
+          await discardSingleFilePartial(output);
+        } catch (error) {
+          throw new CliUsageError(
+            `Could not discard the unfinished export: ${errorMessage(error)}`,
+          );
+        }
+      }
       let plan: ResumeLookup | null = null;
       if (resumable) {
         try {
@@ -1061,14 +1224,7 @@ async function runExportCommand(
         }
       }
       if (await pathExists(`${output}.partial`)) {
-        throw new CliUsageError(
-          partialHint(
-            output,
-            options.format,
-            options.compression,
-            chunked,
-          ),
-        );
+        throw new CliUsageError(partialHint(output, resumable));
       }
     } else {
       let plan: ResumeLookup | null = null;
@@ -1088,14 +1244,7 @@ async function runExportCommand(
         );
       }
       if (await pathExists(`${output}.partial`)) {
-        throw new CliUsageError(
-          partialHint(
-            output,
-            options.format,
-            options.compression,
-            chunked,
-          ),
-        );
+        throw new CliUsageError(partialHint(output, resumable));
       }
     }
 
@@ -1103,14 +1252,7 @@ async function runExportCommand(
       // A resume plan may legitimately point at the partial. Other branches
       // have already rejected leftovers; this is the last safety net.
       if (!options.resume && !options.incremental) {
-        throw new CliUsageError(
-          partialHint(
-            output,
-            options.format,
-            options.compression,
-            chunked,
-          ),
-        );
+        throw new CliUsageError(partialHint(output, resumable));
       }
     }
 
@@ -1149,11 +1291,13 @@ async function runExportCommand(
     // Provenance is attached to every run mode, including resume, incremental
     // and --restart, without changing resume/incremental matching.
     const exportRuntime: ExportRuntime | undefined =
-      runtime || options.profile || redactor
+      runtime || options.profile || redactor || loadedPlugin || options.fast
         ? {
             ...runtime,
             ...(options.profile ? { profile: options.profile } : {}),
             ...(redactor ? { redactor } : {}),
+            ...(loadedPlugin ? { plugin: loadedPlugin } : {}),
+            ...(options.fast ? { fast: true } : {}),
           }
         : undefined;
     try {
@@ -1163,8 +1307,14 @@ async function runExportCommand(
         controller.signal,
         (event) => {
           if (event.type === "phase") {
-            if (event.phase === "exporting") exportStarted = true;
+            // A fast fetch runs before the writer opens; a takeout, flood or
+            // fetch failure after this point is still "started" for exit 5.
+            if (event.phase === "exporting" || event.phase === "fetching") {
+              exportStarted = true;
+            }
             reporter.phase(event.phase);
+          } else if (event.type === "warning") {
+            reporter.warning(event.message);
           } else {
             reporter.progress(event.progress);
           }
@@ -1174,11 +1324,16 @@ async function runExportCommand(
     } catch (error) {
       if (error instanceof ExportFailure) {
         const human = describeError(error);
+        // A formatter plugin owns its partial output once its writer opened,
+        // even when create()/init() failed before the first batch. Keep the
+        // standard partial-failure exit code for those runs.
+        const started =
+          exportStarted || (pluginSelected && error.partialPath !== undefined);
         const exitCode = human.fatalAuth
           ? EXIT_AUTH
           : isFloodWait(human)
             ? EXIT_FLOOD
-            : exportStarted
+            : started
               ? EXIT_PARTIAL
               : EXIT_CONFIG;
         throw new CliFailure(exitCode, human, error.partialPath);
@@ -1236,6 +1391,7 @@ async function runExportCommand(
           mode: outcome.result.mode ?? (options.incremental ? "incremental" : "full"),
           added: outcome.result.added ?? outcome.result.count,
           skipped_edits: outcome.result.skippedEdits ?? 0,
+          ...(outcome.result.fast ? { fast: true } : {}),
           ...(mediaSettings
             ? {
                 media: {
@@ -1263,10 +1419,32 @@ async function runExportCommand(
                 profile_hash: options.profile.hash,
               }
             : {}),
+          ...(options.preset
+            ? {
+                preset: {
+                  name: options.preset.name,
+                  rules_hash: options.preset.rulesHash,
+                },
+              }
+            : {}),
+          ...(loadedPlugin
+            ? {
+                plugin: {
+                  name: loadedPlugin.settings.name,
+                  module: loadedPlugin.settings.module,
+                  api_version: loadedPlugin.settings.apiVersion,
+                  options_hash: loadedPlugin.settings.optionsHash,
+                },
+              }
+            : {}),
         })}\n`,
       );
     } else if (!nothingNew) {
-      reporter.done(outcome.result, redactionEnabled);
+      reporter.done(
+        outcome.result,
+        redactionEnabled,
+        options.preset?.name,
+      );
     }
 
     return EXIT_SUCCESS;
@@ -1331,12 +1509,16 @@ interface ProfileListRow {
   output: string | null;
   format: string | null;
   mode: string;
+  fast: boolean;
   redaction: string;
   redact_ids: string;
   media: string;
   media_types: string[];
   media_max_size: number;
   media_dir: string | null;
+  preset: string;
+  preset_rules: string | null;
+  formatter: string | null;
   hash: string;
 }
 
@@ -1347,17 +1529,24 @@ function formatProfileTable(rows: readonly ProfileListRow[]): string {
     chat: Math.max(4, ...rows.map((row) => (row.chat ?? "-").length)),
     format: Math.max(6, ...rows.map((row) => (row.format ?? "-").length)),
     mode: Math.max(4, ...rows.map((row) => row.mode.length)),
+    fast: 4,
     redaction: Math.max(
       9,
       ...rows.map((row) => row.redaction.length),
     ),
     media: Math.max(5, ...rows.map((row) => row.media.length)),
+    formatter: Math.max(
+      9,
+      ...rows.map((row) => (row.formatter ?? "-").length),
+    ),
   };
   const header =
     `${"NAME".padEnd(widths.name)}  ${"CHAT".padEnd(widths.chat)}  ` +
     `${"FORMAT".padEnd(widths.format)}  ${"MODE".padEnd(widths.mode)}  ` +
+    `${"FAST".padEnd(widths.fast)}  ` +
     `${"REDACTION".padEnd(widths.redaction)}  ` +
-    `${"MEDIA".padEnd(widths.media)}  OUTPUT\n`;
+    `${"MEDIA".padEnd(widths.media)}  ` +
+    `${"FORMATTER".padEnd(widths.formatter)}  OUTPUT\n`;
   const body = rows
     .map(
       (row) =>
@@ -1365,8 +1554,10 @@ function formatProfileTable(rows: readonly ProfileListRow[]): string {
         `${(row.chat ?? "-").padEnd(widths.chat)}  ` +
         `${(row.format ?? "-").padEnd(widths.format)}  ` +
         `${row.mode.padEnd(widths.mode)}  ` +
+        `${(row.fast ? "yes" : "-").padEnd(widths.fast)}  ` +
         `${row.redaction.padEnd(widths.redaction)}  ` +
-        `${row.media.padEnd(widths.media)}  ${row.output ?? "-"}`,
+        `${row.media.padEnd(widths.media)}  ` +
+        `${(row.formatter ?? "-").padEnd(widths.formatter)}  ${row.output ?? "-"}`,
     )
     .join("\n");
   return `${header}${body}\n`;
@@ -1494,6 +1685,7 @@ async function runListProfilesCommand(
             : profile.resume === true
               ? "resume"
               : "full",
+        fast: profile.fast === true,
         redaction:
           profile.redact === undefined || profile.redact === "none"
             ? "none"
@@ -1506,6 +1698,9 @@ async function runListProfilesCommand(
         ),
         media_max_size: profile.mediaMaxSize ?? DEFAULT_MEDIA_MAX_BYTES,
         media_dir: profile.mediaDir ?? null,
+        preset: profile.preset ?? "none",
+        preset_rules: profile.presetRules ?? null,
+        formatter: profile.formatter?.module ?? null,
         hash: profileHash(profile),
       }));
 
@@ -1557,6 +1752,22 @@ export async function runCli(
       return EXIT_SUCCESS;
     }
 
+    if (command === "push") {
+      const parsed = parsePushCommand(rest);
+      if (parsed.kind === "help") {
+        stdout.write(pushHelpText());
+        return EXIT_SUCCESS;
+      }
+      if (parsed.kind === "version") {
+        stdout.write(`${readVersion()}\n`);
+        return EXIT_SUCCESS;
+      }
+      return await runPushCommand(parsed.args, stdout, stderr, {
+        cwd,
+        ...(deps.env === undefined ? {} : { env: deps.env }),
+      });
+    }
+
     if (command === "export") {
       const parsed = parseExportCommand(rest);
       if (parsed.kind === "help") {
@@ -1603,8 +1814,8 @@ export async function runCli(
     }
 
     throw new CliUsageError(
-      `Unknown command: ${command}. Expected "export", "list-chats" or ` +
-        `"list-profiles".`,
+      `Unknown command: ${command}. Expected "export", "push", "list-chats" ` +
+        `or "list-profiles".`,
     );
   } catch (error) {
     if (error instanceof CliUsageError) {

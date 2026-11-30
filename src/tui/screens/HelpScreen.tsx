@@ -40,6 +40,25 @@ export function HelpScreen({ account, onBack }: HelpScreenProps) {
       </Box>
 
       <Box flexDirection="column" marginTop={1}>
+        <Text bold>Presets</Text>
+        <Text dimColor>
+          After Group and Topic choose None, QA pairs, Decisions or Action items. None
+          keeps the normal export. A preset replaces it with one JSONL dataset: a header
+          with a system prompt, then one item per extraction.
+        </Text>
+        <Text dimColor>
+          Presets force all fields and nested threading, ignore Format and Threading, skip
+          Fields, Format, Threading, Chunking and Mode, and cannot be chunked, resumed or
+          extended incrementally. Range, Privacy, Output and Media still apply.
+          Compression is None or Zstandard.
+        </Text>
+        <Text dimColor>
+          The screen shows the effective rules path; override cues in that JSON file.
+          Profiles can select a preset and its rules file.
+        </Text>
+      </Box>
+
+      <Box flexDirection="column" marginTop={1}>
         <Text bold>What gets exported</Text>
         <Text dimColor>
           Text and captions. Without media, messages with no text are skipped.

@@ -39,6 +39,9 @@ export function chunkHeaderReserve(
       return counter.count(toonHeader(settings, 1, 1)) + 32;
     case "sqlite":
       return 0;
+    case "plugin":
+      // Plugin output is never chunked. The value keeps the switch exhaustive.
+      return 0;
   }
 }
 
@@ -75,6 +78,9 @@ export function messageCost(
       return counter.count(
         typeof record.text === "string" ? record.text : message.message,
       );
+    case "plugin":
+      // Plugin output is never chunked. The value keeps the switch exhaustive.
+      return 0;
   }
 }
 

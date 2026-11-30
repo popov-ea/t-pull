@@ -14,6 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { Api } from "teleproto";
 import { ChunkedWriter } from "./chunk-writer.js";
 import { pathExists } from "./config.js";
+import { fetchMessagesFast, FAST_MODE_WARNING } from "./fast.js";
 import { formatIsoDate, formatMessage, isGeneralTopicMessage } from "./format.js";
 import {
   createFormatter,
@@ -38,6 +39,12 @@ import {
   type Redactor,
 } from "./redaction.js";
 import {
+  loadFormatterPlugin,
+  pluginProvenance,
+  type LoadedFormatterPlugin,
+  type PluginSettings,
+} from "./plugins.js";
+import {
   loadJsonlThreadSeedsFromPath,
   loadSqliteThreadSeeds,
   loadSqliteThreadSeedsFromPath,
@@ -60,6 +67,7 @@ import { ThreadIndex } from "./threading.js";
 import { createTokenCounter, type TokenCounter } from "./tokenizer.js";
 import {
   DEFAULT_THREADING,
+  ALL_FIELDS,
   type Compression,
   type ExportEvent,
   type ExportFormat,
@@ -70,6 +78,7 @@ import {
   type PartialKind,
   type ThreadingMode,
 } from "./types.js";
+import type { PresetName } from "./presets.js";
 
 export class ExportFailure extends Error {
   constructor(
@@ -111,6 +120,19 @@ export interface ExportRuntime {
    * one from settings, after the output path is known; tests may inject one.
    */
   media?: MediaDownloader;
+  /**
+   * Validated formatter plugin. The CLI preloads it before connecting; direct
+   * callers may omit it and runExport loads settings.plugin itself.
+   */
+  plugin?: LoadedFormatterPlugin;
+  /**
+   * Optional fast fetch strategy: an MTProto takeout session where possible
+   * and bounded parallel range requests. It changes only how messages are
+   * fetched; the output is identical. Full text exports only: resume,
+   * incremental mode and media are rejected. It is not part of
+   * hashSettings().
+   */
+  fast?: boolean;
 }
 
 interface ExportSidecar {
@@ -127,6 +149,17 @@ interface ExportSidecar {
   settings_hash: string;
   mode: "full" | "incremental";
   profile: { name: string; hash: string } | null;
+  /** Present only when a structured extraction preset was selected. */
+  preset?: { name: PresetName; rules_hash: string } | null;
+  preset_schema_version?: 1;
+  /** Present only for formatter plugin runs. Options are never stored. */
+  plugin: {
+    name: string;
+    module: string;
+    api_version: 1;
+    options_hash: string;
+    module_hash?: string;
+  } | null;
   redaction: {
     mode: string;
     ids: string;
@@ -161,6 +194,56 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Resolves the formatter plugin for a run. A preloaded plugin is used as-is
+ * after a strict compatibility check; otherwise the module is loaded here,
+ * before any output or state is written. Only hashes are compared and logged.
+ */
+async function prepareFormatterPlugin(
+  settings: PluginSettings | undefined,
+  loaded: LoadedFormatterPlugin | undefined,
+): Promise<LoadedFormatterPlugin | undefined> {
+  if (!settings) return undefined;
+  if (settings.apiVersion !== 1) {
+    throw new ExportFailure(
+      `Formatter plugin "${settings.name}" requires API version 1, but the ` +
+        `settings declare version ${String(settings.apiVersion)}.`,
+    );
+  }
+
+  let plugin = loaded;
+  if (!plugin) {
+    try {
+      plugin = await loadFormatterPlugin({
+        module: settings.module,
+        options: settings.options,
+      });
+    } catch (error) {
+      throw new ExportFailure(
+        `Could not load the formatter plugin: ${errorMessage(error)}`,
+      );
+    }
+  }
+
+  const actual = plugin.settings;
+  const hashMismatch =
+    settings.moduleHash !== undefined &&
+    settings.moduleHash !== actual.moduleHash;
+  if (
+    actual.name !== settings.name ||
+    actual.module !== settings.module ||
+    actual.apiVersion !== settings.apiVersion ||
+    actual.optionsHash !== settings.optionsHash ||
+    hashMismatch
+  ) {
+    throw new ExportFailure(
+      `The loaded formatter plugin "${actual.name}" does not match the ` +
+        "export settings (name, module, API version, options or module hash).",
+    );
+  }
+  return plugin;
+}
+
 async function writeJsonAtomically(path: string, value: unknown): Promise<void> {
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {
@@ -182,6 +265,82 @@ export async function runExport(
   runtime?: ExportRuntime,
 ): Promise<ExportOutcome> {
   const output = resolve(settings.output);
+  // A formatter plugin owns the output writer. It is a single-file,
+  // uncompressed text export: the plugin defines the format, receives all
+  // fields with nested threading, and chunking/resume/incremental are invalid.
+  if (settings.plugin) {
+    if (settings.preset) {
+      throw new ExportFailure(
+        "A formatter plugin cannot be combined with a structured preset.",
+      );
+    }
+    if (settings.chunking.enabled) {
+      throw new ExportFailure(
+        "Formatter plugin exports are single-file and cannot be chunked.",
+      );
+    }
+    if (settings.compression !== "none") {
+      throw new ExportFailure(
+        "Formatter plugin exports are not compressed: use compression none.",
+      );
+    }
+    if (runtime?.resume) {
+      throw new ExportFailure(
+        "Formatter plugin exports do not support resume. Delete the partial " +
+          "output or start a new export with --restart.",
+      );
+    }
+    if (runtime?.incremental) {
+      throw new ExportFailure(
+        "Formatter plugin exports do not support incremental mode.",
+      );
+    }
+    settings = {
+      ...settings,
+      format: "plugin",
+      fields: [...ALL_FIELDS],
+      threading: "nested",
+      compression: "none",
+      chunking: { ...settings.chunking, enabled: false },
+    };
+  } else if (runtime?.plugin) {
+    throw new ExportFailure(
+      "A formatter plugin was provided but the export settings do not select one.",
+    );
+  }
+  const loadedPlugin = await prepareFormatterPlugin(
+    settings.plugin,
+    runtime?.plugin,
+  );
+  if (settings.preset) {
+    if (settings.chunking.enabled) {
+      throw new ExportFailure(
+        "Preset exports are single-file JSONL and cannot be chunked.",
+      );
+    }
+    if (runtime?.resume) {
+      throw new ExportFailure(
+        "Preset exports do not support resume. Delete the partial output or " +
+          "start a new export with --restart.",
+      );
+    }
+    if (runtime?.incremental) {
+      throw new ExportFailure(
+        "Preset exports do not support incremental mode.",
+      );
+    }
+    // The preset engine needs all fields for ids, dates and senders and the
+    // nested thread root. Direct callers get the same normalized settings as
+    // the CLI; non-preset exports are untouched.
+    settings = {
+      ...settings,
+      format: "jsonl",
+      fields: [...ALL_FIELDS],
+      threading: "nested",
+      chunking: { ...settings.chunking, enabled: false },
+    };
+  }
+  const preset = settings.preset;
   const chunked = settings.chunking.enabled && settings.format !== "sqlite";
   const threading = settings.threading ?? DEFAULT_THREADING;
   const effectiveSettings: ExportSettings =
@@ -190,6 +349,13 @@ export async function runExport(
   const partialKind: PartialKind = chunked ? "directory" : "file";
   const resume = runtime?.resume;
   const incremental = runtime?.incremental;
+  const fast = runtime?.fast === true;
+  if (fast && (resume || incremental)) {
+    throw new ExportFailure(
+      "Fast mode is a full export only: it cannot be combined with resume or " +
+        "incremental mode. Start a new full export or run without --fast.",
+    );
+  }
   const runProfile = runtime?.profile;
   const redactionSettings = effectiveSettings.redaction;
   const redactionEnabled = isRedactionEnabled(redactionSettings);
@@ -197,6 +363,12 @@ export async function runExport(
   let redactionProvenance: RedactionProvenance | null = null;
   const mediaSettings = effectiveSettings.media;
   const mediaEnabled = isMediaEnabled(mediaSettings);
+  if (fast && mediaEnabled) {
+    throw new ExportFailure(
+      "Fast mode is text-only: media downloads are not takeout-aware. " +
+        "Disable media (--media none) or run without --fast.",
+    );
+  }
   let mediaDownloader: MediaDownloader | undefined = runtime?.media;
   const requestedSettingsHash = hashSettings(effectiveSettings);
   // For incremental runs the per-run --limit is a fetch cap, not part of the
@@ -324,6 +496,7 @@ export async function runExport(
     ? incremental!.messageCount === 0 || incremental!.firstDate !== undefined
     : !resume || resume.messageCount === 0 || resume.firstDate !== undefined;
   let writer: Formatter | undefined;
+  let fastMessages: Api.Message[] | undefined;
   let stateStore: StateStore | undefined;
   let stateRecord: ExportStateRecord | undefined;
   let stateTerminal = false;
@@ -439,6 +612,16 @@ export async function runExport(
       profile: runProfile
         ? { name: runProfile.name, hash: runProfile.hash }
         : null,
+      ...(preset
+        ? {
+            preset: {
+              name: preset.name,
+              rules_hash: preset.rulesHash,
+            },
+            preset_schema_version: 1 as const,
+          }
+        : {}),
+      plugin: loadedPlugin ? pluginProvenance(loadedPlugin.settings) : null,
       redaction: redactionProvenance
         ? {
             mode: redactionProvenance.mode,
@@ -608,6 +791,31 @@ export async function runExport(
 
     counter = await createTokenCounter(settings.chunking.tokenProfile);
 
+    // Fast mode fetches and buffers everything before the writer and the state
+    // row exist. A takeout/flood/fetch failure therefore leaves no partial
+    // output and no zombie state row behind. Iteration below still applies
+    // every range, topic, limit, redaction, media (rejected earlier),
+    // threading, formatter, checkpoint and totals rule.
+    if (fast) {
+      onEvent({ type: "warning", message: FAST_MODE_WARNING });
+      onEvent({ type: "phase", phase: "fetching" });
+      try {
+        fastMessages = await fetchMessagesFast(
+          service.client,
+          effectiveSettings,
+          signal,
+          {
+            onWarning: (message) => {
+              onEvent({ type: "warning", message });
+            },
+          },
+        );
+      } catch (error) {
+        if (signal.aborted) return await finishCancelled();
+        throw error;
+      }
+    }
+
     if (chunked) {
       if (await pathExists(partial)) {
         throw new ExportFailure(
@@ -630,7 +838,7 @@ export async function runExport(
             "Go back and check for an unfinished export again.",
         );
       }
-      writer = createFormatter(effectiveSettings, partial, counter);
+      writer = createFormatter(effectiveSettings, partial, counter, loadedPlugin);
     } else if (incrementalMode) {
       // A killed incremental run may have left only staging files. Their rows
       // are always re-fetched, so they are discarded instead of blocking the
@@ -638,7 +846,7 @@ export async function runExport(
       for (const path of [`${partial}`, `${partial}.raw`, `${partial}.rows`]) {
         await rm(path, { force: true, recursive: true });
       }
-      writer = createFormatter(effectiveSettings, partial, counter);
+      writer = createFormatter(effectiveSettings, partial, counter, loadedPlugin);
     } else {
       const leftovers = [`${partial}`, `${partial}.raw`, `${partial}.rows`];
       for (const path of leftovers) {
@@ -648,7 +856,7 @@ export async function runExport(
           );
         }
       }
-      writer = createFormatter(effectiveSettings, partial, counter);
+      writer = createFormatter(effectiveSettings, partial, counter, loadedPlugin);
     }
 
     try {
@@ -700,6 +908,8 @@ export async function runExport(
           mediaMode: mediaEnabled ? mediaSettings!.mode : "none",
           mediaFiles: 0,
           mediaBytes: 0,
+          preset: preset?.name ?? "none",
+          presetRulesHash: preset?.rulesHash ?? null,
           schemaVersion: OUTPUT_SCHEMA_VERSION,
         });
       }
@@ -782,11 +992,15 @@ export async function runExport(
     const until = settings.until ? Date.parse(`${settings.until}T23:59:59Z`) / 1000 : undefined;
     const replyTo = settings.topicId === 1 ? undefined : (settings.topicId ?? undefined);
 
-    for await (const raw of service.client.iterMessages(settings.group.dialog.inputEntity, {
-      reverse: true,
-      replyTo,
-      ...(resumeAfterId !== undefined ? { minId: resumeAfterId } : {}),
-    })) {
+    const messageSource: AsyncIterable<Api.Message> | Api.Message[] = fast
+      ? (fastMessages ?? [])
+      : service.client.iterMessages(settings.group.dialog.inputEntity, {
+          reverse: true,
+          replyTo,
+          ...(resumeAfterId !== undefined ? { minId: resumeAfterId } : {}),
+        });
+
+    for await (const raw of messageSource) {
       if (signal.aborted) {
         return await finishCancelled();
       }
@@ -1011,10 +1225,12 @@ export async function runExport(
         added: incrementalMode ? added : written,
         mode: incrementalMode ? "incremental" : "full",
         exportId: stateRecord?.exportId ?? exportId,
+        ...(fast ? { fast: true } : {}),
         ...(skippedEdits.length > 0
           ? { skippedEdits: skippedEdits.length }
           : {}),
         ...(runWarnings.length > 0 ? { warnings: runWarnings } : {}),
+        ...(loadedPlugin ? { pluginName: loadedPlugin.settings.name } : {}),
       },
     };
   } catch (error) {

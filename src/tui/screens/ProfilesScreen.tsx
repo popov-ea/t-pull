@@ -13,6 +13,7 @@ import { Layout } from "../components/Layout.js";
 import { SearchableList } from "../components/SearchableList.js";
 import { Loading } from "../components/Spinner.js";
 import { useTerminalSize } from "../hooks/useTerminalSize.js";
+import { presetLabel } from "../presets.js";
 import { theme } from "../theme.js";
 
 interface ProfilesScreenProps {
@@ -28,6 +29,18 @@ type LoadState =
   | { status: "ready"; profiles: ResolvedProfile[] }
   | { status: "error"; message: string };
 
+/** Shown by ProfilesScreen and thrown by App.applyProfile as a backstop. */
+export const PLUGIN_PROFILE_TUI_NOTICE =
+  "Plugin formatter profiles run local code and are CLI-only. The TUI cannot " +
+  "apply them: run telegram-export-cli export --profile <name> instead.";
+
+/** Fast mode is advanced, risky and has no TUI toggle in v1. */
+export const FAST_PROFILE_TUI_NOTICE =
+  "Fast mode is CLI-only: it uses an MTProto takeout session and parallel " +
+  "requests, may hit account limits, and has no TUI toggle. The TUI cannot " +
+  "apply this profile: run telegram-export-cli export --profile <name> " +
+  "instead.";
+
 function profileMode(profile: ResolvedProfile): string {
   if (profile.incremental === true) return "Incremental";
   if (profile.resume === true) return "Resume";
@@ -35,7 +48,17 @@ function profileMode(profile: ResolvedProfile): string {
 }
 
 function profileFormat(profile: ResolvedProfile): string {
+  if (profile.formatter !== undefined) return "Plugin";
+  if (profile.preset !== undefined && profile.preset !== "none") {
+    return "JSONL (preset)";
+  }
   return profile.format ? formatOption(profile.format).label : "config default";
+}
+
+function profilePreset(profile: ResolvedProfile): string | undefined {
+  return profile.preset !== undefined && profile.preset !== "none"
+    ? presetLabel(profile.preset)
+    : undefined;
 }
 
 export function ProfilesScreen({
@@ -52,6 +75,7 @@ export function ProfilesScreen({
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
+  const [notice, setNotice] = useState<string | null>(null);
   const { columns, rows } = useTerminalSize();
 
   useEffect(() => {
@@ -86,6 +110,7 @@ export function ProfilesScreen({
 
   useEffect(() => {
     setSelected(0);
+    setNotice(null);
   }, [query]);
 
   const retry = (): void => setAttempt((value) => value + 1);
@@ -109,7 +134,9 @@ export function ProfilesScreen({
     return ready.filter((profile) =>
       `${profile.name} ${profile.chat ?? ""} ${profile.output ?? ""} ${profileFormat(
         profile,
-      )} ${profileMode(profile)}`
+      )} ${profileMode(profile)} ${profile.fast ? "fast" : ""} ${
+        profilePreset(profile) ?? ""
+      } ${profile.formatter?.module ?? ""}`
         .toLowerCase()
         .includes(needle),
     );
@@ -173,9 +200,21 @@ export function ProfilesScreen({
           <SearchableList
             items={filtered}
             selected={selected}
-            onSelectIndex={setSelected}
+            onSelectIndex={(index) => {
+              setSelected(index);
+              setNotice(null);
+            }}
             onActivate={() => {
-              if (current) onApply(current);
+              if (!current) return;
+              if (current.formatter !== undefined) {
+                setNotice(PLUGIN_PROFILE_TUI_NOTICE);
+                return;
+              }
+              if (current.fast === true) {
+                setNotice(FAST_PROFILE_TUI_NOTICE);
+                return;
+              }
+              onApply(current);
             }}
             onBack={onBack}
             query={query}
@@ -194,8 +233,16 @@ export function ProfilesScreen({
                   `${profile.name} · ${profile.chat ?? "chat not set"} · ${profileFormat(
                     profile,
                   )} · ${profileMode(profile)}${
-                    profile.output ? ` · ${profile.output}` : ""
-                  }`,
+                    profilePreset(profile)
+                      ? ` · preset ${profilePreset(profile)}`
+                      : ""
+                  }${
+                    profile.fast ? " · fast (CLI-only)" : ""
+                  }${
+                    profile.formatter
+                      ? ` · plugin ${profile.formatter.module}`
+                      : ""
+                  }${profile.output ? ` · ${profile.output}` : ""}`,
                   summaryWidth,
                 )}
               </Text>
@@ -220,6 +267,38 @@ export function ProfilesScreen({
               {current.output ? (
                 <Text dimColor wrap="truncate">
                   Output: {current.output}
+                </Text>
+              ) : null}
+              {profilePreset(current) ? (
+                <Text color={theme.accent} wrap="truncate">
+                  Preset: {profilePreset(current)}
+                </Text>
+              ) : null}
+              {current.fast ? (
+                <Text color={theme.warning} wrap="truncate">
+                  Fast mode: CLI-only
+                </Text>
+              ) : null}
+              {current.fast ? (
+                <Text dimColor wrap="wrap">
+                  Uses a takeout session and parallel requests; apply it with
+                  telegram-export-cli export --profile {current.name}.
+                </Text>
+              ) : null}
+              {current.formatter ? (
+                <Text color={theme.warning} wrap="truncate">
+                  Plugin formatter: {current.formatter.module}
+                </Text>
+              ) : null}
+              {current.formatter ? (
+                <Text dimColor wrap="wrap">
+                  CLI-only: plugin profiles run local code and cannot be applied
+                  from the TUI.
+                </Text>
+              ) : null}
+              {notice ? (
+                <Text color={theme.warning} wrap="wrap">
+                  {notice}
                 </Text>
               ) : null}
             </Box>

@@ -10,6 +10,14 @@ import {
 } from "../core/media.js";
 import { profileHash, type ExportProfile } from "../core/profiles.js";
 import {
+  PRESET_SELECTIONS,
+  loadPresetRules,
+  presetRulesHash,
+  resolvePresetRulesPath,
+  type PresetSelection,
+  type PresetSettings,
+} from "../core/presets.js";
+import {
   REDACTION_ID_MODES,
   REDACTION_MODES,
   type RedactionIdMode,
@@ -60,6 +68,8 @@ export interface ExportArgs {
   resume: boolean;
   restart: boolean;
   incremental: boolean;
+  /** Opt-in fast fetch strategy. Full text exports only. */
+  fast: boolean;
   jsonLogs: boolean;
   quiet: boolean;
   redact?: RedactionMode;
@@ -73,6 +83,20 @@ export interface ExportArgs {
   profile?: string;
   /** Profiles file path. Defaults to TELEGRAM_EXPORT_PROFILES or profiles.json. */
   profiles?: string;
+  /** Structured extraction preset. Replaces the normal export with JSONL. */
+  preset?: PresetSelection;
+  /** Preset rules override file. */
+  presetRules?: string;
+  /** Formatter plugin module specifier. */
+  formatter?: string;
+  /** Raw JSON options for the formatter plugin. */
+  formatterOptions?: string;
+}
+
+/** A formatter request resolved from flags, environment or a profile. */
+export interface FormatterRequest {
+  module: string;
+  options?: unknown;
 }
 
 export type ExportCommand =
@@ -106,6 +130,8 @@ export interface ResolvedExportOptions {
   resume: boolean;
   restart: boolean;
   incremental: boolean;
+  /** Opt-in fast fetch strategy. Never part of hashSettings(). */
+  fast: boolean;
   jsonLogs: boolean;
   quiet: boolean;
   outputDir: string;
@@ -113,6 +139,10 @@ export interface ResolvedExportOptions {
   media: MediaSettings;
   /** Provenance only. It never participates in hashSettings(). */
   profile?: { name: string; hash: string };
+  /** Present only when a structured extraction preset is selected. */
+  preset?: PresetSettings;
+  /** Present only when a formatter plugin is selected. */
+  formatter?: FormatterRequest;
 }
 
 type OptionSpec = {
@@ -187,6 +217,10 @@ function invalidInteger(source: string, raw: string, expectation: string): never
   throw new CliUsageError(
     `Invalid ${source}: "${raw}". Expected ${expectation}.`,
   );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function parseInteger(
@@ -325,6 +359,20 @@ export function parseMediaTypes(raw: string, source: string): MediaType[] {
   return MEDIA_TYPES.filter((type) => selected.has(type));
 }
 
+export function parsePresetSelection(
+  raw: string,
+  source: string,
+): PresetSelection {
+  const value = raw.trim().toLowerCase();
+  if (!PRESET_SELECTIONS.includes(value as PresetSelection)) {
+    throw new CliUsageError(
+      `Invalid ${source}: "${raw}". Expected one of: ` +
+        `${PRESET_SELECTIONS.join(", ")}.`,
+    );
+  }
+  return value as PresetSelection;
+}
+
 export function parseFields(raw: string, source: string): Field[] {
   const value = raw.trim();
   if (!value) {
@@ -388,6 +436,7 @@ const EXPORT_OPTIONS: Record<string, OptionSpec> = {
   resume: { type: "boolean" },
   restart: { type: "boolean" },
   incremental: { type: "boolean" },
+  fast: { type: "boolean" },
   "json-logs": { type: "boolean" },
   quiet: { type: "boolean" },
   redact: { type: "string" },
@@ -399,6 +448,10 @@ const EXPORT_OPTIONS: Record<string, OptionSpec> = {
   "media-dir": { type: "string" },
   profile: { type: "string" },
   profiles: { type: "string" },
+  preset: { type: "string" },
+  "preset-rules": { type: "string" },
+  formatter: { type: "string" },
+  "formatter-options": { type: "string" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
 };
@@ -423,6 +476,40 @@ function parseExportValues(values: RawValues): ExportArgs {
     throw new CliUsageError(
       "--profiles requires --profile for the export command.",
     );
+  }
+
+  const presetValue = stringValue(values, "preset");
+  const preset =
+    presetValue === undefined
+      ? undefined
+      : parsePresetSelection(presetValue, "--preset");
+
+  const presetRulesValue = stringValue(values, "preset-rules");
+  const presetRules =
+    presetRulesValue === undefined ? undefined : trimString(presetRulesValue);
+  if (presetRulesValue !== undefined && !presetRules) {
+    throw new CliUsageError("Invalid --preset-rules: the path is empty.");
+  }
+  if (presetRules !== undefined && preset === "none") {
+    throw new CliUsageError(
+      "--preset-rules requires --preset qa, decisions or action-items.",
+    );
+  }
+
+  const formatterValue = stringValue(values, "formatter");
+  const formatter =
+    formatterValue === undefined ? undefined : trimString(formatterValue);
+  if (formatterValue !== undefined && !formatter) {
+    throw new CliUsageError("Invalid --formatter: the module is empty.");
+  }
+
+  const formatterOptionsValue = stringValue(values, "formatter-options");
+  const formatterOptions =
+    formatterOptionsValue === undefined
+      ? undefined
+      : trimString(formatterOptionsValue);
+  if (formatterOptionsValue !== undefined && !formatterOptions) {
+    throw new CliUsageError("Invalid --formatter-options: the value is empty.");
   }
 
   const outputValue = stringValue(values, "output");
@@ -584,6 +671,7 @@ function parseExportValues(values: RawValues): ExportArgs {
   const resume = booleanValue(values, "resume");
   const restart = booleanValue(values, "restart");
   const incremental = booleanValue(values, "incremental");
+  const fast = booleanValue(values, "fast");
   if (resume && restart) {
     throw new CliUsageError("--resume and --restart cannot be combined.");
   }
@@ -592,6 +680,12 @@ function parseExportValues(values: RawValues): ExportArgs {
   }
   if (incremental && restart) {
     throw new CliUsageError("--incremental and --restart cannot be combined.");
+  }
+  if (fast && (resume || incremental)) {
+    throw new CliUsageError(
+      "Fast mode is a full export only: --fast cannot be combined with " +
+        "--resume or --incremental. Start a new full export or remove --fast.",
+    );
   }
   if (incremental && booleanValue(values, "overwrite")) {
     throw new CliUsageError(
@@ -620,6 +714,7 @@ function parseExportValues(values: RawValues): ExportArgs {
     resume,
     restart,
     incremental,
+    fast,
     jsonLogs: booleanValue(values, "json-logs"),
     quiet: booleanValue(values, "quiet"),
     redact,
@@ -631,6 +726,10 @@ function parseExportValues(values: RawValues): ExportArgs {
     mediaDir,
     profile,
     profiles,
+    preset,
+    presetRules,
+    formatter,
+    formatterOptions,
   };
 }
 
@@ -737,6 +836,22 @@ function envOutputDir(env: NodeJS.ProcessEnv): string | undefined {
   return readEnv(env, "TELEGRAM_EXPORT_OUTPUT_DIR");
 }
 
+function parseBooleanEnv(raw: string, source: string): boolean {
+  const value = raw.trim().toLowerCase();
+  if (["1", "true", "yes", "on"].includes(value)) return true;
+  if (["0", "false", "no", "off"].includes(value)) return false;
+  throw new CliUsageError(
+    `Invalid ${source}: "${raw}". Expected 1/0, true/false, yes/no or on/off.`,
+  );
+}
+
+function envFast(env: NodeJS.ProcessEnv): boolean | undefined {
+  const raw = readEnv(env, "TELEGRAM_EXPORT_FAST");
+  return raw === undefined
+    ? undefined
+    : parseBooleanEnv(raw, "TELEGRAM_EXPORT_FAST");
+}
+
 function envRedaction(env: NodeJS.ProcessEnv): RedactionMode | undefined {
   const raw = readEnv(env, "TELEGRAM_EXPORT_REDACT");
   return raw === undefined
@@ -787,6 +902,38 @@ function envMediaDir(env: NodeJS.ProcessEnv): string | undefined {
   return readEnv(env, "TELEGRAM_EXPORT_MEDIA_DIR");
 }
 
+function envPreset(env: NodeJS.ProcessEnv): PresetSelection | undefined {
+  const raw = readEnv(env, "TELEGRAM_EXPORT_PRESET");
+  return raw === undefined
+    ? undefined
+    : parsePresetSelection(raw, "TELEGRAM_EXPORT_PRESET");
+}
+
+function envPresetRules(env: NodeJS.ProcessEnv): string | undefined {
+  return readEnv(env, "TELEGRAM_EXPORT_PRESET_RULES");
+}
+
+function envFormatter(env: NodeJS.ProcessEnv): string | undefined {
+  return readEnv(env, "TELEGRAM_EXPORT_FORMATTER");
+}
+
+function parseFormatterOptions(raw: string, source: string): unknown {
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch (error) {
+    throw new CliUsageError(
+      `Invalid ${source}: not valid JSON (${errorMessage(error)}).`,
+    );
+  }
+}
+
+function envFormatterOptions(env: NodeJS.ProcessEnv): unknown {
+  const raw = readEnv(env, "TELEGRAM_EXPORT_FORMATTER_OPTIONS");
+  return raw === undefined
+    ? undefined
+    : parseFormatterOptions(raw, "TELEGRAM_EXPORT_FORMATTER_OPTIONS");
+}
+
 function profileFields(profile: ExportProfile | undefined): Field[] | undefined {
   if (profile?.fields === undefined) return undefined;
   if (profile.fields === "all") return [...ALL_FIELDS];
@@ -809,6 +956,7 @@ export function resolveExportOptions(
   config: AppConfig,
   env: NodeJS.ProcessEnv,
   profile?: ExportProfile,
+  cwd: string = process.cwd(),
 ): ResolvedExportOptions {
   // Validate every environment value even when a flag or profile overrides it:
   // a broken environment is a configuration error the caller should see.
@@ -819,6 +967,7 @@ export function resolveExportOptions(
     fields: envFields(env),
     tokenizer: envTokenizer(env),
     outputDir: envOutputDir(env),
+    fast: envFast(env),
     redact: envRedaction(env),
     redactIds: envRedactionIds(env),
     redactions: envRedactionsPath(env),
@@ -826,6 +975,10 @@ export function resolveExportOptions(
     mediaTypes: envMediaTypes(env),
     mediaMaxSize: envMediaMaxSize(env),
     mediaDir: envMediaDir(env),
+    preset: envPreset(env),
+    presetRules: envPresetRules(env),
+    formatter: envFormatter(env),
+    formatterOptions: envFormatterOptions(env),
   };
 
   const chat = args.chat ?? profile?.chat;
@@ -837,15 +990,123 @@ export function resolveExportOptions(
   }
 
   const output = args.output ?? profile?.output;
-  const format =
-    args.format ?? fromEnv.format ?? profile?.format ?? config.format;
-  const threading =
-    args.threading ??
-    fromEnv.threading ??
-    profile?.threading ??
-    config.threading;
-  const fields =
-    args.fields ?? fromEnv.fields ?? profileFields(profile) ?? config.fields;
+
+  // Resolve the preset first: it changes format, fields, threading and the
+  // chunking rules for the whole run.
+  const presetSelection: PresetSelection =
+    args.preset ?? fromEnv.preset ?? profile?.preset ?? "none";
+
+  let explicitFormat:
+    | { value: ExportFormat; source: string }
+    | undefined;
+  if (args.format !== undefined) {
+    explicitFormat = { value: args.format, source: "--format" };
+  } else if (fromEnv.format !== undefined) {
+    explicitFormat = {
+      value: fromEnv.format,
+      source: "TELEGRAM_EXPORT_FORMAT",
+    };
+  } else if (profile?.format !== undefined) {
+    explicitFormat = {
+      value: profile.format,
+      source: `profile "${profile.name}"`,
+    };
+  }
+  if (
+    presetSelection !== "none" &&
+    explicitFormat !== undefined &&
+    explicitFormat.value !== "jsonl"
+  ) {
+    throw new CliUsageError(
+      `Preset exports produce JSONL: ${explicitFormat.source} selects ` +
+        `"${explicitFormat.value}". Remove it or use jsonl.`,
+    );
+  }
+
+  // A formatter plugin defines the output itself. Options are parsed even when
+  // no module is selected so a broken JSON value is always reported.
+  const formatterModule =
+    args.formatter ?? fromEnv.formatter ?? profile?.formatter?.module;
+  const flagFormatterOptions =
+    args.formatterOptions === undefined
+      ? undefined
+      : parseFormatterOptions(args.formatterOptions, "--formatter-options");
+  // Profile options describe the profile module. A flag or environment module
+  // must not silently inherit options (and potential secrets) meant for a
+  // different plugin.
+  const profileFormatterSelected =
+    args.formatter === undefined && fromEnv.formatter === undefined;
+  const formatterOptions =
+    flagFormatterOptions !== undefined
+      ? flagFormatterOptions
+      : fromEnv.formatterOptions !== undefined
+        ? fromEnv.formatterOptions
+        : profileFormatterSelected
+          ? profile?.formatter?.options
+          : undefined;
+  const formatterActive = formatterModule !== undefined;
+  if (!formatterActive && flagFormatterOptions !== undefined) {
+    throw new CliUsageError(
+      "--formatter-options requires --formatter (or TELEGRAM_EXPORT_FORMATTER " +
+        "or a profile formatter module).",
+    );
+  }
+  if (!formatterActive && fromEnv.formatterOptions !== undefined) {
+    throw new CliUsageError(
+      "TELEGRAM_EXPORT_FORMATTER_OPTIONS requires TELEGRAM_EXPORT_FORMATTER " +
+        "or a profile formatter module.",
+    );
+  }
+  if (formatterActive && presetSelection !== "none") {
+    throw new CliUsageError(
+      "A formatter plugin cannot be combined with a structured preset: " +
+        "remove --preset or the profile preset.",
+    );
+  }
+  if (formatterActive && explicitFormat !== undefined) {
+    throw new CliUsageError(
+      `A formatter plugin defines the output format: ${explicitFormat.source} ` +
+        `selects "${explicitFormat.value}". Remove it.`,
+    );
+  }
+  if (
+    formatterActive &&
+    (args.compression === "zstd" ||
+      fromEnv.compression === "zstd" ||
+      profile?.compression === "zstd")
+  ) {
+    throw new CliUsageError(
+      "Formatter plugin exports write uncompressed text: remove --compression " +
+        "zstd or use compression none.",
+    );
+  }
+  if (formatterActive && args.maxTokens !== undefined) {
+    throw new CliUsageError(
+      "Formatter plugin exports are single-file and cannot be chunked: remove " +
+        "--max-tokens.",
+    );
+  }
+
+  const format: ExportFormat = formatterActive
+    ? "plugin"
+    : presetSelection !== "none"
+      ? "jsonl"
+      : explicitFormat?.value ?? config.format;
+  const threading: ThreadingMode = formatterActive
+    ? "nested"
+    : presetSelection !== "none"
+      ? "nested"
+      : args.threading ??
+        fromEnv.threading ??
+        profile?.threading ??
+        config.threading;
+  // Presets and plugins need id, date and sender fields to identify source
+  // messages and thread roots.
+  const fields = formatterActive
+    ? [...ALL_FIELDS]
+    : presetSelection !== "none"
+      ? [...ALL_FIELDS]
+      : args.fields ?? fromEnv.fields ?? profileFields(profile) ?? config.fields;
 
   // Zstandard is not applied to SQLite. Normalize it to "none" so the state
   // hash and resume checks match an export configured through the TUI.
@@ -854,8 +1115,11 @@ export function resolveExportOptions(
     fromEnv.compression ??
     profile?.compression ??
     config.compression;
-  const compression: Compression =
-    format === "sqlite" ? "none" : requestedCompression;
+  const compression: Compression = formatterActive
+    ? "none"
+    : format === "sqlite"
+      ? "none"
+      : requestedCompression;
 
   const tokenProfile =
     args.tokenizer ??
@@ -874,8 +1138,28 @@ export function resolveExportOptions(
         : profile?.maxTokens !== undefined
           ? true
           : config.chunking.enabled;
-  // SQLite is never chunked; the TUI stores chunking as disabled for it.
-  const enabled = format === "sqlite" ? false : configuredEnabled;
+  if (presetSelection !== "none") {
+    if (args.maxTokens !== undefined) {
+      throw new CliUsageError(
+        "Preset exports are single-file JSONL and cannot be chunked: remove " +
+          "--max-tokens.",
+      );
+    }
+    if (configuredEnabled) {
+      throw new CliUsageError(
+        "Preset exports are single-file JSONL and cannot be chunked. Remove " +
+          "the chunking budget from the profile or config, or pass --no-chunk.",
+      );
+    }
+  }
+  // SQLite is never chunked; formatter plugins are single-file as well.
+  const enabled = formatterActive
+    ? false
+    : presetSelection !== "none"
+      ? false
+      : format === "sqlite"
+        ? false
+        : configuredEnabled;
 
   const budget =
     args.maxTokens ?? profile?.maxTokens ?? config.chunking.budget;
@@ -937,10 +1221,24 @@ export function resolveExportOptions(
     args.incremental || (!explicitMode && profile?.incremental === true);
   const resume = args.resume || (!explicitMode && profile?.resume === true);
   const restart = args.restart;
+  // Boolean precedence: a flag enables fast mode; otherwise an explicit
+  // environment value wins over the profile, including a false value.
+  const fast = args.fast
+    ? true
+    : fromEnv.fast !== undefined
+      ? fromEnv.fast
+      : profile?.fast === true;
   const overwrite = args.overwrite || profile?.overwrite === true;
   const jsonLogs = args.jsonLogs || profile?.jsonLogs === true;
   const quiet = args.quiet || profile?.quiet === true;
 
+  if (fast && (incremental || resume)) {
+    throw new CliUsageError(
+      "Fast mode is a full export only: it cannot be combined with --resume " +
+        "or --incremental (including a profile mode). Start a new full export, " +
+        "use --restart, or remove --fast.",
+    );
+  }
   if (incremental && resume) {
     throw new CliUsageError("--incremental and --resume cannot be combined.");
   }
@@ -955,6 +1253,28 @@ export function resolveExportOptions(
       "Incremental exports cannot replace an existing output: remove " +
         "overwrite from the profile or the --overwrite flag.",
     );
+  }
+
+  if (formatterActive && (incremental || resume)) {
+    throw new CliUsageError(
+      "Formatter plugin exports do not support incremental or resume mode. " +
+        "Use --restart to discard an unfinished partial output.",
+    );
+  }
+
+  if (presetSelection !== "none") {
+    if (incremental) {
+      throw new CliUsageError(
+        "Preset exports do not support --incremental. Run a full preset " +
+          "export, or use --restart to discard an unfinished preset output.",
+      );
+    }
+    if (resume) {
+      throw new CliUsageError(
+        "Preset exports do not support --resume. Use --restart to discard an " +
+          "unfinished preset output and start over, or delete the partial file.",
+      );
+    }
   }
 
   if (incremental) {
@@ -984,6 +1304,13 @@ export function resolveExportOptions(
 
   const mediaMode =
     args.media ?? fromEnv.media ?? profile?.media ?? "none";
+  if (fast && mediaMode !== "none") {
+    throw new CliUsageError(
+      "Fast mode is text-only: media downloads are not takeout-aware. " +
+        "Disable media with --media none, remove media from the profile, or " +
+        "run without --fast.",
+    );
+  }
   const requestedMediaTypes =
     args.mediaTypes ?? fromEnv.mediaTypes ?? profile?.mediaTypes;
   const mediaMaxBytes =
@@ -1005,6 +1332,30 @@ export function resolveExportOptions(
     ...(mediaDir ? { dir: mediaDir } : {}),
   };
 
+  let preset: PresetSettings | undefined;
+  if (presetSelection !== "none") {
+    const requestedRules =
+      args.presetRules ?? fromEnv.presetRules ?? profile?.presetRules;
+    const rulesPath = resolvePresetRulesPath(requestedRules, cwd);
+    let rules;
+    try {
+      rules = loadPresetRules(rulesPath);
+    } catch (error) {
+      throw new CliUsageError(
+        `Could not load the preset rules: ${errorMessage(error)}`,
+      );
+    }
+    preset = {
+      name: presetSelection,
+      rules,
+      rulesHash: presetRulesHash(rules),
+    };
+  } else if (args.presetRules !== undefined) {
+    throw new CliUsageError(
+      "--preset-rules requires --preset qa, decisions or action-items.",
+    );
+  }
+
   return {
     chat,
     output,
@@ -1021,6 +1372,7 @@ export function resolveExportOptions(
     resume,
     restart,
     incremental,
+    fast,
     jsonLogs,
     quiet,
     outputDir: fromEnv.outputDir ?? config.outputDir,
@@ -1028,6 +1380,17 @@ export function resolveExportOptions(
     media,
     ...(profile
       ? { profile: { name: profile.name, hash: profileHash(profile) } }
+      : {}),
+    ...(preset ? { preset } : {}),
+    ...(formatterActive && formatterModule !== undefined
+      ? {
+          formatter: {
+            module: formatterModule,
+            ...(formatterOptions !== undefined
+              ? { options: formatterOptions }
+              : {}),
+          } satisfies FormatterRequest,
+        }
       : {}),
   };
 }

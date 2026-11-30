@@ -16,6 +16,8 @@ import { Layout } from "../dist/tui/components/Layout.js";
 import { FieldsScreen } from "../dist/tui/screens/FieldsScreen.js";
 import { MediaScreen } from "../dist/tui/screens/MediaScreen.js";
 import { ModeScreen } from "../dist/tui/screens/ModeScreen.js";
+import { OutputScreen } from "../dist/tui/screens/OutputScreen.js";
+import { PresetScreen } from "../dist/tui/screens/PresetScreen.js";
 import { PrivacyScreen } from "../dist/tui/screens/PrivacyScreen.js";
 import { ProfilesScreen } from "../dist/tui/screens/ProfilesScreen.js";
 import { ResultScreen } from "../dist/tui/screens/ResultScreen.js";
@@ -186,6 +188,18 @@ function reviewScreen(overrides = {}) {
     onBack: noop,
     onSaveProfile: async () => ({ updated: false }),
     profilesPathLabel: "/tmp/profiles.json",
+    ...overrides,
+  });
+}
+
+function presetScreen(overrides = {}) {
+  return createElement(PresetScreen, {
+    account: ACCOUNT,
+    initial: "none",
+    rulesPath: "/tmp/presets.json",
+    initialCompression: "none",
+    onNext: noop,
+    onBack: noop,
     ...overrides,
   });
 }
@@ -385,6 +399,22 @@ test("ResultScreen keeps output wording for a cancelled incremental JSONL run", 
   }
 });
 
+test("ResultScreen labels a completed preset run as a dataset", async () => {
+  const screen = await mount(
+    resultScreen(doneOutcome({ mode: "full" }), "full", { preset: "qa" }),
+  );
+
+  try {
+    assert.match(screen.text, /Preset dataset/);
+    assert.match(screen.text, /Preset: QA pairs/);
+    assert.match(screen.text, /105 source messages/);
+    assert.match(screen.text, /dataset item count is not tracked/);
+    assert.doesNotMatch(screen.text, /105 messages/);
+  } finally {
+    screen.unmount();
+  }
+});
+
 test("ResultScreen adds media counts and the media directory to a completed run", async () => {
   const screen = await mount(
     resultScreen(
@@ -437,6 +467,186 @@ test("ResultScreen says completed media files are kept after a cancellation", as
       screen.text,
       /Completed media files are kept in \/tmp\/chat\.jsonl\.media\./,
     );
+  } finally {
+    screen.unmount();
+  }
+});
+
+test("PresetScreen shows options, the rules path and the forced single-file note", async () => {
+  const screen = await mount(presetScreen());
+
+  try {
+    assert.match(screen.text, /Preset: None/);
+    assert.match(
+      screen.text,
+      /None · QA pairs · Decisions · Action items/,
+    );
+    assert.match(screen.text, /Rules: \/tmp\/presets\.json/);
+    assert.match(screen.text, /single JSONL dataset/);
+    assert.match(screen.text, /header with a system prompt/);
+    assert.match(screen.text, /ignore Fields, Format and Threading/);
+    assert.match(
+      screen.text,
+      /cannot be chunked, resumed or extended incrementally/,
+    );
+    assert.match(screen.text, /Rules can be overridden in that JSON file/);
+    assert.match(screen.text, /path is not edited here/);
+    assert.match(
+      screen.text,
+      /Export messages as selected by the format and fields screens/,
+    );
+    assert.doesNotMatch(screen.text, /Compression:/);
+  } finally {
+    screen.unmount();
+  }
+});
+
+test("PresetScreen cycles to QA and continues with the loaded rules", async () => {
+  await withTempDir("telegram-export-tui-preset-qa-", async (dir) => {
+    const calls = [];
+    const screen = await mount(
+      presetScreen({
+        rulesPath: join(dir, "presets.json"),
+        onNext: (...args) => calls.push(args),
+      }),
+    );
+
+    try {
+      await screen.press(" ");
+      assert.match(screen.text, /Preset: QA pairs/);
+      assert.match(
+        screen.text,
+        /Question-answer pairs with source message IDs/,
+      );
+      assert.match(screen.text, /Compression: None/);
+
+      await screen.press("\u001B[B");
+      await screen.press("\u001B[B");
+      await screen.press("\r");
+      await delay(120);
+
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0][0], "qa");
+      assert.equal(calls[0][1], "none");
+      assert.ok(calls[0][2].qa.questionCues.length > 0);
+      assert.ok(calls[0][2].decisions.cues.length > 0);
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("PresetScreen keeps the current compression and toggles Zstandard", async () => {
+  await withTempDir("telegram-export-tui-preset-zstd-", async (dir) => {
+    const calls = [];
+    const screen = await mount(
+      presetScreen({
+        initial: "decisions",
+        initialCompression: "zstd",
+        rulesPath: join(dir, "presets.json"),
+        onNext: (...args) => calls.push(args),
+      }),
+    );
+
+    try {
+      assert.match(screen.text, /Compression: Zstandard/);
+      // Move to the compression row and toggle it to None.
+      await screen.press("\u001B[B");
+      await screen.press(" ");
+      assert.match(screen.text, /Compression: None/);
+      await screen.press("\u001B[B");
+      await screen.press("\r");
+      await delay(120);
+
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0][0], "decisions");
+      assert.equal(calls[0][1], "none");
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("PresetScreen shows a bad rules file and keeps the screen open", async () => {
+  await withTempDir("telegram-export-tui-preset-bad-", async (dir) => {
+    const path = join(dir, "presets.json");
+    await writeFile(path, "{ not json\n");
+    const calls = [];
+    const screen = await mount(
+      presetScreen({
+        initial: "qa",
+        rulesPath: path,
+        onNext: (...args) => calls.push(args),
+      }),
+    );
+
+    try {
+      assert.match(screen.text, /Preset: QA pairs/);
+      await screen.press("\u001B[B");
+      await screen.press("\u001B[B");
+      await screen.press("\r");
+      await delay(120);
+
+      assert.equal(calls.length, 0);
+      assert.match(screen.text, /not valid JSON/);
+      assert.match(screen.text, /Continue/);
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("PresetScreen continues with None without reading the rules file", async () => {
+  await withTempDir("telegram-export-tui-preset-none-", async (dir) => {
+    const path = join(dir, "presets.json");
+    await writeFile(path, "{ not json\n");
+    const calls = [];
+    const screen = await mount(
+      presetScreen({
+        rulesPath: path,
+        onNext: (...args) => calls.push(args),
+      }),
+    );
+
+    try {
+      await screen.press("\u001B[B");
+      await screen.press("\r");
+      await delay(120);
+
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0][0], "none");
+      assert.equal(calls[0].length, 2);
+      assert.doesNotMatch(screen.text, /not valid JSON/);
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("OutputScreen rejects a preset path without the JSONL suffix", async () => {
+  const picked = [];
+  const screen = await mount(
+    createElement(OutputScreen, {
+      account: ACCOUNT,
+      defaultPath: "/tmp/preset.jsonl",
+      initial: "/tmp/preset.txt",
+      format: "jsonl",
+      compression: "none",
+      chunking: DEFAULT_CHUNKING,
+      chunked: false,
+      preset: "qa",
+      onNext: (value) => picked.push(value),
+      onBack: noop,
+    }),
+  );
+
+  try {
+    assert.match(screen.text, /single JSONL dataset/);
+    await screen.press("\r");
+    await delay(120);
+
+    assert.equal(picked.length, 0);
+    assert.match(screen.text, /Preset outputs must end with \.jsonl\./);
   } finally {
     screen.unmount();
   }
@@ -537,6 +747,100 @@ test("ProfilesScreen lists sorted profiles and Enter applies the selected one", 
   });
 });
 
+test("ProfilesScreen applies preset profiles and shows the preset name", async () => {
+  await withTempDir("telegram-export-tui-profiles-preset-", async (dir) => {
+    const path = join(dir, "profiles.json");
+    await writeFile(
+      path,
+      `${JSON.stringify(
+        {
+          schema_version: 1,
+          profiles: {
+            preset: {
+              chat: "-1001",
+              output: "/tmp/preset.jsonl",
+              preset: "qa",
+              preset_rules: "/tmp/custom-presets.json",
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const applied = [];
+    const screen = await mount(
+      createElement(ProfilesScreen, {
+        account: ACCOUNT,
+        profilesPath: path,
+        onApply: (profile) => applied.push(profile),
+        onBack: noop,
+      }),
+    );
+
+    try {
+      assert.match(screen.text, /Preset: QA pairs/);
+      assert.match(screen.text, /preset QA pairs/);
+      assert.match(screen.text, /JSONL \(preset\)/);
+      assert.doesNotMatch(screen.text, /CLI-only/);
+      await screen.press("\r");
+      assert.equal(applied.length, 1);
+      assert.equal(applied[0].preset, "qa");
+      assert.equal(applied[0].presetRules, "/tmp/custom-presets.json");
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("ProfilesScreen shows plugin profiles but blocks applying them", async () => {
+  await withTempDir("telegram-export-tui-profiles-plugin-", async (dir) => {
+    const path = join(dir, "profiles.json");
+    await writeFile(
+      path,
+      `${JSON.stringify(
+        {
+          schema_version: 1,
+          profiles: {
+            plugin: {
+              chat: "-1001",
+              output: "/tmp/plugin.csv",
+              formatter: {
+                module: "./examples/formatters/csv.mjs",
+                options: { secret: "HIDDEN-OPTION" },
+              },
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const applied = [];
+    const screen = await mount(
+      createElement(ProfilesScreen, {
+        account: ACCOUNT,
+        profilesPath: path,
+        onApply: (profile) => applied.push(profile),
+        onBack: noop,
+      }),
+    );
+
+    try {
+      assert.match(screen.text, /Plugin formatter: \.\/examples\/formatters\/csv\.mjs/);
+      assert.match(screen.text, /CLI-only/);
+      assert.match(screen.text, /cannot be applied/);
+      assert.equal(screen.text.includes("HIDDEN-OPTION"), false);
+
+      await screen.press("\r");
+      assert.equal(applied.length, 0);
+      assert.match(screen.text, /run local code/);
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
 test("ReviewScreen shows the redaction mode when enabled", async () => {
   const screen = await mount(
     reviewScreen({
@@ -603,6 +907,62 @@ test("ReviewScreen shows the media plan when enabled", async () => {
     assert.doesNotMatch(off.text, /Media:/);
   } finally {
     off.unmount();
+  }
+});
+
+test("ReviewScreen shows the forced preset settings without a mode claim", async () => {
+  const screen = await mount(
+    reviewScreen({
+      preset: "qa",
+      fields: ALL_FIELDS,
+      format: "jsonl",
+      threading: "nested",
+      chunking: { ...DEFAULT_CHUNKING, enabled: false },
+      mode: "full",
+      output: "/tmp/preset.jsonl",
+    }),
+  );
+
+  try {
+    assert.match(screen.text, /Preset: QA pairs/);
+    assert.match(screen.text, /Output: JSONL dataset \(single file\)/);
+    assert.match(screen.text, /Fields: All fields \(required by presets\)/);
+    assert.match(screen.text, /Threading: Nested \(required\)/);
+    assert.match(screen.text, /Chunking: Off \(single file\)/);
+    assert.match(screen.text, /Path: \/tmp\/preset\.jsonl/);
+    assert.doesNotMatch(screen.text, /Mode:/);
+  } finally {
+    screen.unmount();
+  }
+});
+
+test("ReviewScreen blocks a preset path without the JSONL suffix", async () => {
+  let started = 0;
+  const screen = await mount(
+    reviewScreen({
+      preset: "action-items",
+      fields: ALL_FIELDS,
+      format: "jsonl",
+      threading: "nested",
+      chunking: { ...DEFAULT_CHUNKING, enabled: false },
+      mode: "full",
+      output: "/tmp/preset.txt",
+      onStart: () => {
+        started += 1;
+      },
+    }),
+  );
+
+  try {
+    assert.match(screen.text, /Preset: Action items/);
+    assert.match(
+      screen.text,
+      /Preset outputs must end with \.jsonl\./,
+    );
+    await screen.press("\r");
+    assert.equal(started, 0);
+  } finally {
+    screen.unmount();
   }
 });
 

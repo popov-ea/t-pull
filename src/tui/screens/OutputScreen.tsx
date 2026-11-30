@@ -1,6 +1,7 @@
 import { Box, Text } from "ink";
 import { useRef, useState } from "react";
 import { expandPath, isDirectory, pathExists } from "../../core/config.js";
+import type { PresetSelection } from "../../core/presets.js";
 import {
   compressionLabel,
   formatOption,
@@ -15,6 +16,7 @@ import {
 import { ConfirmDialog } from "../components/ConfirmDialog.js";
 import { Layout } from "../components/Layout.js";
 import { TextInput } from "../components/TextInput.js";
+import { presetOutputSuffix } from "../presets.js";
 import { theme } from "../theme.js";
 
 interface OutputScreenProps {
@@ -25,6 +27,7 @@ interface OutputScreenProps {
   compression: Compression;
   chunking: ChunkingSettings;
   chunked: boolean;
+  preset?: PresetSelection;
   onNext: (value: { output: string; overwrite: boolean }) => void;
   onBack: () => void;
 }
@@ -37,6 +40,7 @@ export function OutputScreen({
   compression,
   chunking,
   chunked,
+  preset = "none",
   onNext,
   onBack,
 }: OutputScreenProps) {
@@ -45,6 +49,10 @@ export function OutputScreen({
   const [checking, setChecking] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const busy = useRef(false);
+  const presetActive = preset !== "none";
+  const presetSuffix = presetActive
+    ? presetOutputSuffix(compression)
+    : undefined;
   const selectedFormat = formatOption(format);
   const compressionText =
     format !== "sqlite" && compression !== "none"
@@ -63,6 +71,10 @@ export function OutputScreen({
     const trimmed = path.trim();
     if (!trimmed) {
       setError(chunked ? "Enter an output folder path." : "Enter an output file path.");
+      return;
+    }
+    if (presetSuffix !== undefined && !trimmed.toLowerCase().endsWith(presetSuffix)) {
+      setError(`Preset outputs must end with ${presetSuffix}.`);
       return;
     }
 
@@ -115,9 +127,11 @@ export function OutputScreen({
         {chunkingText}
       </Text>
       <Text dimColor wrap="wrap">
-        {chunked
-          ? "A folder with chunk files and manifest.json. ~ expands to your home directory. Missing folders are created automatically."
-          : `${selectedFormat.summary}. ~ expands to your home directory. Missing folders are created automatically.`}
+        {presetActive
+          ? `A single JSONL dataset: a header line and one extracted item per line. The path must end with ${presetSuffix}. ~ expands to your home directory.`
+          : chunked
+            ? "A folder with chunk files and manifest.json. ~ expands to your home directory. Missing folders are created automatically."
+            : `${selectedFormat.summary}. ~ expands to your home directory. Missing folders are created automatically.`}
       </Text>
 
       <Box flexDirection="column" marginTop={1}>

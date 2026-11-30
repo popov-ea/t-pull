@@ -50,6 +50,13 @@ import {
   type ResumePlan,
 } from "../core/resume.js";
 import {
+  DEFAULT_PRESET_RULES_PATH,
+  presetRulesHash,
+  type PresetRules,
+  type PresetSelection,
+  type PresetSettings,
+} from "../core/presets.js";
+import {
   resolveRedactionsPath,
   type RedactionSettings,
 } from "../core/redaction.js";
@@ -90,8 +97,9 @@ import { LoginScreen } from "./screens/LoginScreen.js";
 import { MediaScreen } from "./screens/MediaScreen.js";
 import { ModeScreen } from "./screens/ModeScreen.js";
 import { OutputScreen } from "./screens/OutputScreen.js";
+import { PresetScreen } from "./screens/PresetScreen.js";
 import { PrivacyScreen } from "./screens/PrivacyScreen.js";
-import { ProfilesScreen } from "./screens/ProfilesScreen.js";
+import { ProfilesScreen, PLUGIN_PROFILE_TUI_NOTICE, FAST_PROFILE_TUI_NOTICE } from "./screens/ProfilesScreen.js";
 import { RangeScreen } from "./screens/RangeScreen.js";
 import { ResultScreen } from "./screens/ResultScreen.js";
 import { ResumeScreen } from "./screens/ResumeScreen.js";
@@ -108,6 +116,7 @@ type Stage =
   | "home"
   | "groups"
   | "topics"
+  | "preset"
   | "fields"
   | "range"
   | "format"
@@ -127,6 +136,7 @@ type Stage =
 
 const EXPORT_STAGES = new Set<Stage>([
   "topics",
+  "preset",
   "fields",
   "range",
   "format",
@@ -194,6 +204,13 @@ export function App() {
   const [output, setOutput] = useState("");
   const [overwrite, setOverwrite] = useState(false);
   const [mode, setMode] = useState<ExportMode>("full");
+  const [preset, setPreset] = useState<PresetSelection>("none");
+  const [presetRulesPath, setPresetRulesPath] = useState<string | undefined>(
+    undefined,
+  );
+  const [presetSettings, setPresetSettings] = useState<PresetSettings | null>(
+    null,
+  );
   const [outcome, setOutcome] = useState<ExportOutcome | null>(null);
   const [appliedProfile, setAppliedProfile] = useState<ResolvedProfile | null>(
     null,
@@ -203,6 +220,20 @@ export function App() {
   const [preferredTopicId, setPreferredTopicId] = useState<number | null>(null);
   const [groupsQuery, setGroupsQuery] = useState("");
   const profilesPath = useMemo(() => resolveProfilesPath(), []);
+
+  // Presets replace the normal export with one JSONL dataset. The review and
+  // the run always use these effective values, even when the user came from a
+  // profile that still carries unused fields, format or threading settings.
+  const presetActive = preset !== "none";
+  const effectiveFormat: ExportFormat = presetActive ? "jsonl" : format;
+  const effectiveFields: Field[] = presetActive ? ALL_FIELDS : fields;
+  const effectiveThreading: ThreadingMode = presetActive ? "nested" : threading;
+  const effectiveChunking: ChunkingSettings = presetActive
+    ? { ...chunking, enabled: false }
+    : chunking;
+  const effectiveMode: ExportMode = presetActive ? "full" : mode;
+  const chunked =
+    !presetActive && effectiveChunking.enabled && effectiveFormat !== "sqlite";
 
   const [resumePlan, setResumePlan] = useState<ResumeLookup | null>(null);
   const [resumeChecking, setResumeChecking] = useState(false);
@@ -365,6 +396,11 @@ export function App() {
   const beginExport = useCallback(() => {
     resetExportRun();
     setMode("full");
+    // A manual export never inherits a preset selected for a previous run; a
+    // profile sets one explicitly in applyProfile.
+    setPreset("none");
+    setPresetRulesPath(undefined);
+    setPresetSettings(null);
     setRange({});
     setOutput("");
     setOverwrite(false);
@@ -386,6 +422,16 @@ export function App() {
 
   const applyProfile = useCallback(
     (profile: ResolvedProfile) => {
+      // Plugin formatters execute arbitrary local code. The TUI never runs
+      // them; the CLI and profile flow support them explicitly.
+      if (profile.formatter !== undefined) {
+        throw new Error(PLUGIN_PROFILE_TUI_NOTICE);
+      }
+      // Fast mode is advanced and risky, with no TUI toggle in v1.
+      if (profile.fast === true) {
+        throw new Error(FAST_PROFILE_TUI_NOTICE);
+      }
+      const profilePreset = profile.preset ?? "none";
       resetExportRun();
 
       if (profile.fields === "all") {
@@ -440,7 +486,21 @@ export function App() {
       });
       setOutput("");
       setOverwrite(profile.overwrite ?? false);
-      setMode(profile.incremental === true ? "incremental" : "full");
+      setPreset(profilePreset);
+      setPresetRulesPath(
+        profile.presetRules !== undefined
+          ? expandPath(profile.presetRules, process.cwd())
+          : undefined,
+      );
+      // The preset screen loads and validates the rules before the run, so a
+      // previous run's settings must not leak into the new one.
+      setPresetSettings(null);
+      if (profilePreset !== "none") {
+        setMode("full");
+        setChunking((current) => ({ ...current, enabled: false }));
+      } else {
+        setMode(profile.incremental === true ? "incremental" : "full");
+      }
       setAppliedProfile(profile);
       setRunProfile(profile);
       setProfileOutput(
@@ -475,7 +535,7 @@ export function App() {
       setGroup(next);
       setTopicId(null);
       setTopicLabel("Entire group");
-      setStage(next.isForum ? "topics" : "fields");
+      setStage(next.isForum ? "topics" : "preset");
     },
     [appliedProfile, profileOutput],
   );
@@ -511,21 +571,21 @@ export function App() {
       const profile = {
         chat: group.id,
         output,
-        format,
-        fields: [...fields],
+        format: effectiveFormat,
+        fields: [...effectiveFields],
         compression,
-        threading,
+        threading: effectiveThreading,
         ...(topicId !== null ? { topic: topicId } : {}),
         ...(range.since ? { since: range.since } : {}),
         ...(range.until ? { until: range.until } : {}),
         ...(range.limit !== undefined ? { limit: range.limit } : {}),
-        ...(overwrite && mode === "full" ? { overwrite: true } : {}),
-        ...(chunking.enabled
-          ? { maxTokens: chunking.budget, chunking: true }
+        ...(overwrite && effectiveMode === "full" ? { overwrite: true } : {}),
+        ...(effectiveChunking.enabled
+          ? { maxTokens: effectiveChunking.budget, chunking: true }
           : { chunking: false }),
-        tokenizer: chunking.tokenProfile,
-        safetyMargin: chunking.safetyMargin,
-        chunkOverlap: chunking.overlapMessages,
+        tokenizer: effectiveChunking.tokenProfile,
+        safetyMargin: effectiveChunking.safetyMargin,
+        chunkOverlap: effectiveChunking.overlapMessages,
         ...(redaction.mode !== "none" ? { redact: redaction.mode } : {}),
         ...(redaction.ids !== "none" ? { redactIds: redaction.ids } : {}),
         ...(redaction.mapPath !== undefined &&
@@ -540,7 +600,16 @@ export function App() {
               ...(media.dir !== undefined ? { mediaDir: media.dir } : {}),
             }
           : {}),
-        ...(mode === "incremental" ? { incremental: true } : {}),
+        ...(effectiveMode === "incremental" ? { incremental: true } : {}),
+        ...(presetActive
+          ? {
+              preset,
+              ...(presetRulesPath !== undefined &&
+              presetRulesPath !== DEFAULT_PRESET_RULES_PATH
+                ? { presetRules: presetRulesPath }
+                : {}),
+            }
+          : {}),
       };
 
       let next: ProfilesFile;
@@ -562,17 +631,20 @@ export function App() {
       group,
       topicId,
       output,
-      format,
-      fields,
+      effectiveFormat,
+      effectiveFields,
       compression,
-      threading,
+      effectiveThreading,
       overwrite,
-      mode,
-      chunking,
+      effectiveMode,
+      effectiveChunking,
       redaction,
       media,
       range,
       profilesPath,
+      preset,
+      presetActive,
+      presetRulesPath,
     ],
   );
 
@@ -580,7 +652,7 @@ export function App() {
     setTopicId(topic ? topic.id : null);
     setTopicLabel(topic ? topic.title : "Entire group");
     setPreferredTopicId(null);
-    setStage("fields");
+    setStage("preset");
   }, []);
 
   const handleFields = useCallback(
@@ -605,12 +677,60 @@ export function App() {
     [config, format, compression, threading, chunking],
   );
 
-  const handleRange = useCallback((next: ExportRange) => {
-    setIncrementalError(null);
-    setRunIncremental(null);
-    setRange(next);
-    setStage("format");
-  }, []);
+  const handleRange = useCallback(
+    (next: ExportRange) => {
+      setIncrementalError(null);
+      setRunIncremental(null);
+      setRange(next);
+      setStage(presetActive ? "privacy" : "format");
+    },
+    [presetActive],
+  );
+
+  const handlePreset = useCallback(
+    (
+      selection: PresetSelection,
+      nextCompression: Compression,
+      rules?: PresetRules,
+    ) => {
+      setPreset(selection);
+      setResumePlan(null);
+      setResumeError(null);
+      setRunResume(null);
+      setRunIncremental(null);
+      setIncrementalError(null);
+
+      // Activation changes the effective format, and Zstandard changes the
+      // suggested extension. Drop a path chosen for the other mode so the
+      // Output screen starts from the matching suggestion. Switching between
+      // presets keeps the path because both are single-file JSONL.
+      const activationChanged = (preset === "none") !== (selection === "none");
+      const compressionChanged =
+        selection !== "none" && nextCompression !== compression;
+      if (activationChanged || compressionChanged) setOutput("");
+
+      if (selection === "none") {
+        setPresetRulesPath(undefined);
+        setPresetSettings(null);
+        setStage("fields");
+        return;
+      }
+
+      setCompression(nextCompression);
+      setMode("full");
+      setPresetSettings(
+        rules !== undefined
+          ? {
+              name: selection,
+              rules,
+              rulesHash: presetRulesHash(rules),
+            }
+          : null,
+      );
+      setStage("range");
+    },
+    [compression, preset],
+  );
 
   const handleFormat = useCallback(
     (nextFormat: ExportFormat, nextCompression: Compression) => {
@@ -716,10 +836,13 @@ export function App() {
     [config, fields, format, compression, threading, chunking],
   );
 
-  const handleMedia = useCallback((next: MediaSettings) => {
-    setMedia(next);
-    setStage("mode");
-  }, []);
+  const handleMedia = useCallback(
+    (next: MediaSettings) => {
+      setMedia(next);
+      setStage(presetActive ? "review" : "mode");
+    },
+    [presetActive],
+  );
 
   const handleMode = useCallback((next: ExportMode) => {
     setMode(next);
@@ -742,14 +865,22 @@ export function App() {
     setStage("result");
   }, []);
 
-  const chunked = chunking.enabled && format !== "sqlite";
-
   const suggestedOutput = useMemo(() => {
     if (!group || !config) return "";
     const base = topicId === null ? group.title : `${topicLabel} - ${group.title}`;
-    const extension = chunked ? "" : outputExtension(format, compression);
+    const extension = chunked
+      ? ""
+      : outputExtension(effectiveFormat, compression);
     return defaultOutputPath(base, config.outputDir, extension);
-  }, [group, config, topicId, topicLabel, format, compression, chunked]);
+  }, [
+    group,
+    config,
+    topicId,
+    topicLabel,
+    effectiveFormat,
+    compression,
+    chunked,
+  ]);
 
   const settings = useMemo<ExportSettings | null>(() => {
     if (!group) return null;
@@ -757,33 +888,38 @@ export function App() {
       group,
       topicId,
       topicLabel,
-      fields,
+      fields: effectiveFields,
       since: range.since,
       until: range.until,
       limit: range.limit,
       output,
       overwrite,
-      format,
+      format: effectiveFormat,
       compression,
-      threading,
-      chunking,
+      threading: effectiveThreading,
+      chunking: effectiveChunking,
       redaction,
+      ...(presetActive && presetSettings !== null
+        ? { preset: presetSettings }
+        : {}),
       ...(media.mode !== "none" ? { media } : {}),
     };
   }, [
     group,
     topicId,
     topicLabel,
-    fields,
+    effectiveFields,
     range,
     output,
     overwrite,
-    format,
+    effectiveFormat,
     compression,
-    threading,
-    chunking,
+    effectiveThreading,
+    effectiveChunking,
     redaction,
     media,
+    presetActive,
+    presetSettings,
   ]);
 
   const handleReviewStart = useCallback(() => {
@@ -792,7 +928,7 @@ export function App() {
     setResumeError(null);
     setIncrementalError(null);
 
-    if (mode === "incremental") {
+    if (effectiveMode === "incremental") {
       setResumePlan(null);
       setRunResume(null);
       setRunIncremental(null);
@@ -879,7 +1015,7 @@ export function App() {
         }
       }
     })();
-  }, [settings, mode]);
+  }, [settings, effectiveMode]);
 
   const handleResume = useCallback(() => {
     if (!resumePlan || resumePlan.status !== "available") return;
@@ -990,6 +1126,18 @@ export function App() {
             onAuthExpired={handleAuthExpired}
           />
         );
+      case "preset":
+        if (!group) return null;
+        return (
+          <PresetScreen
+            account={account}
+            initial={preset}
+            rulesPath={presetRulesPath ?? ""}
+            initialCompression={compression}
+            onNext={handlePreset}
+            onBack={() => setStage(group.isForum ? "topics" : "groups")}
+          />
+        );
       case "fields":
         if (!group) return null;
         return (
@@ -1006,7 +1154,7 @@ export function App() {
             account={account}
             initial={range}
             onNext={handleRange}
-            onBack={() => setStage("fields")}
+            onBack={() => setStage(presetActive ? "preset" : "fields")}
           />
         );
       case "format":
@@ -1045,7 +1193,7 @@ export function App() {
             initial={redaction}
             mapPath={resolveRedactionsPath(redaction.mapPath)}
             onNext={handlePrivacy}
-            onBack={() => setStage("chunking")}
+            onBack={() => setStage(presetActive ? "range" : "chunking")}
           />
         );
       case "output":
@@ -1054,10 +1202,11 @@ export function App() {
             account={account}
             defaultPath={suggestedOutput}
             initial={output || undefined}
-            format={format}
+            format={effectiveFormat}
             compression={compression}
-            chunking={chunking}
+            chunking={effectiveChunking}
             chunked={chunked}
+            preset={preset}
             onNext={handleOutput}
             onBack={() => setStage("privacy")}
           />
@@ -1097,22 +1246,25 @@ export function App() {
             group={group}
             topicId={topicId}
             topicLabel={topicLabel}
-            fields={fields}
+            fields={effectiveFields}
             range={range}
             output={output}
             overwrite={overwrite}
-            format={format}
+            format={effectiveFormat}
             compression={compression}
-            threading={threading}
-            chunking={chunking}
+            threading={effectiveThreading}
+            chunking={effectiveChunking}
             redaction={redaction}
             media={media}
             chunked={chunked}
-            mode={mode}
+            mode={effectiveMode}
+            preset={preset}
             busy={resumeChecking || incrementalChecking}
-            error={mode === "incremental" ? incrementalError : resumeError}
+            error={
+              effectiveMode === "incremental" ? incrementalError : resumeError
+            }
             onStart={handleReviewStart}
-            onBack={() => setStage("mode")}
+            onBack={() => setStage(presetActive ? "media" : "mode")}
             onSaveProfile={handleSaveProfile}
             profilesPathLabel={profilesPath}
           />
@@ -1137,9 +1289,11 @@ export function App() {
             service={service}
             account={account}
             settings={settings}
-            resume={mode === "full" ? runResume ?? undefined : undefined}
+            resume={effectiveMode === "full" ? runResume ?? undefined : undefined}
             incremental={
-              mode === "incremental" ? runIncremental ?? undefined : undefined
+              effectiveMode === "incremental"
+                ? runIncremental ?? undefined
+                : undefined
             }
             profile={
               runProfile
@@ -1155,11 +1309,12 @@ export function App() {
           <ResultScreen
             account={account}
             outcome={outcome}
-            format={format}
+            format={effectiveFormat}
             compression={compression}
-            chunking={chunking}
+            chunking={effectiveChunking}
             chunked={chunked}
-            mode={mode}
+            mode={effectiveMode}
+            preset={preset}
             mediaDir={
               isMediaEnabled(media) ? resolveMediaDir(media, output) : undefined
             }
