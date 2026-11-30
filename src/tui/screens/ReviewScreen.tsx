@@ -4,6 +4,7 @@ import {
   compressionLabel,
   formatOption,
   formatTokens,
+  threadingLabel,
   tokenProfileLabel,
   type Account,
   type ChunkingSettings,
@@ -12,6 +13,7 @@ import {
   type ExportRange,
   type Field,
   type GroupSummary,
+  type ThreadingMode,
 } from "../../core/types.js";
 import { effectiveBudget } from "../../core/tokenizer.js";
 import { Layout } from "../components/Layout.js";
@@ -28,6 +30,7 @@ interface ReviewScreenProps {
   overwrite: boolean;
   format: ExportFormat;
   compression: Compression;
+  threading: ThreadingMode;
   chunking: ChunkingSettings;
   chunked: boolean;
   onStart: () => void;
@@ -61,6 +64,7 @@ export function ReviewScreen({
   overwrite,
   format,
   compression,
+  threading,
   chunking,
   chunked,
   onStart,
@@ -71,6 +75,18 @@ export function ReviewScreen({
     format !== "sqlite" && compression !== "none"
       ? ` · ${compressionLabel(compression)}`
       : "";
+  const threadingText =
+    threading === "flat"
+      ? "Flat · reply_to_id only when selected"
+      : `${threadingLabel(threading)} · ${
+          format === "markdown"
+            ? threading === "both"
+              ? "reply line and parent quotes"
+              : "parent quotes"
+            : format === "sqlite"
+              ? "thread columns and threads view"
+              : "automatic thread fields"
+        }`;
   const chunkingText = chunked
     ? `${formatTokens(chunking.budget)} tokens · ${tokenProfileLabel(
         chunking.tokenProfile,
@@ -132,6 +148,10 @@ export function ReviewScreen({
             {selectedFormat.label}
             {compressionText} · {selectedFormat.bestFor}
           </Text>
+        </Box>
+        <Box>
+          <Text dimColor>Threading: </Text>
+          <Text>{threadingText}</Text>
         </Box>
         <Box flexDirection="column">
           <Box>

@@ -7,7 +7,9 @@ import {
   DEFAULT_CHUNKING,
   DEFAULT_COMPRESSION,
   DEFAULT_FORMAT,
+  DEFAULT_THREADING,
   FORMAT_OPTIONS,
+  THREADING_OPTIONS,
   TOKEN_PROFILE_OPTIONS,
   tokenProfileOption,
   type AppConfig,
@@ -16,6 +18,7 @@ import {
   type Credentials,
   type ExportFormat,
   type Field,
+  type ThreadingMode,
   type TokenProfile,
 } from "./types.js";
 
@@ -94,12 +97,18 @@ export async function loadConfig(): Promise<AppConfig> {
     ? (stored?.format as ExportFormat)
     : DEFAULT_FORMAT;
   const compression: Compression = stored?.compression === "zstd" ? "zstd" : DEFAULT_COMPRESSION;
+  const threading: ThreadingMode = THREADING_OPTIONS.some(
+    (option) => option.key === stored?.threading,
+  )
+    ? (stored?.threading as ThreadingMode)
+    : DEFAULT_THREADING;
 
   return {
     outputDir,
     fields,
     format,
     compression,
+    threading,
     chunking: normalizeChunking(stored?.chunking),
   };
 }

@@ -1,7 +1,13 @@
 import { encode } from "@toon-format/toon";
 import type { Api } from "teleproto";
 import { formatIsoDate, senderDisplayName } from "./format.js";
-import type { ExportSettings, Field } from "./types.js";
+import type {
+  ExportSettings,
+  Field,
+  ParentPreview,
+  ThreadInfo,
+  ThreadingMode,
+} from "./types.js";
 import type { OutputRecord } from "./writers.js";
 
 export function topicLabel(settings: ExportSettings): string {
@@ -24,43 +30,96 @@ export function markdownHeader(settings: ExportSettings, chunkIndex?: number): s
   ].join("\n");
 }
 
-export function markdownBlock(message: Api.Message, fields: Field[]): string {
-  const showDate = fields.includes("date");
-  const showSender = fields.includes("sender_name");
+function markdownStamp(iso: string): string {
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)}`;
+}
+
+function markdownHeaderLine(
+  fields: Field[],
+  senderName: string | undefined,
+  iso: string | undefined,
+): string {
+  const parts: string[] = [];
+  if (fields.includes("sender_name")) {
+    parts.push(`**${senderName ?? "Unknown sender"}**`);
+  }
+  if (fields.includes("date") && iso) parts.push(markdownStamp(iso));
+  return parts.join(" · ");
+}
+
+function markdownQuote(preview: ParentPreview, fields: Field[]): string {
+  const header = markdownHeaderLine(fields, preview.senderName, preview.date);
+  const quoted = preview.text
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+  return header ? `> ${header}\n${quoted}\n` : `${quoted}\n`;
+}
+
+export function markdownBlock(
+  message: Api.Message,
+  fields: Field[],
+  thread?: ThreadInfo,
+  threading: ThreadingMode = "flat",
+): string {
   const showReply = fields.includes("reply_to_id");
   const iso = formatIsoDate(message.date);
-  const stamp = `${iso.slice(0, 10)} ${iso.slice(11, 16)}`;
+  const header = markdownHeaderLine(fields, senderDisplayName(message), iso);
 
-  const headerParts: string[] = [];
-  if (showSender) {
-    headerParts.push(`**${senderDisplayName(message) ?? "Unknown sender"}**`);
+  let reply = "";
+  if (threading === "flat") {
+    if (showReply && message.replyToMsgId !== undefined) {
+      reply = `> Replying to #${message.replyToMsgId}\n`;
+    }
+  } else if (threading === "both" && message.replyToMsgId !== undefined) {
+    reply = `> Replying to #${message.replyToMsgId}\n`;
   }
-  if (showDate) headerParts.push(stamp);
-  const header = headerParts.join(" · ");
 
-  const reply =
-    showReply && message.replyToMsgId !== undefined
-      ? `> Replying to #${message.replyToMsgId}\n`
-      : "";
+  let quote = "";
+  if (threading !== "flat") {
+    if (thread?.replyToExported === false && thread.replyToId !== null) {
+      quote = `> (message #${thread.replyToId} was not exported)\n`;
+    } else if (thread?.parent) {
+      quote = markdownQuote(thread.parent, fields);
+    }
+  }
+
   const text = message.message.replace(/\s+$/u, "");
-
-  return `${header ? `${header}\n` : ""}${reply}${text}\n\n`;
+  return `${header ? `${header}\n` : ""}${reply}${quote}${text}\n\n`;
 }
 
-export function toonFields(fields: Field[]): string[] {
-  return ["text", ...fields];
+export function toonFields(
+  fields: Field[],
+  threading: ThreadingMode = "flat",
+): string[] {
+  const names: string[] = ["text", ...fields];
+  if (threading === "flat") return names;
+  if (!names.includes("reply_to_id")) names.push("reply_to_id");
+  names.push("reply_to_exported", "thread_root_id");
+  return names;
 }
 
-export function toonNormalized(record: OutputRecord, fields: Field[]): OutputRecord {
-  const normalized: OutputRecord = { text: record.text ?? "" };
-  for (const field of fields) {
-    normalized[field] = record[field] ?? null;
+export function toonNormalized(
+  record: OutputRecord,
+  fields: Field[],
+  threading: ThreadingMode = "flat",
+): OutputRecord {
+  const normalized: OutputRecord = {};
+  for (const field of toonFields(fields, threading)) {
+    const value = field === "text" ? (record.text ?? "") : record[field];
+    normalized[field] = value ?? null;
   }
   return normalized;
 }
 
-export function toonRow(record: OutputRecord, fields: Field[]): string {
-  const encoded = encode({ rows: [toonNormalized(record, fields)] });
+export function toonRow(
+  record: OutputRecord,
+  fields: Field[],
+  threading: ThreadingMode = "flat",
+): string {
+  const encoded = encode({
+    rows: [toonNormalized(record, fields, threading)],
+  });
   const lines = encoded.split("\n");
   return lines.length > 1 ? `${lines.slice(1).join("\n")}\n` : "";
 }
@@ -81,8 +140,12 @@ export function toonMeta(
   return encode({ meta });
 }
 
-export function toonTableHeader(fields: Field[], messageCount: number): string {
-  return `messages[${messageCount}]{${toonFields(fields).join(",")}}:`;
+export function toonTableHeader(
+  fields: Field[],
+  messageCount: number,
+  threading: ThreadingMode = "flat",
+): string {
+  return `messages[${messageCount}]{${toonFields(fields, threading).join(",")}}:`;
 }
 
 export function toonHeader(
@@ -93,6 +156,6 @@ export function toonHeader(
   const messages =
     messageCount === 0
       ? "messages: []"
-      : toonTableHeader(settings.fields, messageCount);
+      : toonTableHeader(settings.fields, messageCount, settings.threading);
   return `${toonMeta(settings, messageCount, chunkIndex)}\n${messages}\n`;
 }

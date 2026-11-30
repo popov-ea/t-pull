@@ -1,5 +1,5 @@
 import { Api } from "teleproto";
-import type { Field } from "./types.js";
+import type { Field, ThreadInfo } from "./types.js";
 
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -64,8 +64,11 @@ export function senderDisplayName(message: Api.Message): string | undefined {
 export function formatMessage(
   message: Api.Message,
   selected: Set<Field>,
-): Record<string, string | number> {
-  const result: Record<string, string | number> = { text: message.message };
+  thread?: ThreadInfo,
+): Record<string, string | number | boolean | null> {
+  const result: Record<string, string | number | boolean | null> = {
+    text: message.message,
+  };
   if (selected.has("id")) result.id = message.id;
   if (selected.has("date")) result.date = formatIsoDate(message.date);
   if (selected.has("sender_id") && message.senderId) {
@@ -80,6 +83,11 @@ export function formatMessage(
   }
   if (selected.has("edited_at") && message.editDate) {
     result.edited_at = formatIsoDate(message.editDate);
+  }
+  if (thread) {
+    if (!("reply_to_id" in result)) result.reply_to_id = thread.replyToId;
+    result.reply_to_exported = thread.replyToExported;
+    result.thread_root_id = thread.threadRootId;
   }
   return result;
 }

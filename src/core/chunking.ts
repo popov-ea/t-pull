@@ -13,6 +13,7 @@ import {
   type Compression,
   type ExportFormat,
   type ExportSettings,
+  type ThreadInfo,
 } from "./types.js";
 import type { OutputRecord } from "./writers.js";
 
@@ -34,7 +35,7 @@ export function chunkHeaderReserve(
     case "markdown":
       return counter.count(markdownHeader(settings, 1)) + 32;
     case "toon":
-      return counter.count(toonHeader(settings, 0, 1)) + 32;
+      return counter.count(toonHeader(settings, 1, 1)) + 32;
     case "sqlite":
       return 0;
   }
@@ -45,15 +46,22 @@ export function messageCost(
   message: Api.Message,
   record: OutputRecord,
   counter: TokenCounter,
+  thread?: ThreadInfo,
 ): number {
   switch (settings.format) {
     case "jsonl":
       return counter.count(jsonlLine(record));
     case "markdown":
-      return counter.count(markdownBlock(message, settings.fields));
+      return counter.count(
+        markdownBlock(message, settings.fields, thread, settings.threading),
+      );
     case "toon":
       return counter.count(
-        toonRow({ ...record, text: record.text ?? message.message }, settings.fields),
+        toonRow(
+          { ...record, text: record.text ?? message.message },
+          settings.fields,
+          settings.threading,
+        ),
       );
     case "sqlite":
       return counter.count(

@@ -40,7 +40,7 @@ All files live in `~/.config/telegram-export/`:
 |---|---|
 | `credentials.json` | API ID and API hash |
 | `session` | Telegram session string |
-| `config.json` | Last output directory, selected metadata fields and format |
+| `config.json` | Last output directory, selected metadata fields, format and threading mode |
 
 The directory is created with mode `0700`, and the files with mode `0600`.
 
@@ -49,7 +49,7 @@ The directory is created with mode `0700`, and the files with mode `0600`.
 The flow is:
 
 ```
-Home → Group → Topic (forums only) → Fields → Range → Format → Chunking → Output → Review → Running → Result
+Home → Group → Topic (forums only) → Fields → Range → Format → Threading → Chunking → Output → Review → Running → Result
 ```
 
 - **Group** lists groups and supergroups, including archived ones. Type to filter by title, username, or ID.
@@ -57,6 +57,7 @@ Home → Group → Topic (forums only) → Fields → Range → Format → Chunk
 - **Fields** selects the metadata to include. `text` is always exported.
 - **Range** optionally sets a `since` date, an `until` date, and a maximum message count. Dates are UTC and inclusive. Leave a field empty for no restriction.
 - **Format** chooses TOON (default), JSONL, Markdown or SQLite. Each option shows what it is best for. Use Space on the Compression row to enable Zstandard.
+- **Threading** chooses Flat (current behavior), Nested or Both. Nested/Both add automatic thread fields to structured formats and quote immediate parents in Markdown.
 - **Chunking** optionally splits text exports under a token budget, repeats the last N messages for context, and writes a manifest for RAG.
 - **Output** sets the file or folder path; the extension follows the selected format. `~` expands to your home directory, and missing folders are created. If the path already exists, the app asks before replacing it.
 - **Review** shows the full configuration. Nothing is written until you press Enter.
@@ -84,8 +85,8 @@ The Format screen explains what each format is best for:
 |---|---|---|
 | **TOON** (default) | Structured LLM input | Compact tabular records with the same fields as JSONL, usually fewer tokens. See [toonformat.dev](https://toonformat.dev/). |
 | **JSONL** | Pipelines and compatibility | One JSON object per line. Streamable and easy to re-process. |
-| **Markdown** | Reading and sharing | Readable transcript with bold senders, dates and message blocks. |
-| **SQLite** | Search, RAG and analysis | Single database with `messages` and a `messages_fts` full-text index. |
+| **Markdown** | Reading and sharing | Readable transcript with bold senders, dates, message blocks and optional parent quotes. |
+| **SQLite** | Search, RAG and analysis | Single database with `messages`, a `messages_fts` full-text index and a `threads` view. |
 
 Text formats can be compressed with **Zstandard**. Compression is not applied to SQLite. Unpack with:
 
@@ -111,6 +112,7 @@ release-planning-2026-01-15/
 - **Token profile**: choose the tokenizer used to measure chunks.
 - **Safety margin**: 0–20% headroom for approximate profiles.
 - **Overlap**: repeat the last N messages at the start of the next chunk. Overlap counts toward the budget.
+- **Threading** is selected before chunking, so token costs include automatic thread fields and Markdown parent quotes. Chunks stay chronological; a thread may cross chunk boundaries.
 - Each chunk is independently usable; TOON and Markdown include a header, and `manifest.json` supplies group/topic metadata for every format.
 - Zstandard compresses chunks independently.
 - A message is never split. If one message exceeds the budget, it is kept alone and marked `oversized` in the manifest.
@@ -130,6 +132,66 @@ The default profile is **OpenAI o200k**. Change it for Claude/Gemini or a model-
 
 Tokenizers run locally in the app. They do not call an API, require an API key, or cost money. Only sending the resulting text to a paid model/API costs tokens.
 
+### Conversation threading
+
+The **Threading** screen chooses how replies are represented. Threading is computed while messages stream oldest-first, so no second pass or persistent thread index is needed.
+
+| Mode | JSONL, TOON and SQLite | Markdown |
+|---|---|---|
+| **Flat** (default) | Current behavior. `reply_to_id` is included only when selected in Fields. | Current behavior. `> Replying to #id` appears only when Reply target is selected. |
+| **Nested** | Adds `reply_to_id`, `reply_to_exported` and `thread_root_id` after the selected fields. | Quotes the immediate parent; no `Replying to` line. |
+| **Both** | Same automatic fields as Nested. | Keeps `> Replying to #id` and adds the quoted immediate parent. |
+
+Automatic thread fields:
+
+| Field | Value |
+|---|---|
+| `reply_to_id` | Parent message ID, or `null` for a root. |
+| `reply_to_exported` | `true` when the parent is in the export, `false` for an orphan, `null` for a root. |
+| `thread_root_id` | Root message ID. For an orphan, the missing parent ID. |
+
+For example, root `#101` has `reply_to_id: null`, `reply_to_exported: null` and `thread_root_id: 101`. A reply to `#101` has `reply_to_id: 101`, `reply_to_exported: true` and `thread_root_id: 101`. A reply to a missing `#999` has `reply_to_id: 999`, `reply_to_exported: false` and `thread_root_id: 999`.
+
+Thread roots are deterministic for the same exported message set. There is no cross-run thread index: exporting disjoint ranges may change an orphan's root if the missing parent is included in another export.
+
+A three-level chain such as `101 → 102 → 104` quotes only the immediate parent (`#102`), not the whole chain. With Nested, the existing example renders:
+
+```markdown
+**Dmitry** · 2026-01-15 10:07
+> **Maria** · 2026-01-15 10:03
+> Thanks @alex. I'll add the notes to #planning.
+16:00 works for me. See #release for the updated link.
+```
+
+With Both, the same message starts with the flat reply line:
+
+```markdown
+**Dmitry** · 2026-01-15 10:07
+> Replying to #102
+> **Maria** · 2026-01-15 10:03
+> Thanks @alex. I'll add the notes to #planning.
+16:00 works for me. See #release for the updated link.
+```
+
+The quote header includes sender and date only when those fields are selected; the parent text is always quoted. Parent text lines are prefixed with `> `. An orphan reply in Nested shows `> (message #999 was not exported)`; in Both it shows both `> Replying to #999` and `> (message #999 was not exported)`.
+
+SQLite always adds `reply_to_exported INTEGER` and `thread_root_id INTEGER` to `messages`, indexes `reply_to_id` and `thread_root_id`, stores the mode in `export_meta.threading`, and creates a `threads` view:
+
+| Column | Meaning |
+|---|---|
+| `root_id` | `thread_root_id` |
+| `message_count` | Number of exported messages in the thread |
+| `started_at` | Earliest `date` in the thread |
+| `root_exported` | Whether `root_id` exists in `messages` |
+
+```sql
+SELECT root_id, message_count, started_at, root_exported
+FROM threads
+ORDER BY started_at;
+```
+
+In Flat mode `thread_root_id` and `reply_to_exported` stay `NULL`, and `threads` returns no rows. JSONL and TOON add no automatic fields in Flat mode.
+
 ### Metadata fields
 
 `text` is always present. Selected metadata fields are added when Telegram provides them:
@@ -143,7 +205,7 @@ Tokenizers run locally in the app. They do not call an API, require an API key, 
 | `reply_to_id` | ID of the message this one replies to |
 | `edited_at` | UTC timestamp of the last edit, when edited |
 
-JSONL and TOON include only selected fields and omit unavailable ones. SQLite always creates all columns and stores unselected or unavailable values as `NULL`. Markdown renders sender, date and reply target only when those fields are selected.
+JSONL and TOON include only selected fields and omit unavailable ones. SQLite always creates all columns and stores unselected or unavailable values as `NULL`. Markdown renders sender, date and reply target only when those fields are selected; Both always keeps the `Replying to` line. Parent quotes in Nested/Both use the same sender/date selection. In Nested/Both, the three automatic thread fields are added after the selected fields for JSONL and TOON.
 
 ### Example conversation
 
@@ -222,7 +284,7 @@ ORDER BY m.date;
 | 101 | Alex | Morning! The #release is scheduled for 15:00. @maria please prepare the notes. |
 | 104 | Dmitry | 16:00 works for me. See #release for the updated link. |
 
-Replies are available through `reply_to_id`, for example `SELECT id, sender_name, text FROM messages WHERE reply_to_id = 101` returns message 102.
+Replies are available through `reply_to_id`, for example `SELECT id, sender_name, text FROM messages WHERE reply_to_id = 101` returns message 102. With Nested or Both, `threads` groups the exported messages by `thread_root_id`, and `reply_to_exported` tells you whether the parent exists in this export.
 
 #### Chunked output
 
@@ -243,6 +305,7 @@ release-planning-2026-01-15/
   "schema_version": 1,
   "status": "complete",
   "format": "toon",
+  "threading": "flat",
   "chunking": {
     "enabled": true,
     "budget": 150,
@@ -332,4 +395,4 @@ Only messages accessible to the signed-in account through Telegram's history API
 
 Exports can contain personal or confidential data. Secure the files, respect participant privacy, and consider your obligations before uploading them to an LLM provider. Large exports may exceed a model's context window; use token chunking to split them. Semantic summarization is outside this tool.
 
-Run `npm test` for the tokenizer and chunking tests. A live export requires your own Telegram account and credentials.
+Run `npm test` for the tokenizer, chunking and threading tests. A live export requires your own Telegram account and credentials.

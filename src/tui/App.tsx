@@ -24,9 +24,15 @@ import type {
   Field,
   GroupSummary,
   HumanError,
+  ThreadingMode,
   TopicSummary,
 } from "../core/types.js";
-import { DEFAULT_CHUNKING, DEFAULT_FORMAT, outputExtension } from "../core/types.js";
+import {
+  DEFAULT_CHUNKING,
+  DEFAULT_FORMAT,
+  DEFAULT_THREADING,
+  outputExtension,
+} from "../core/types.js";
 import { AccountScreen } from "./screens/AccountScreen.js";
 import { BootScreen } from "./screens/BootScreen.js";
 import { ChunkingScreen } from "./screens/ChunkingScreen.js";
@@ -42,6 +48,7 @@ import { ResultScreen } from "./screens/ResultScreen.js";
 import { ReviewScreen } from "./screens/ReviewScreen.js";
 import { RunningScreen } from "./screens/RunningScreen.js";
 import { SetupScreen } from "./screens/SetupScreen.js";
+import { ThreadingScreen } from "./screens/ThreadingScreen.js";
 import { TopicsScreen } from "./screens/TopicsScreen.js";
 
 type Stage =
@@ -54,6 +61,7 @@ type Stage =
   | "fields"
   | "range"
   | "format"
+  | "threading"
   | "chunking"
   | "output"
   | "review"
@@ -67,6 +75,7 @@ const EXPORT_STAGES = new Set<Stage>([
   "fields",
   "range",
   "format",
+  "threading",
   "chunking",
   "output",
   "review",
@@ -91,6 +100,7 @@ export function App() {
   const [fields, setFields] = useState<Field[]>([]);
   const [format, setFormat] = useState<ExportFormat>(DEFAULT_FORMAT);
   const [compression, setCompression] = useState<Compression>("none");
+  const [threading, setThreading] = useState<ThreadingMode>(DEFAULT_THREADING);
   const [chunking, setChunking] = useState<ChunkingSettings>(DEFAULT_CHUNKING);
   const [range, setRange] = useState<ExportRange>({});
   const [output, setOutput] = useState("");
@@ -123,6 +133,7 @@ export function App() {
         setFields(loadedConfig.fields);
         setFormat(loadedConfig.format);
         setCompression(loadedConfig.compression);
+        setThreading(loadedConfig.threading);
         setChunking(loadedConfig.chunking);
 
         if (!loadedCredentials) {
@@ -254,6 +265,7 @@ export function App() {
           fields: next,
           format,
           compression,
+          threading,
           chunking,
         };
         setConfig(nextConfig);
@@ -261,7 +273,7 @@ export function App() {
       }
       setStage("range");
     },
-    [config, format, compression, chunking],
+    [config, format, compression, threading, chunking],
   );
 
   const handleRange = useCallback((next: ExportRange) => {
@@ -282,6 +294,27 @@ export function App() {
           fields,
           format: nextFormat,
           compression: nextCompression,
+          threading,
+          chunking,
+        };
+        setConfig(nextConfig);
+        void saveConfig(nextConfig).catch(() => undefined);
+      }
+      setStage("threading");
+    },
+    [config, fields, format, compression, threading, chunking],
+  );
+
+  const handleThreading = useCallback(
+    (next: ThreadingMode) => {
+      setThreading(next);
+      if (config) {
+        const nextConfig: AppConfig = {
+          outputDir: config.outputDir,
+          fields,
+          format,
+          compression,
+          threading: next,
           chunking,
         };
         setConfig(nextConfig);
@@ -304,6 +337,7 @@ export function App() {
           fields,
           format,
           compression,
+          threading,
           chunking: next,
         };
         setConfig(nextConfig);
@@ -311,7 +345,7 @@ export function App() {
       }
       setStage("output");
     },
-    [config, fields, format, compression, chunking.enabled],
+    [config, fields, format, compression, threading, chunking.enabled],
   );
 
   const handleOutput = useCallback(
@@ -324,6 +358,7 @@ export function App() {
           fields,
           format,
           compression,
+          threading,
           chunking,
         };
         setConfig(nextConfig);
@@ -331,7 +366,7 @@ export function App() {
       }
       setStage("review");
     },
-    [config, fields, format, compression, chunking],
+    [config, fields, format, compression, threading, chunking],
   );
 
   const handleDone = useCallback((result: ExportOutcome) => {
@@ -362,6 +397,7 @@ export function App() {
       overwrite,
       format,
       compression,
+      threading,
       chunking,
     };
   }, [
@@ -374,6 +410,7 @@ export function App() {
     overwrite,
     format,
     compression,
+    threading,
     chunking,
   ]);
 
@@ -472,6 +509,15 @@ export function App() {
             onBack={() => setStage("range")}
           />
         );
+      case "threading":
+        return (
+          <ThreadingScreen
+            account={account}
+            initial={threading}
+            onNext={handleThreading}
+            onBack={() => setStage("format")}
+          />
+        );
       case "chunking":
         return (
           <ChunkingScreen
@@ -479,7 +525,7 @@ export function App() {
             format={format}
             initial={chunking}
             onNext={handleChunking}
-            onBack={() => setStage("format")}
+            onBack={() => setStage("threading")}
           />
         );
       case "output":
@@ -510,6 +556,7 @@ export function App() {
             overwrite={overwrite}
             format={format}
             compression={compression}
+            threading={threading}
             chunking={chunking}
             chunked={chunked}
             onStart={() => setStage("running")}

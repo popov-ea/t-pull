@@ -15,12 +15,14 @@ import type {
   ChunkManifestEntry,
   ExportManifest,
   ExportSettings,
+  ThreadInfo,
 } from "./types.js";
 import { createWriter, type ExportWriter, type OutputRecord } from "./writers.js";
 
 interface TailItem {
   message: Api.Message;
   record: OutputRecord;
+  thread?: ThreadInfo;
   id: number;
   date: string;
   cost: number;
@@ -90,8 +92,18 @@ export class ChunkedWriter implements ExportWriter {
     // Chunk files have their own headers.
   }
 
-  async writeMessage(message: Api.Message, record: OutputRecord): Promise<void> {
-    const cost = messageCost(this.settings, message, record, this.counter);
+  async writeMessage(
+    message: Api.Message,
+    record: OutputRecord,
+    thread?: ThreadInfo,
+  ): Promise<void> {
+    const cost = messageCost(
+      this.settings,
+      message,
+      record,
+      this.counter,
+      thread,
+    );
 
     if (!this.current) {
       await this.startChunk([], cost);
@@ -103,7 +115,7 @@ export class ChunkedWriter implements ExportWriter {
       await this.startChunk(this.lastTail, cost);
     }
 
-    await this.appendMessage(message, record, cost);
+    await this.appendMessage(message, record, cost, thread);
   }
 
   private async startChunk(overlapItems: TailItem[], nextCost: number): Promise<void> {
@@ -153,11 +165,12 @@ export class ChunkedWriter implements ExportWriter {
     message: Api.Message,
     record: OutputRecord,
     cost: number,
+    thread?: ThreadInfo,
   ): Promise<void> {
     const state = this.current;
     if (!state) throw new Error("Chunk writer is not open.");
 
-    await state.writer.writeMessage(message, record);
+    await state.writer.writeMessage(message, record, thread);
 
     const iso = formatIsoDate(message.date);
     state.messages += 1;
@@ -170,7 +183,7 @@ export class ChunkedWriter implements ExportWriter {
     state.lastDate = iso;
     if (cost > this.capacity) state.oversized = true;
 
-    state.tail.push({ message, record, id: message.id, date: iso, cost });
+    state.tail.push({ message, record, thread, id: message.id, date: iso, cost });
     if (state.tail.length > this.overlapLimit) state.tail.shift();
 
     this.totalNewMessages += 1;
@@ -180,7 +193,7 @@ export class ChunkedWriter implements ExportWriter {
     const state = this.current;
     if (!state) throw new Error("Chunk writer is not open.");
 
-    await state.writer.writeMessage(item.message, item.record);
+    await state.writer.writeMessage(item.message, item.record, item.thread);
 
     state.messages += 1;
     state.tokens += item.cost;
@@ -249,6 +262,7 @@ export class ChunkedWriter implements ExportWriter {
       },
       format: this.settings.format,
       compression: this.settings.compression,
+      threading: this.settings.threading,
       chunking: {
         enabled: true,
         budget: this.settings.chunking.budget,

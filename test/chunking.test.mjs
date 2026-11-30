@@ -68,6 +68,7 @@ test("chunked TOON export writes a manifest with overlap and valid chunks", asyn
         overwrite: false,
         format: "toon",
         compression: "none",
+        threading: "flat",
         chunking: {
           enabled: true,
           budget: 150,

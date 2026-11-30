@@ -14,13 +14,15 @@ import { ChunkedWriter } from "./chunk-writer.js";
 import { pathExists } from "./config.js";
 import { formatIsoDate, formatMessage, isGeneralTopicMessage } from "./format.js";
 import type { TelegramService } from "./telegram.js";
+import { ThreadIndex } from "./threading.js";
 import { createTokenCounter } from "./tokenizer.js";
-import type {
-  ExportEvent,
-  ExportOutcome,
-  ExportProgress,
-  ExportSettings,
-  PartialKind,
+import {
+  DEFAULT_THREADING,
+  type ExportEvent,
+  type ExportOutcome,
+  type ExportProgress,
+  type ExportSettings,
+  type PartialKind,
 } from "./types.js";
 import { createWriter, type ExportWriter } from "./writers.js";
 
@@ -44,6 +46,9 @@ export async function runExport(
 ): Promise<ExportOutcome> {
   const output = resolve(settings.output);
   const chunked = settings.chunking.enabled && settings.format !== "sqlite";
+  const threading = settings.threading ?? DEFAULT_THREADING;
+  const effectiveSettings: ExportSettings =
+    threading === settings.threading ? settings : { ...settings, threading };
   const partial = `${output}.partial`;
   const partialKind: PartialKind = chunked ? "directory" : "file";
   let writer: ExportWriter | undefined;
@@ -101,7 +106,7 @@ export async function runExport(
           `A partial export already exists: ${partial}. Delete it before starting again.`,
         );
       }
-      writer = new ChunkedWriter(settings, partial, counter);
+      writer = new ChunkedWriter(effectiveSettings, partial, counter);
     } else {
       const leftovers = [`${partial}`, `${partial}.raw`, `${partial}.rows`];
       for (const path of leftovers) {
@@ -111,7 +116,7 @@ export async function runExport(
           );
         }
       }
-      writer = createWriter(settings, partial, counter);
+      writer = createWriter(effectiveSettings, partial, counter);
     }
 
     await writer.open();
@@ -119,6 +124,10 @@ export async function runExport(
     onEvent({ type: "phase", phase: "exporting" });
 
     const selected = new Set(settings.fields);
+    const threads =
+      threading === "flat"
+        ? undefined
+        : new ThreadIndex({ previews: settings.format === "markdown" });
     const since = settings.since ? Date.parse(`${settings.since}T00:00:00Z`) / 1000 : undefined;
     const until = settings.until ? Date.parse(`${settings.until}T23:59:59Z`) / 1000 : undefined;
     const replyTo = settings.topicId === 1 ? undefined : (settings.topicId ?? undefined);
@@ -144,8 +153,9 @@ export async function runExport(
       if (until !== undefined && raw.date > until) continue;
       if (settings.limit !== undefined && written >= settings.limit) break;
 
-      const record = formatMessage(raw, selected);
-      await writer.writeMessage(raw, record);
+      const thread = threads?.resolve(raw);
+      const record = formatMessage(raw, selected, thread);
+      await writer.writeMessage(raw, record, thread);
       bytes = writer.bytes;
       tokens = writer.tokens;
       chunks = writer.chunks ?? 0;

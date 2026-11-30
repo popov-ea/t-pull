@@ -23,9 +23,12 @@ import {
   toonRow,
 } from "./render.js";
 import type { TokenCounter } from "./tokenizer.js";
-import type { ExportSettings } from "./types.js";
+import type { ExportSettings, ThreadInfo } from "./types.js";
 
-export type OutputRecord = Record<string, string | number | null | undefined>;
+export type OutputRecord = Record<
+  string,
+  string | number | boolean | null | undefined
+>;
 
 export interface ExportWriter {
   readonly bytes: number;
@@ -33,7 +36,11 @@ export interface ExportWriter {
   readonly chunks?: number;
   open(): Promise<void>;
   writeHeader(): Promise<void>;
-  writeMessage(message: Api.Message, record: OutputRecord): Promise<void>;
+  writeMessage(
+    message: Api.Message,
+    record: OutputRecord,
+    thread?: ThreadInfo,
+  ): Promise<void>;
   finish(): Promise<void>;
   abort(): Promise<void>;
 }
@@ -95,7 +102,11 @@ abstract class TextWriter implements ExportWriter {
   }
 
   abstract writeHeader(): Promise<void>;
-  abstract writeMessage(message: Api.Message, record: OutputRecord): Promise<void>;
+  abstract writeMessage(
+    message: Api.Message,
+    record: OutputRecord,
+    thread?: ThreadInfo,
+  ): Promise<void>;
 
   async finish(): Promise<void> {
     await this.closeHandle();
@@ -121,7 +132,11 @@ class JsonlWriter extends TextWriter {
     // JSONL has no header: every line is a self-contained record.
   }
 
-  async writeMessage(_message: Api.Message, record: OutputRecord): Promise<void> {
+  async writeMessage(
+    _message: Api.Message,
+    record: OutputRecord,
+    _thread?: ThreadInfo,
+  ): Promise<void> {
     await this.write(jsonlLine(record));
   }
 }
@@ -131,8 +146,14 @@ class MarkdownWriter extends TextWriter {
     await this.write(markdownHeader(this.settings, this.settings.chunkIndex));
   }
 
-  async writeMessage(message: Api.Message): Promise<void> {
-    await this.write(markdownBlock(message, this.settings.fields));
+  async writeMessage(
+    message: Api.Message,
+    _record: OutputRecord,
+    thread?: ThreadInfo,
+  ): Promise<void> {
+    await this.write(
+      markdownBlock(message, this.settings.fields, thread, this.settings.threading),
+    );
   }
 }
 
@@ -154,7 +175,7 @@ class ToonWriter implements ExportWriter {
   ) {
     this.rowsPath = `${partialPath}.rows`;
     this.rawPath = `${partialPath}.raw`;
-    this.fieldNames = toonFields(settings.fields);
+    this.fieldNames = toonFields(settings.fields, settings.threading);
   }
 
   get bytes(): number {
@@ -173,12 +194,21 @@ class ToonWriter implements ExportWriter {
     // The TOON header needs the final row count, so it is written at assembly time.
   }
 
-  async writeMessage(message: Api.Message, record: OutputRecord): Promise<void> {
+  async writeMessage(
+    message: Api.Message,
+    record: OutputRecord,
+    _thread?: ThreadInfo,
+  ): Promise<void> {
     const normalized = toonNormalized(
       { ...record, text: record.text ?? message.message },
       this.settings.fields,
+      this.settings.threading,
     );
-    const row = toonRow(normalized, this.settings.fields);
+    const row = toonRow(
+      normalized,
+      this.settings.fields,
+      this.settings.threading,
+    );
 
     this.batch.push(normalized);
     this.count += 1;
@@ -256,6 +286,8 @@ interface SqliteRow {
   sender_id: string | null;
   sender_name: string | null;
   reply_to_id: number | null;
+  reply_to_exported: number | null;
+  thread_root_id: number | null;
   edited_at: string | null;
   text: string;
 }
@@ -301,15 +333,33 @@ class SqliteWriter implements ExportWriter {
         sender_id TEXT,
         sender_name TEXT,
         reply_to_id INTEGER,
+        reply_to_exported INTEGER,
+        thread_root_id INTEGER,
         edited_at TEXT,
         text TEXT NOT NULL
       );
+      CREATE INDEX messages_reply_to_id_idx ON messages(reply_to_id);
+      CREATE INDEX messages_thread_root_id_idx ON messages(thread_root_id);
+      CREATE VIEW threads AS
+      SELECT
+        m.thread_root_id AS root_id,
+        COUNT(*) AS message_count,
+        MIN(m.date) AS started_at,
+        EXISTS (
+          SELECT 1 FROM messages r WHERE r.id = m.thread_root_id
+        ) AS root_exported
+      FROM messages m
+      WHERE m.thread_root_id IS NOT NULL
+      GROUP BY m.thread_root_id;
       CREATE VIRTUAL TABLE messages_fts USING fts5(text, sender_name);
     `);
 
     this.insertMessage = db.prepare(`
-      INSERT INTO messages (id, date, sender_id, sender_name, reply_to_id, edited_at, text)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO messages (
+        id, date, sender_id, sender_name, reply_to_id, reply_to_exported,
+        thread_root_id, edited_at, text
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     this.insertFts = db.prepare(`
       INSERT INTO messages_fts (rowid, text, sender_name) VALUES (?, ?, ?)
@@ -328,6 +378,8 @@ class SqliteWriter implements ExportWriter {
           row.sender_id,
           row.sender_name,
           row.reply_to_id,
+          row.reply_to_exported,
+          row.thread_root_id,
           row.edited_at,
           row.text,
         );
@@ -346,6 +398,7 @@ class SqliteWriter implements ExportWriter {
       exported_at: new Date().toISOString(),
       format_version: "1",
       fields: JSON.stringify(this.settings.fields),
+      threading: this.settings.threading,
       token_profile: this.settings.chunking.tokenProfile,
       tokenizer: this.counter.tokenizer,
       token_estimation: this.counter.accuracy,
@@ -357,13 +410,29 @@ class SqliteWriter implements ExportWriter {
     write();
   }
 
-  async writeMessage(message: Api.Message, record: OutputRecord): Promise<void> {
+  async writeMessage(
+    message: Api.Message,
+    record: OutputRecord,
+    thread?: ThreadInfo,
+  ): Promise<void> {
     const row: SqliteRow = {
       id: typeof record.id === "number" ? record.id : null,
       date: typeof record.date === "string" ? record.date : null,
       sender_id: typeof record.sender_id === "string" ? record.sender_id : null,
       sender_name: typeof record.sender_name === "string" ? record.sender_name : null,
-      reply_to_id: typeof record.reply_to_id === "number" ? record.reply_to_id : null,
+      reply_to_id: thread
+        ? thread.replyToId
+        : typeof record.reply_to_id === "number"
+          ? record.reply_to_id
+          : null,
+      reply_to_exported: thread
+        ? thread.replyToExported === null
+          ? null
+          : thread.replyToExported
+            ? 1
+            : 0
+        : null,
+      thread_root_id: thread?.threadRootId ?? null,
       edited_at: typeof record.edited_at === "string" ? record.edited_at : null,
       text: typeof record.text === "string" ? record.text : message.message,
     };

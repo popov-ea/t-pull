@@ -33,6 +33,19 @@ export function HelpScreen({ account, onBack }: HelpScreenProps) {
       </Box>
 
       <Box flexDirection="column" marginTop={1}>
+        <Text bold>Threading</Text>
+        <Text dimColor>
+          Flat keeps the current output. Nested adds reply_to_id, reply_to_exported and
+          thread_root_id to JSONL, TOON and SQLite and quotes parents in Markdown. Both
+          also keeps the Replying to line in Markdown.
+        </Text>
+        <Text dimColor>
+          Roots point to themselves. Orphan replies point to a parent outside the exported
+          set; disjoint ranges may change that root. SQLite adds a threads view.
+        </Text>
+      </Box>
+
+      <Box flexDirection="column" marginTop={1}>
         <Text bold>Range and output</Text>
         <Text dimColor>Dates are UTC and inclusive. A limit stops after the given count.</Text>
         <Text dimColor>

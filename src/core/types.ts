@@ -25,6 +25,60 @@ export const ALL_FIELDS: Field[] = FIELD_OPTIONS.map((option) => option.key);
 
 export type ExportFormat = "toon" | "jsonl" | "markdown" | "sqlite";
 export type Compression = "none" | "zstd";
+export type ThreadingMode = "flat" | "nested" | "both";
+
+export const DEFAULT_THREADING: ThreadingMode = "flat";
+
+export interface ThreadingOption {
+  key: ThreadingMode;
+  label: string;
+  summary: string;
+  description: string;
+}
+
+export const THREADING_OPTIONS: ReadonlyArray<ThreadingOption> = [
+  {
+    key: "flat",
+    label: "Flat",
+    summary: "No thread metadata",
+    description:
+      "Current behavior. Messages stay in chronological order and no automatic thread fields are added. reply_to_id appears only when Reply target is selected in Fields.",
+  },
+  {
+    key: "nested",
+    label: "Nested",
+    summary: "Thread fields and parent quotes",
+    description:
+      "Adds reply_to_id, reply_to_exported and thread_root_id after the selected fields. Markdown quotes the immediate parent instead of adding a Replying to line.",
+  },
+  {
+    key: "both",
+    label: "Both",
+    summary: "Thread fields, reply line and quotes",
+    description:
+      "Adds the same automatic fields and keeps the Replying to line in Markdown alongside the quoted immediate parent.",
+  },
+];
+
+export function threadingLabel(mode: ThreadingMode): string {
+  return (
+    THREADING_OPTIONS.find((option) => option.key === mode)?.label ?? "Flat"
+  );
+}
+
+export interface ParentPreview {
+  id: number;
+  text: string;
+  date?: string;
+  senderName?: string;
+}
+
+export interface ThreadInfo {
+  replyToId: number | null;
+  replyToExported: boolean | null;
+  threadRootId: number;
+  parent?: ParentPreview;
+}
 
 export type TokenProfile = "o200k" | "cl100k" | "claude" | "gemini" | "generic";
 export type TokenAccuracy = "exact" | "approximate";
@@ -269,6 +323,7 @@ export interface ExportSettings {
   overwrite: boolean;
   format: ExportFormat;
   compression: Compression;
+  threading: ThreadingMode;
   chunking: ChunkingSettings;
   chunkIndex?: number;
   estimatedTotal?: number;
@@ -292,6 +347,7 @@ export interface AppConfig {
   fields: Field[];
   format: ExportFormat;
   compression: Compression;
+  threading: ThreadingMode;
   chunking: ChunkingSettings;
 }
 
@@ -348,6 +404,7 @@ export interface ExportManifest {
   };
   format: ExportFormat;
   compression: Compression;
+  threading: ThreadingMode;
   chunking: {
     enabled: true;
     budget: number;

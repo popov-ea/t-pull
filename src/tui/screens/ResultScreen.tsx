@@ -35,7 +35,7 @@ function formatHint(format: ExportFormat): string {
     case "toon":
       return "TOON document with a messages table.";
     case "sqlite":
-      return "SQLite database with a messages_fts full-text index.";
+      return "SQLite database with a messages_fts full-text index and a threads view.";
   }
 }
 
