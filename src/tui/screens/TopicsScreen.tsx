@@ -1,5 +1,5 @@
 import { Box, Text, useInput } from "ink";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { describeError } from "../../core/errors.js";
 import { truncate } from "../../core/format.js";
 import type { TelegramService } from "../../core/telegram.js";
@@ -14,6 +14,8 @@ interface TopicsScreenProps {
   service: TelegramService;
   account: Account;
   group: GroupSummary;
+  /** Topic preselected by a loaded profile; the user still confirms it. */
+  initialTopicId?: number;
   onSelect: (topic: TopicSummary | null) => void;
   onBack: () => void;
   onAuthExpired: () => void;
@@ -30,6 +32,7 @@ export function TopicsScreen({
   service,
   account,
   group,
+  initialTopicId,
   onSelect,
   onBack,
   onAuthExpired,
@@ -40,6 +43,7 @@ export function TopicsScreen({
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
   const [attempt, setAttempt] = useState(0);
+  const appliedInitial = useRef(false);
   const { columns, rows } = useTerminalSize();
 
   useEffect(() => {
@@ -82,6 +86,16 @@ export function TopicsScreen({
   useEffect(() => {
     setSelected(0);
   }, [query]);
+
+  // Preselect the topic named by a loaded profile once the list is ready.
+  // The user still confirms with Enter, and changing the search keeps control.
+  useEffect(() => {
+    if (appliedInitial.current || loading) return;
+    appliedInitial.current = true;
+    if (initialTopicId === undefined) return;
+    const index = items.findIndex((topic) => topic.id === initialTopicId);
+    if (index >= 0) setSelected(index);
+  }, [items, initialTopicId, loading]);
 
   useInput(
     (input) => {

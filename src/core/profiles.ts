@@ -1,7 +1,19 @@
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { CONFIG_DIR, expandPath, isValidDateString } from "./config.js";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  chmod,
+  mkdir,
+  open,
+  readFile,
+  rename,
+  unlink,
+} from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import {
+  CONFIG_DIR,
+  ensureConfigDir,
+  expandPath,
+  isValidDateString,
+} from "./config.js";
 import {
   ALL_FIELDS,
   COMPRESSION_OPTIONS,
@@ -51,6 +63,8 @@ export interface ExportProfile {
 export interface ProfilesFile {
   readonly schemaVersion: typeof PROFILES_SCHEMA_VERSION;
   readonly profiles: Readonly<Record<string, ExportProfile>>;
+  /** Optional editor hint copied from a top-level `$schema` string. */
+  readonly schema?: string;
   /** Path or test label used in error messages. */
   readonly source: string;
 }
@@ -78,10 +92,14 @@ export class ProfileError extends Error {
   }
 }
 
-export function emptyProfilesFile(source = "<profiles>"): ProfilesFile {
+export function emptyProfilesFile(
+  source = "<profiles>",
+  schema?: string,
+): ProfilesFile {
   const file = {
     schemaVersion: PROFILES_SCHEMA_VERSION,
     profiles: Object.freeze({}),
+    ...(schema !== undefined ? { schema } : {}),
   } as ProfilesFile;
   Object.defineProperty(file, "source", {
     value: source,
@@ -505,12 +523,16 @@ export function validateProfilesFile(
     }
   }
 
-  if (Object.hasOwn(value, "$schema") && typeof value.$schema !== "string") {
-    fail(
-      source,
-      "$schema",
-      `expected a string (got ${describeValue(value.$schema)}).`,
-    );
+  let schema: string | undefined;
+  if (Object.hasOwn(value, "$schema")) {
+    if (typeof value.$schema !== "string") {
+      fail(
+        source,
+        "$schema",
+        `expected a string (got ${describeValue(value.$schema)}).`,
+      );
+    }
+    schema = value.$schema;
   }
 
   if (!Object.hasOwn(value, "schema_version")) {
@@ -556,12 +578,200 @@ export function validateProfilesFile(
   const file = {
     schemaVersion: PROFILES_SCHEMA_VERSION,
     profiles: Object.freeze(profiles),
+    ...(schema !== undefined ? { schema } : {}),
   } as ProfilesFile;
   Object.defineProperty(file, "source", {
     value: source,
     enumerable: false,
   });
   return file;
+}
+
+/**
+ * Maps the TypeScript profile fields to their JSON keys. Keeping this list in
+ * one place means upsert/save and the validator cannot drift apart.
+ */
+const PROFILE_JSON_KEYS: ReadonlyArray<
+  readonly [keyof Omit<ExportProfile, "name">, string]
+> = [
+  ["chat", "chat"],
+  ["output", "output"],
+  ["format", "format"],
+  ["fields", "fields"],
+  ["compression", "compression"],
+  ["threading", "threading"],
+  ["topic", "topic"],
+  ["since", "since"],
+  ["until", "until"],
+  ["limit", "limit"],
+  ["overwrite", "overwrite"],
+  ["maxTokens", "max_tokens"],
+  ["chunking", "chunking"],
+  ["tokenizer", "tokenizer"],
+  ["safetyMargin", "safety_margin"],
+  ["chunkOverlap", "chunk_overlap"],
+  ["incremental", "incremental"],
+  ["resume", "resume"],
+  ["quiet", "quiet"],
+  ["jsonLogs", "json_logs"],
+];
+
+const PROFILE_FIELD_KEYS = new Set<string>(
+  PROFILE_JSON_KEYS.map(([key]) => key),
+);
+
+function profileToJson(
+  profile: Omit<ExportProfile, "name">,
+  path: string,
+  source: string,
+): PlainObject {
+  const raw = profile as unknown as PlainObject;
+  for (const key of Object.keys(raw)) {
+    // The name belongs to the map key. Tolerate an accidentally attached name
+    // but never write it into the profile object.
+    if (key === "name") continue;
+    if (!PROFILE_FIELD_KEYS.has(key)) {
+      fail(
+        source,
+        `${path}.${key}`,
+        `unknown key "${key}". Allowed keys: ${[...PROFILE_FIELD_KEYS].join(", ")}.`,
+      );
+    }
+  }
+
+  const result: PlainObject = {};
+  for (const [key, jsonKey] of PROFILE_JSON_KEYS) {
+    const value = raw[key];
+    if (value === undefined) continue;
+    result[jsonKey] = Array.isArray(value) ? [...value] : value;
+  }
+  return result;
+}
+
+function profilesToDocument(
+  file: ProfilesFile,
+  source = file.source,
+): PlainObject {
+  const profiles: Record<string, unknown> = Object.create(null) as Record<
+    string,
+    unknown
+  >;
+  for (const name of Object.keys(file.profiles)) {
+    profiles[name] = profileToJson(
+      file.profiles[name],
+      `profiles.${name}`,
+      source,
+    );
+  }
+  return {
+    ...(file.schema !== undefined ? { $schema: file.schema } : {}),
+    schema_version: file.schemaVersion,
+    profiles,
+  };
+}
+
+function profileNameError(name: string): string | null {
+  if (!name) return "profile names must not be empty.";
+  if ([...name].length > 64) {
+    return "profile names must be at most 64 characters.";
+  }
+  if (/[\u0000-\u001F\u007F-\u009F]/.test(name)) {
+    return "profile names must not contain control characters.";
+  }
+  return null;
+}
+
+/**
+ * Adds or replaces one profile. The file is validated with the same strict
+ * rules as loadProfilesFile, existing profiles keep their order, and the input
+ * is never mutated.
+ */
+export function upsertProfile(
+  file: ProfilesFile,
+  name: string,
+  profile: Omit<ExportProfile, "name">,
+): ProfilesFile {
+  const trimmed = name.trim();
+  const nameError = profileNameError(trimmed);
+  if (nameError) {
+    throw new ProfileError(
+      `${file.source}: profiles: ${nameError}`,
+      file.source,
+      "profiles",
+    );
+  }
+
+  const document = profilesToDocument(file);
+  const profiles = document.profiles as Record<string, unknown>;
+  // Assigning an existing key keeps its original position; a new name is
+  // appended in insertion order.
+  profiles[trimmed] = profileToJson(profile, `profiles.${trimmed}`, file.source);
+  return validateProfilesFile(document, file.source);
+}
+
+async function ensureProfilesParent(path: string): Promise<void> {
+  const directory = dirname(path);
+  if (directory === CONFIG_DIR) {
+    await ensureConfigDir();
+    return;
+  }
+  // mode is only applied when the directory is created, so an existing custom
+  // directory keeps its permissions.
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+}
+
+async function syncDirectory(directory: string): Promise<void> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(directory, "r");
+    await handle.sync();
+  } catch {
+    // Directory fsync is best-effort; some platforms and filesystems reject it.
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
+/**
+ * Writes a validated profiles file atomically. The file is always mode 0600,
+ * its parent directory is created with mode 0700, and a failed write leaves
+ * the previous file untouched without a temp file behind.
+ */
+export async function saveProfilesFile(
+  path: string,
+  file: ProfilesFile,
+): Promise<void> {
+  // A fresh value proves the caller's in-memory file is still valid and
+  // produces the canonical JSON document (map keys only, no name/hash).
+  const document = profilesToDocument(file, path);
+  const validated = validateProfilesFile(document, path);
+  const content = `${JSON.stringify(profilesToDocument(validated), null, 2)}\n`;
+
+  const directory = dirname(path);
+  const temp = join(
+    directory,
+    `.${basename(path)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+  );
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+
+  try {
+    await ensureProfilesParent(path);
+    handle = await open(temp, "wx", 0o600);
+    await handle.writeFile(content, "utf8");
+    await handle.sync();
+    await handle.close();
+    handle = undefined;
+    await chmod(temp, 0o600);
+    await rename(temp, path);
+    await syncDirectory(directory);
+  } catch (error) {
+    await handle?.close().catch(() => undefined);
+    await unlink(temp).catch(() => undefined);
+    throw new ProfileError(
+      `Could not save the profiles file ${path}: ${errorMessage(error)}`,
+      path,
+    );
+  }
 }
 
 export function resolveProfile(

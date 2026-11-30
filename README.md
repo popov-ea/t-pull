@@ -45,7 +45,7 @@ All files live in `~/.config/telegram-export/`:
 | `credentials.json` | API ID and API hash |
 | `session` | Telegram session string |
 | `config.json` | Last output directory, selected metadata fields, format and threading mode |
-| `profiles.json` | Optional named export defaults for the CLI |
+| `profiles.json` | Optional named export defaults shared by the TUI and CLI |
 | `state.sqlite` | Central export history and exported-message state (schema version 3) |
 
 The directory is created with mode `0700`, and the files with mode `0600`. Set `TELEGRAM_EXPORT_STATE_DB` to use a different path for the state database. Existing state databases are migrated in place when opened: schema version 1 adds the incremental columns as version 2, then adds profile provenance as version 3. Existing rows are preserved.
@@ -67,8 +67,12 @@ Home → Group → Topic (forums only) → Fields → Range → Format → Threa
 - **Chunking** optionally splits text exports under a token budget, repeats the last N messages for context, and writes a manifest for RAG.
 - **Output** sets the file or folder path; the extension follows the selected format. `~` expands to your home directory, and missing folders are created. If the path already exists, the app asks before replacing it.
 - **Mode** chooses Full export or Incremental append. Incremental append requires an uncompressed single-file output with chunking off and a completed export with the same chat, settings and path. Edited messages are skipped until edit history exists.
-- **Review** shows the full configuration, including the mode. Nothing is written until you press Enter.
+- **Review** shows the full configuration, including the mode. Nothing is written until you press Enter. Press `s` to save the current settings as a named profile.
 - **Running** shows progress and can be cancelled with Esc or Ctrl+C.
+
+**Home → Profiles** loads saved settings. Applying a profile fills fields, format, compression, threading, chunking, range, overwrite and mode, then starts the export flow at **Group**. The profile chat is used as the initial group search, and the output path plus forum topic are applied only when you choose the group that matches that chat. Otherwise the normal suggested output is used and the topic is not preselected. Profiles are stored in `~/.config/telegram-export/profiles.json` by default (or `TELEGRAM_EXPORT_PROFILES`), and the CLI can use the same file with `--profile`.
+
+Saving from Review writes or replaces the named profile. Saving an existing name updates it in place and the Review screen says `Updated profile <name>.`; a new name says `Saved profile <name>.` The TUI never deletes profiles; edit the JSON file to remove one.
 
 ## Headless CLI
 
@@ -124,7 +128,7 @@ npm run cli -- list-chats --json
 | `--profile <name>` | Apply defaults from a named profile. Flags and environment variables override profile values. |
 | `--profiles <path>` | Profiles file path. Requires `--profile` for `export`. Defaults to `TELEGRAM_EXPORT_PROFILES` or `~/.config/telegram-export/profiles.json`. |
 
-Defaults come from the selected profile, then the config file written by the TUI, then built-in defaults. The precedence is flags, then environment variables, then the profile, then the config file, then built-in defaults. The TUI does not read or write profiles yet.
+Defaults come from the selected profile, then the config file written by the TUI, then built-in defaults. The precedence is flags, then environment variables, then the profile, then the config file, then built-in defaults. The TUI reads profiles for Home → Profiles and writes them from Review with `s`, using the same file as `--profile`.
 
 ### Profiles
 
@@ -158,6 +162,8 @@ telegram-export-cli export --profile weekly-rag
 telegram-export-cli export --profile weekly-rag --format markdown --overwrite
 telegram-export-cli list-profiles --json
 ```
+
+Profiles saved from Review use the same JSON format. They include the selected group id as `chat`, the resolved output path, format, fields, compression, threading, the forum `topic` when one is selected, range values, chunking and tokenizer settings, and `incremental` when the run mode is Incremental append. `overwrite` is written only for full exports. The TUI applies the settings and uses the profile chat as the initial group filter; the profile output and forum topic are used only after you select a group that matches the chat by id, `@username` (case-insensitive, leading `@` optional) or title (case-insensitive).
 
 - `chat` and `output` are optional. `output` follows the same rules as `--output`: relative paths resolve against the current directory and `~` expands to your home directory. `--chat` is still required when neither the profile nor the flag provides one.
 - `fields` accepts `"all"` or a duplicate-free array of the six metadata fields. Export resolution applies the canonical field order.

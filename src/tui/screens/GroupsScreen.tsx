@@ -13,6 +13,8 @@ import { theme } from "../theme.js";
 interface GroupsScreenProps {
   service: TelegramService;
   account: Account;
+  /** Seeds the search field, for example with a profile's chat. */
+  initialQuery?: string;
   onSelect: (group: GroupSummary) => void;
   onBack: () => void;
   onAuthExpired: () => void;
@@ -21,6 +23,7 @@ interface GroupsScreenProps {
 export function GroupsScreen({
   service,
   account,
+  initialQuery,
   onSelect,
   onBack,
   onAuthExpired,
@@ -28,7 +31,7 @@ export function GroupsScreen({
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<HumanError | null>(null);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery ?? "");
   const [selected, setSelected] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const { columns, rows } = useTerminalSize();
@@ -63,7 +66,11 @@ export function GroupsScreen({
     const needle = query.trim().toLowerCase();
     if (!needle) return groups;
     return groups.filter((group) =>
-      `${group.title} ${group.username ?? ""} ${group.id}`.toLowerCase().includes(needle),
+      `${group.title} ${group.username ?? ""} ${
+        group.username ? `@${group.username}` : ""
+      } ${group.id}`
+        .toLowerCase()
+        .includes(needle),
     );
   }, [groups, query]);
 

@@ -32,6 +32,7 @@ interface RunningScreenProps {
   settings: ExportSettings;
   resume?: ResumePlan;
   incremental?: IncrementalPlan;
+  profile?: { name: string; hash: string };
   onDone: (outcome: ExportOutcome) => void;
 }
 
@@ -55,6 +56,7 @@ export function RunningScreen({
   settings,
   resume,
   incremental,
+  profile,
   onDone,
 }: RunningScreenProps) {
   const [phase, setPhase] = useState<ExportPhase | "estimating">(
@@ -112,10 +114,12 @@ export function RunningScreen({
             else setProgress(event.progress);
           },
           incremental
-            ? { incremental }
+            ? { incremental, ...(profile ? { profile } : {}) }
             : resume
-              ? { resume }
-              : undefined,
+              ? { resume, ...(profile ? { profile } : {}) }
+              : profile
+                ? { profile }
+                : undefined,
         );
         finish(outcome);
       } catch (runError) {

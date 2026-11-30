@@ -11,12 +11,24 @@ import {
 import {
   defaultOutputPath,
   deleteCredentials,
+  expandPath,
   loadConfig,
   loadCredentials,
   saveConfig,
   saveCredentials,
 } from "../core/config.js";
 import { describeError } from "../core/errors.js";
+import {
+  ProfileError,
+  emptyProfilesFile,
+  loadProfilesFile,
+  resolveProfile,
+  resolveProfilesPath,
+  saveProfilesFile,
+  upsertProfile,
+  type ProfilesFile,
+  type ResolvedProfile,
+} from "../core/profiles.js";
 import {
   findIncrementalPlan,
   supportsIncremental,
@@ -47,6 +59,7 @@ import type {
   TopicSummary,
 } from "../core/types.js";
 import {
+  ALL_FIELDS,
   DEFAULT_CHUNKING,
   DEFAULT_FORMAT,
   DEFAULT_THREADING,
@@ -64,6 +77,7 @@ import { HomeScreen } from "./screens/HomeScreen.js";
 import { LoginScreen } from "./screens/LoginScreen.js";
 import { ModeScreen } from "./screens/ModeScreen.js";
 import { OutputScreen } from "./screens/OutputScreen.js";
+import { ProfilesScreen } from "./screens/ProfilesScreen.js";
 import { RangeScreen } from "./screens/RangeScreen.js";
 import { ResultScreen } from "./screens/ResultScreen.js";
 import { ResumeScreen } from "./screens/ResumeScreen.js";
@@ -91,6 +105,7 @@ type Stage =
   | "resume"
   | "running"
   | "result"
+  | "profiles"
   | "account"
   | "help";
 
@@ -107,6 +122,26 @@ const EXPORT_STAGES = new Set<Stage>([
   "resume",
   "running",
 ]);
+
+/**
+ * A profile chat matches a group by exact id, by @username with an optional
+ * leading @ (case-insensitive), or by exact title (case-insensitive). Anything
+ * else leaves the output path alone.
+ */
+function groupMatchesChat(group: GroupSummary, chat: string): boolean {
+  const query = chat.trim();
+  if (!query) return false;
+  if (group.id === query) return true;
+
+  const username = query.startsWith("@") ? query.slice(1) : query;
+  if (
+    group.username &&
+    group.username.toLowerCase() === username.toLowerCase()
+  ) {
+    return true;
+  }
+  return group.title.trim().toLowerCase() === query.toLowerCase();
+}
 
 export function App() {
   const { exit } = useApp();
@@ -133,6 +168,14 @@ export function App() {
   const [overwrite, setOverwrite] = useState(false);
   const [mode, setMode] = useState<ExportMode>("full");
   const [outcome, setOutcome] = useState<ExportOutcome | null>(null);
+  const [appliedProfile, setAppliedProfile] = useState<ResolvedProfile | null>(
+    null,
+  );
+  const [runProfile, setRunProfile] = useState<ResolvedProfile | null>(null);
+  const [profileOutput, setProfileOutput] = useState<string | null>(null);
+  const [preferredTopicId, setPreferredTopicId] = useState<number | null>(null);
+  const [groupsQuery, setGroupsQuery] = useState("");
+  const profilesPath = useMemo(() => resolveProfilesPath(), []);
 
   const [resumePlan, setResumePlan] = useState<ResumeLookup | null>(null);
   const [resumeChecking, setResumeChecking] = useState(false);
@@ -274,7 +317,7 @@ export function App() {
     })();
   }, []);
 
-  const beginExport = useCallback(() => {
+  const resetExportRun = useCallback(() => {
     resumeCheckToken.current += 1;
     resumeCheckInFlight.current = false;
     resumeActionInFlight.current = false;
@@ -286,27 +329,191 @@ export function App() {
     setRunIncremental(null);
     setIncrementalChecking(false);
     setIncrementalError(null);
-    setMode("full");
     setGroup(null);
     setTopicId(null);
     setTopicLabel("Entire group");
+    setOutcome(null);
+  }, []);
+
+  const beginExport = useCallback(() => {
+    resetExportRun();
+    setMode("full");
     setRange({});
     setOutput("");
     setOverwrite(false);
-    setOutcome(null);
+    setAppliedProfile(null);
+    setRunProfile(null);
+    setProfileOutput(null);
+    setPreferredTopicId(null);
+    setGroupsQuery("");
     setStage("groups");
+  }, [resetExportRun]);
+
+  const applyProfile = useCallback(
+    (profile: ResolvedProfile) => {
+      resetExportRun();
+
+      if (profile.fields === "all") {
+        setFields([...ALL_FIELDS]);
+      } else if (profile.fields !== undefined) {
+        const selected = new Set(profile.fields);
+        setFields(ALL_FIELDS.filter((field) => selected.has(field)));
+      }
+      if (profile.format !== undefined) setFormat(profile.format);
+      if (profile.compression !== undefined) {
+        setCompression(profile.compression);
+      }
+      if (profile.threading !== undefined) setThreading(profile.threading);
+
+      setChunking((current) => {
+        const enabled =
+          profile.chunking === false
+            ? false
+            : profile.maxTokens !== undefined
+              ? true
+              : profile.chunking === true
+                ? true
+                : current.enabled;
+        return {
+          enabled,
+          budget: profile.maxTokens ?? current.budget,
+          tokenProfile: profile.tokenizer ?? current.tokenProfile,
+          safetyMargin: profile.safetyMargin ?? current.safetyMargin,
+          overlapMessages: profile.chunkOverlap ?? current.overlapMessages,
+        };
+      });
+
+      setRange({
+        since: profile.since,
+        until: profile.until,
+        limit: profile.limit,
+      });
+      setOutput("");
+      setOverwrite(profile.overwrite ?? false);
+      setMode(profile.incremental === true ? "incremental" : "full");
+      setAppliedProfile(profile);
+      setRunProfile(profile);
+      setProfileOutput(
+        profile.output !== undefined
+          ? expandPath(profile.output, process.cwd())
+          : null,
+      );
+      setPreferredTopicId(profile.topic ?? null);
+      setGroupsQuery(profile.chat ?? "");
+      setStage("groups");
+    },
+    [resetExportRun],
+  );
+
+  const handleGroup = useCallback(
+    (next: GroupSummary) => {
+      const profile = appliedProfile;
+      const matched =
+        profile !== null &&
+        profile.chat !== undefined &&
+        groupMatchesChat(next, profile.chat);
+      if (matched) {
+        setOutput(profileOutput ?? "");
+        setPreferredTopicId(profile.topic ?? null);
+      } else {
+        setOutput("");
+        setPreferredTopicId(null);
+      }
+      setAppliedProfile(null);
+      setProfileOutput(null);
+      setGroupsQuery("");
+      setGroup(next);
+      setTopicId(null);
+      setTopicLabel("Entire group");
+      setStage(next.isForum ? "topics" : "fields");
+    },
+    [appliedProfile, profileOutput],
+  );
+
+  const handleGroupsBack = useCallback(() => {
+    setAppliedProfile(null);
+    setProfileOutput(null);
+    setPreferredTopicId(null);
+    setGroupsQuery("");
+    setStage("home");
   }, []);
 
-  const handleGroup = useCallback((next: GroupSummary) => {
-    setGroup(next);
-    setTopicId(null);
-    setTopicLabel("Entire group");
-    setStage(next.isForum ? "topics" : "fields");
-  }, []);
+  const handleSaveProfile = useCallback(
+    async (name: string): Promise<{ updated: boolean }> => {
+      if (!group) {
+        throw new Error("Choose a group before saving a profile.");
+      }
+
+      const path = profilesPath;
+      let file: ProfilesFile;
+      try {
+        file = await loadProfilesFile(path);
+      } catch (error) {
+        if (error instanceof ProfileError && error.reason === "missing") {
+          file = emptyProfilesFile(path);
+        } else {
+          throw error;
+        }
+      }
+
+      const trimmed = name.trim();
+      const updated = Object.hasOwn(file.profiles, trimmed);
+      const profile = {
+        chat: group.id,
+        output,
+        format,
+        fields: [...fields],
+        compression,
+        threading,
+        ...(topicId !== null ? { topic: topicId } : {}),
+        ...(range.since ? { since: range.since } : {}),
+        ...(range.until ? { until: range.until } : {}),
+        ...(range.limit !== undefined ? { limit: range.limit } : {}),
+        ...(overwrite && mode === "full" ? { overwrite: true } : {}),
+        ...(chunking.enabled
+          ? { maxTokens: chunking.budget, chunking: true }
+          : { chunking: false }),
+        tokenizer: chunking.tokenProfile,
+        safetyMargin: chunking.safetyMargin,
+        chunkOverlap: chunking.overlapMessages,
+        ...(mode === "incremental" ? { incremental: true } : {}),
+      };
+
+      let next: ProfilesFile;
+      try {
+        next = upsertProfile(file, trimmed, profile);
+        await saveProfilesFile(path, next);
+      } catch (error) {
+        if (error instanceof ProfileError) throw error;
+        throw new Error(
+          `Could not save the profile: ${describeError(error).message}`,
+        );
+      }
+      // The export that follows this save was configured by the profile that
+      // was just written, so record its provenance on the run.
+      setRunProfile(resolveProfile(next, trimmed));
+      return { updated };
+    },
+    [
+      group,
+      topicId,
+      output,
+      format,
+      fields,
+      compression,
+      threading,
+      overwrite,
+      mode,
+      chunking,
+      range,
+      profilesPath,
+    ],
+  );
 
   const handleTopic = useCallback((topic: TopicSummary | null) => {
     setTopicId(topic ? topic.id : null);
     setTopicLabel(topic ? topic.title : "Entire group");
+    setPreferredTopicId(null);
     setStage("fields");
   }, []);
 
@@ -451,6 +658,7 @@ export function App() {
   const handleDone = useCallback((result: ExportOutcome) => {
     setRunResume(null);
     setRunIncremental(null);
+    setRunProfile(null);
     setResumePlan(null);
     setResumeError(null);
     setIncrementalError(null);
@@ -672,6 +880,7 @@ export function App() {
           <HomeScreen
             account={account}
             onExport={beginExport}
+            onProfiles={() => setStage("profiles")}
             onAccount={() => setStage("account")}
             onHelp={() => setStage("help")}
             onQuit={quit}
@@ -682,8 +891,9 @@ export function App() {
           <GroupsScreen
             service={service}
             account={account}
+            initialQuery={groupsQuery || undefined}
             onSelect={handleGroup}
-            onBack={() => setStage("home")}
+            onBack={handleGroupsBack}
             onAuthExpired={handleAuthExpired}
           />
         );
@@ -694,6 +904,7 @@ export function App() {
             service={service}
             account={account}
             group={group}
+            initialTopicId={preferredTopicId ?? undefined}
             onSelect={handleTopic}
             onBack={() => setStage("groups")}
             onAuthExpired={handleAuthExpired}
@@ -800,6 +1011,8 @@ export function App() {
             error={mode === "incremental" ? incrementalError : resumeError}
             onStart={handleReviewStart}
             onBack={() => setStage("mode")}
+            onSaveProfile={handleSaveProfile}
+            profilesPathLabel={profilesPath}
           />
         );
       case "resume":
@@ -826,6 +1039,11 @@ export function App() {
             incremental={
               mode === "incremental" ? runIncremental ?? undefined : undefined
             }
+            profile={
+              runProfile
+                ? { name: runProfile.name, hash: runProfile.hash }
+                : undefined
+            }
             onDone={handleDone}
           />
         );
@@ -843,6 +1061,15 @@ export function App() {
             onHome={() => setStage("home")}
             onAgain={beginExport}
             onQuit={quit}
+          />
+        );
+      case "profiles":
+        return (
+          <ProfilesScreen
+            account={account}
+            profilesPath={profilesPath}
+            onApply={applyProfile}
+            onBack={() => setStage("home")}
           />
         );
       case "account":

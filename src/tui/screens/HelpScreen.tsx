@@ -23,6 +23,20 @@ export function HelpScreen({ account, onBack }: HelpScreenProps) {
         <Text bold>Navigation</Text>
         <Text dimColor>↑ ↓ move · Enter select or continue · Esc go back</Text>
         <Text dimColor>q quit from the home screen · ? open this help from the home screen</Text>
+        <Text dimColor>s on Review saves the current settings as a profile</Text>
+      </Box>
+
+      <Box flexDirection="column" marginTop={1}>
+        <Text bold>Profiles</Text>
+        <Text dimColor>
+          Home → Profiles loads saved settings from profiles.json. The profile chat
+          seeds the group search; its output and forum topic are used only when you
+          pick that chat.
+        </Text>
+        <Text dimColor>
+          Saving an existing name replaces it. telegram-export-cli reads the same
+          profiles with --profile.
+        </Text>
       </Box>
 
       <Box flexDirection="column" marginTop={1}>

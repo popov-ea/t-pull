@@ -7,12 +7,20 @@ import { theme } from "../theme.js";
 interface HomeScreenProps {
   account: Account;
   onExport: () => void;
+  onProfiles: () => void;
   onAccount: () => void;
   onHelp: () => void;
   onQuit: () => void;
 }
 
-export function HomeScreen({ account, onExport, onAccount, onHelp, onQuit }: HomeScreenProps) {
+export function HomeScreen({
+  account,
+  onExport,
+  onProfiles,
+  onAccount,
+  onHelp,
+  onQuit,
+}: HomeScreenProps) {
   return (
     <Layout account={account} hints="↑↓ move · Enter select · ? help · q quit">
       <Box flexDirection="column" marginBottom={1}>
@@ -30,6 +38,11 @@ export function HomeScreen({ account, onExport, onAccount, onHelp, onQuit }: Hom
             label: "Export a group",
             hint: "Choose a group, topic, fields and output file",
             onSelect: onExport,
+          },
+          {
+            label: "Profiles",
+            hint: "Load saved export settings",
+            onSelect: onProfiles,
           },
           {
             label: "Account",

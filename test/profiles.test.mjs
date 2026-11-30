@@ -1,17 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEFAULT_PROFILES_PATH,
   PROFILES_SCHEMA_VERSION,
   ProfileError,
+  emptyProfilesFile,
   loadProfilesFile,
   parseProfilesFile,
   profileHash,
   resolveProfile,
   resolveProfilesPath,
+  saveProfilesFile,
+  upsertProfile,
   validateProfilesFile,
 } from "../dist/core/profiles.js";
 
@@ -421,4 +432,353 @@ test("resolveProfilesPath honors the flag, then the environment, then the defaul
     if (previous === undefined) delete process.env.TELEGRAM_EXPORT_PROFILES;
     else process.env.TELEGRAM_EXPORT_PROFILES = previous;
   }
+});
+
+test("the loader preserves a valid top-level $schema", () => {
+  const withSchema = parseProfilesFile(
+    profilesFile({ format: "jsonl" }),
+    "profiles.json",
+  );
+  assert.equal(withSchema.schema, "./profiles.schema.json");
+
+  const withoutSchema = parseProfilesFile(
+    { schema_version: 1, profiles: {} },
+    "profiles.json",
+  );
+  assert.equal(withoutSchema.schema, undefined);
+});
+
+test("upsertProfile adds and replaces profiles in place without mutating the input", () => {
+  const original = parseProfilesFile(
+    profilesFile({ chat: "-1001", format: "jsonl" }),
+    "profiles.json",
+  );
+  const originalNames = Object.keys(original.profiles);
+
+  const added = upsertProfile(original, "  beta  ", {
+    chat: "@beta",
+    format: "markdown",
+  });
+  assert.deepEqual(Object.keys(added.profiles), [...originalNames, "beta"]);
+  assert.equal(added.profiles.beta.name, "beta");
+  assert.equal(added.profiles.beta.chat, "@beta");
+  assert.equal(added.profiles.beta.format, "markdown");
+  assert.deepEqual(Object.keys(added.profiles.beta), [
+    "chat",
+    "format",
+  ]);
+  assert.equal(added.schema, "./profiles.schema.json");
+
+  // The input file and its profiles are untouched.
+  assert.deepEqual(Object.keys(original.profiles), originalNames);
+  assert.equal(original.profiles.beta, undefined);
+  assert.equal(original.profiles["weekly-rag"].format, "jsonl");
+
+  const replaced = upsertProfile(added, "weekly-rag", {
+    format: "sqlite",
+    fields: "all",
+  });
+  // Replacing keeps the original position and drops omitted values.
+  assert.deepEqual(Object.keys(replaced.profiles), ["weekly-rag", "beta"]);
+  assert.equal(replaced.profiles["weekly-rag"].format, "sqlite");
+  assert.equal(replaced.profiles["weekly-rag"].chat, undefined);
+  assert.equal(replaced.profiles["weekly-rag"].fields, "all");
+  assert.equal(added.profiles["weekly-rag"].format, "jsonl");
+});
+
+test("upsertProfile rejects invalid names with a path", () => {
+  const file = parseProfilesFile(profilesFile({ format: "jsonl" }), "profiles.json");
+  const invalidNames = ["", "   ", "x".repeat(65), "line\nbreak", "bell\u0007"];
+  for (const name of invalidNames) {
+    assert.throws(
+      () => upsertProfile(file, name, { format: "jsonl" }),
+      (error) => {
+        assert.ok(error instanceof ProfileError, String(error));
+        assert.equal(error.reason, "invalid");
+        assert.equal(error.path, "profiles");
+        assert.ok(error.message.includes("profiles.json"));
+        assert.match(error.message, /profile name/i);
+        return true;
+      },
+      `expected ${JSON.stringify(name)} to be rejected`,
+    );
+  }
+
+  const longest = upsertProfile(file, "x".repeat(64), { format: "jsonl" });
+  assert.equal(longest.profiles["x".repeat(64)].name, "x".repeat(64));
+});
+
+test("upsertProfile applies the loader validation and names the exact field", () => {
+  const file = parseProfilesFile(profilesFile({ format: "jsonl" }), "profiles.json");
+  const invalid = [
+    [{ format: "xml" }, "profiles.bad.format"],
+    [{ chunking: false, maxTokens: 8000 }, "profiles.bad.max_tokens"],
+    [{ incremental: true, resume: true }, "profiles.bad.resume"],
+    [{ safetyMargin: 51 }, "profiles.bad.safety_margin"],
+    [{ chunkOverlap: 11 }, "profiles.bad.chunk_overlap"],
+    [{ topic: 0 }, "profiles.bad.topic"],
+    [{ since: "2026-05-01", until: "2026-04-01" }, "profiles.bad.since"],
+    [{ fields: ["id", "id"] }, "profiles.bad.fields"],
+    [{ bogus: true }, "profiles.bad.bogus"],
+  ];
+
+  for (const [profile, path] of invalid) {
+    assert.throws(
+      () => upsertProfile(file, "bad", profile),
+      (error) => {
+        assert.ok(error instanceof ProfileError);
+        assert.equal(error.reason, "invalid");
+        assert.equal(error.path, path);
+        assert.ok(error.message.includes(path));
+        return true;
+      },
+      `expected ${path} to be rejected`,
+    );
+  }
+});
+
+test("saveProfilesFile writes canonical JSON and loadProfilesFile round-trips it", async () => {
+  await withTempDir("telegram-export-profiles-save-", async (dir) => {
+    const path = join(dir, "nested", "profiles.json");
+    const file = parseProfilesFile(
+      profilesFile({
+        chat: "-1001",
+        output: "./exports/weekly.jsonl",
+        format: "jsonl",
+        fields: ["id", "date"],
+        chunking: true,
+        max_tokens: 4096,
+        tokenizer: "claude",
+        safety_margin: 10,
+        chunk_overlap: 1,
+        incremental: true,
+      }),
+      "profiles.json",
+    );
+
+    await saveProfilesFile(path, file);
+    const loaded = await loadProfilesFile(path);
+    assert.equal(loaded.schema, "./profiles.schema.json");
+    assert.deepEqual(Object.keys(loaded.profiles), ["weekly-rag"]);
+    const profile = loaded.profiles["weekly-rag"];
+    assert.equal(profile.chat, "-1001");
+    assert.equal(profile.output, "./exports/weekly.jsonl");
+    assert.equal(profile.format, "jsonl");
+    assert.deepEqual(profile.fields, ["id", "date"]);
+    assert.equal(profile.maxTokens, 4096);
+    assert.equal(profile.chunking, true);
+    assert.equal(profile.tokenizer, "claude");
+    assert.equal(profile.safetyMargin, 10);
+    assert.equal(profile.chunkOverlap, 1);
+    assert.equal(profile.incremental, true);
+
+    const content = await readFile(path, "utf8");
+    assert.ok(content.endsWith("\n"));
+    assert.match(content, /^\{\n  "\$schema"/);
+    const raw = JSON.parse(content);
+    assert.equal(raw.$schema, "./profiles.schema.json");
+    assert.equal(raw.schema_version, 1);
+    assert.equal("name" in raw.profiles["weekly-rag"], false);
+    assert.equal("hash" in raw.profiles["weekly-rag"], false);
+    assert.deepEqual(Object.keys(raw.profiles), ["weekly-rag"]);
+
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    assert.equal((await stat(join(dir, "nested"))).mode & 0o777, 0o700);
+    assert.deepEqual(await readdir(join(dir, "nested")), ["profiles.json"]);
+  });
+});
+
+test("saveProfilesFile replaces an existing file atomically and leaves no temp files", async () => {
+  await withTempDir("telegram-export-profiles-replace-", async (dir) => {
+    const path = join(dir, "profiles.json");
+    await writeFile(
+      path,
+      `${JSON.stringify({ schema_version: 1, profiles: { old: { format: "toon" } } })}\n`,
+      { mode: 0o600 },
+    );
+
+    const file = parseProfilesFile(
+      { schema_version: 1, profiles: { fresh: { format: "markdown" } } },
+      path,
+    );
+    await saveProfilesFile(path, file);
+
+    const loaded = await loadProfilesFile(path);
+    assert.deepEqual(Object.keys(loaded.profiles), ["fresh"]);
+    assert.equal(loaded.schema, undefined);
+    assert.deepEqual(await readdir(dir), ["profiles.json"]);
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
+  });
+});
+
+test("a failed save leaves the previous valid file and no temp files", async () => {
+  await withTempDir("telegram-export-profiles-failed-save-", async (dir) => {
+    const path = join(dir, "profiles.json");
+    const valid = parseProfilesFile(
+      profilesFile({ format: "jsonl" }),
+      "profiles.json",
+    );
+    await saveProfilesFile(path, valid);
+    const before = await readFile(path, "utf8");
+
+    const invalid = {
+      schemaVersion: 1,
+      profiles: {
+        broken: { name: "broken", chunking: false, maxTokens: 10 },
+      },
+      source: path,
+    };
+    await assert.rejects(
+      saveProfilesFile(path, invalid),
+      (error) => {
+        assert.ok(error instanceof ProfileError);
+        assert.equal(error.reason, "invalid");
+        assert.equal(error.path, "profiles.broken.max_tokens");
+        return true;
+      },
+    );
+    assert.equal(await readFile(path, "utf8"), before);
+    assert.deepEqual(await readdir(dir), ["profiles.json"]);
+    assert.equal(Object.keys((await loadProfilesFile(path)).profiles).length, 1);
+
+    // A path whose parent is a regular file fails cleanly as well.
+    const blocker = join(dir, "not-a-directory");
+    await writeFile(blocker, "keep");
+    await assert.rejects(
+      saveProfilesFile(join(blocker, "profiles.json"), valid),
+      (error) => {
+        assert.ok(error instanceof ProfileError);
+        assert.match(error.message, /Could not save the profiles file/);
+        return true;
+      },
+    );
+    assert.equal(await readFile(blocker, "utf8"), "keep");
+    assert.deepEqual(await readdir(dir), ["not-a-directory", "profiles.json"]);
+  });
+});
+
+test("a rename failure removes the temporary file", async () => {
+  await withTempDir("telegram-export-profiles-rename-failure-", async (dir) => {
+    const target = join(dir, "profiles.json");
+    await mkdir(target);
+    const file = parseProfilesFile(
+      profilesFile({ format: "jsonl" }),
+      "profiles.json",
+    );
+
+    await assert.rejects(
+      saveProfilesFile(target, file),
+      (error) => {
+        assert.ok(error instanceof ProfileError);
+        assert.match(error.message, /Could not save the profiles file/);
+        return true;
+      },
+    );
+
+    assert.deepEqual(await readdir(target), []);
+    const leftovers = (await readdir(dir)).filter((name) =>
+      name.startsWith(".profiles.json."),
+    );
+    assert.deepEqual(leftovers, []);
+  });
+});
+
+test("profileHash is unaffected by the file $schema", () => {
+  const profile = { chat: "-1001", format: "jsonl", fields: ["id"] };
+  const withSchema = parseProfilesFile(
+    { $schema: "./profiles.schema.json", schema_version: 1, profiles: { weekly: profile } },
+    "a.json",
+  );
+  const withoutSchema = parseProfilesFile(
+    { schema_version: 1, profiles: { weekly: profile } },
+    "b.json",
+  );
+
+  assert.equal(withSchema.schema, "./profiles.schema.json");
+  assert.equal(withoutSchema.schema, undefined);
+  assert.equal(
+    profileHash(resolveProfile(withSchema, "weekly").profile),
+    profileHash(resolveProfile(withoutSchema, "weekly").profile),
+  );
+  assert.equal(
+    resolveProfile(withSchema, "weekly").hash,
+    resolveProfile(withoutSchema, "weekly").hash,
+  );
+});
+
+test("a profile saved from the TUI settings validates and upserts", () => {
+  const settings = {
+    chat: "-1001234567890",
+    output: "/tmp/exports/weekly.jsonl",
+    format: "jsonl",
+    fields: ["id", "date"],
+    compression: "none",
+    threading: "flat",
+    topic: 3,
+    since: "2026-01-01",
+    until: "2026-02-01",
+    limit: 1000,
+    overwrite: true,
+    chunking: false,
+    tokenizer: "o200k",
+    safetyMargin: 0,
+    chunkOverlap: 2,
+    incremental: false,
+  };
+  const document = {
+    schema_version: 1,
+    profiles: {
+      "tui-saved": {
+        chat: settings.chat,
+        output: settings.output,
+        format: settings.format,
+        fields: settings.fields,
+        compression: settings.compression,
+        threading: settings.threading,
+        topic: settings.topic,
+        since: settings.since,
+        until: settings.until,
+        limit: settings.limit,
+        overwrite: settings.overwrite,
+        chunking: settings.chunking,
+        tokenizer: settings.tokenizer,
+        safety_margin: settings.safetyMargin,
+        chunk_overlap: settings.chunkOverlap,
+        incremental: settings.incremental,
+      },
+    },
+  };
+
+  const validated = validateProfilesFile(document, "profiles.json");
+  assert.deepEqual(Object.keys(validated.profiles["tui-saved"]), [
+    "chat",
+    "output",
+    "format",
+    "fields",
+    "compression",
+    "threading",
+    "topic",
+    "since",
+    "until",
+    "limit",
+    "overwrite",
+    "chunking",
+    "tokenizer",
+    "safetyMargin",
+    "chunkOverlap",
+    "incremental",
+  ]);
+
+  const upserted = upsertProfile(
+    emptyProfilesFile("profiles.json"),
+    "tui-saved",
+    settings,
+  );
+  assert.deepEqual(Object.keys(upserted.profiles), ["tui-saved"]);
+  assert.equal(upserted.profiles["tui-saved"].name, "tui-saved");
+  assert.equal(upserted.profiles["tui-saved"].output, "/tmp/exports/weekly.jsonl");
+  assert.equal(upserted.profiles["tui-saved"].maxTokens, undefined);
+  assert.equal(upserted.profiles["tui-saved"].chunking, false);
+  assert.equal(upserted.profiles["tui-saved"].safetyMargin, 0);
+  assert.equal(upserted.profiles["tui-saved"].chunkOverlap, 2);
 });

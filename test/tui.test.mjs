@@ -1,12 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { createElement } from "react";
 import { render } from "ink";
 import { DEFAULT_CHUNKING } from "../dist/core/types.js";
 import { incrementalUnsupportedReason } from "../dist/tui/mode.js";
 import { ModeScreen } from "../dist/tui/screens/ModeScreen.js";
+import { ProfilesScreen } from "../dist/tui/screens/ProfilesScreen.js";
 import { ResultScreen } from "../dist/tui/screens/ResultScreen.js";
+import { ReviewScreen } from "../dist/tui/screens/ReviewScreen.js";
+import { TopicsScreen } from "../dist/tui/screens/TopicsScreen.js";
 
 const ACCOUNT = { id: "1", name: "Tester" };
 const noop = () => undefined;
@@ -70,6 +76,21 @@ function normalized(text) {
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+async function withTempDir(prefix, run) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  try {
+    return await run(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function typeText(screen, text) {
+  for (const character of text) {
+    await screen.press(character);
+  }
+}
+
 async function mount(element) {
   const stdout = new TestStdout();
   const stdin = new TestStdin();
@@ -123,6 +144,37 @@ function doneOutcome({
       ...(warnings.length === 0 ? {} : { warnings }),
     },
   };
+}
+
+function reviewScreen(overrides = {}) {
+  return createElement(ReviewScreen, {
+    account: ACCOUNT,
+    group: {
+      id: "-1001234567890",
+      title: "Release planning",
+      username: "release",
+      archived: false,
+      isForum: false,
+      dialog: {},
+    },
+    topicId: null,
+    topicLabel: "Entire group",
+    fields: [],
+    range: {},
+    output: "/tmp/chat.jsonl",
+    overwrite: false,
+    format: "jsonl",
+    compression: "none",
+    threading: "flat",
+    chunking: DEFAULT_CHUNKING,
+    chunked: false,
+    mode: "full",
+    onStart: noop,
+    onBack: noop,
+    onSaveProfile: async () => ({ updated: false }),
+    profilesPathLabel: "/tmp/profiles.json",
+    ...overrides,
+  });
 }
 
 function resultScreen(outcome, mode = "incremental") {
@@ -289,6 +341,198 @@ test("ResultScreen keeps output wording for a cancelled incremental JSONL run", 
     assert.match(screen.text, /Output: \/tmp\/chat\.jsonl/);
     assert.doesNotMatch(screen.text, /Partial file/);
     assert.doesNotMatch(screen.text, /not renamed to the final output path/);
+  } finally {
+    screen.unmount();
+  }
+});
+
+test("ProfilesScreen treats a missing file as an empty list", async () => {
+  await withTempDir("telegram-export-tui-profiles-empty-", async (dir) => {
+    const path = join(dir, "profiles.json");
+    const previous = process.env.TELEGRAM_EXPORT_PROFILES;
+    process.env.TELEGRAM_EXPORT_PROFILES = path;
+    const screen = await mount(
+      createElement(ProfilesScreen, {
+        account: ACCOUNT,
+        onApply: noop,
+        onBack: noop,
+      }),
+    );
+
+    try {
+      assert.match(screen.text, /No profiles found\./);
+      assert.match(screen.text, /Save one from the Review screen with s/);
+      // The path is wrapped in the empty-state box at 80 columns.
+      assert.match(screen.text, /telegram-export-tui-profi/);
+      assert.match(screen.text, /profiles\.json/);
+      assert.ok(screen.text.includes("File:"), screen.text);
+    } finally {
+      screen.unmount();
+      if (previous === undefined) delete process.env.TELEGRAM_EXPORT_PROFILES;
+      else process.env.TELEGRAM_EXPORT_PROFILES = previous;
+    }
+  });
+});
+
+test("ProfilesScreen lists sorted profiles and Enter applies the selected one", async () => {
+  await withTempDir("telegram-export-tui-profiles-list-", async (dir) => {
+    const path = join(dir, "profiles.json");
+    await writeFile(
+      path,
+      `${JSON.stringify(
+        {
+          schema_version: 1,
+          profiles: {
+            zeta: {
+              chat: "@zeta",
+              format: "markdown",
+              incremental: true,
+              output: "./exports/zeta.md",
+            },
+            alpha: {
+              chat: "-1001",
+              output: "/tmp/alpha.jsonl",
+              format: "jsonl",
+              fields: ["id", "date"],
+            },
+            gamma: {
+              resume: true,
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const applied = [];
+    const screen = await mount(
+      createElement(ProfilesScreen, {
+        account: ACCOUNT,
+        profilesPath: path,
+        onApply: (profile) => applied.push(profile),
+        onBack: noop,
+      }),
+    );
+
+    try {
+      assert.match(screen.text, /alpha/);
+      assert.match(screen.text, /zeta/);
+      assert.match(screen.text, /gamma/);
+      assert.match(screen.text, /-1001/);
+      assert.match(screen.text, /JSONL/);
+      assert.match(screen.text, /Markdown/);
+      assert.match(screen.text, /config default/);
+      assert.match(screen.text, /Mode: Full/);
+      assert.match(screen.text, /Incremental/);
+      assert.match(screen.text, /Resume/);
+      assert.match(screen.text, /chat not set/);
+      assert.match(screen.text, /Output: \/tmp\/alpha\.jsonl/);
+
+      await screen.press("\r");
+      assert.equal(applied.length, 1);
+      assert.equal(applied[0].name, "alpha");
+      assert.equal(applied[0].chat, "-1001");
+      assert.equal(applied[0].format, "jsonl");
+      assert.deepEqual(applied[0].fields, ["id", "date"]);
+      assert.match(applied[0].hash, /^[0-9a-f]{64}$/);
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("ReviewScreen saves a named profile from the s prompt", async () => {
+  const names = [];
+  const screen = await mount(
+    reviewScreen({
+      onSaveProfile: async (name) => {
+        names.push(name);
+        return { updated: false };
+      },
+    }),
+  );
+
+  try {
+    assert.doesNotMatch(screen.text, /Save export profile/);
+
+    await screen.press("s");
+    assert.match(screen.text, /Save export profile/);
+    assert.match(screen.text, /Enter save · Esc cancel/);
+    assert.match(screen.text, /\/tmp\/profiles\.json/);
+
+    await typeText(screen, "weekly-rag");
+    assert.match(screen.text, /weekly-rag/);
+    await screen.press("\r");
+    await delay(120);
+
+    assert.deepEqual(names, ["weekly-rag"]);
+    assert.match(screen.text, /Saved profile weekly-rag\./);
+  } finally {
+    screen.unmount();
+  }
+});
+
+test("ReviewScreen rejects an empty profile name without calling the saver", async () => {
+  const names = [];
+  const screen = await mount(
+    reviewScreen({
+      onSaveProfile: async (name) => {
+        names.push(name);
+        return { updated: true };
+      },
+    }),
+  );
+
+  try {
+    await screen.press("s");
+    await screen.press("\r");
+    await delay(120);
+
+    assert.match(screen.text, /Enter a profile name\./);
+    assert.match(screen.text, /Save export profile/);
+    assert.deepEqual(names, []);
+  } finally {
+    screen.unmount();
+  }
+});
+
+test("TopicsScreen preselects the topic stored in a loaded profile", async () => {
+  const selected = [];
+  const service = {
+    async topics() {
+      return [
+        { id: 1, title: "General", pinned: false, closed: false },
+        { id: 2, title: "Release notes", pinned: false, closed: false },
+      ];
+    },
+  };
+
+  const screen = await mount(
+    createElement(TopicsScreen, {
+      service,
+      account: ACCOUNT,
+      group: {
+        id: "-1001",
+        title: "Release forum",
+        username: "release_forum",
+        archived: false,
+        isForum: true,
+        dialog: {},
+      },
+      initialTopicId: 2,
+      onSelect: (topic) => selected.push(topic),
+      onBack: noop,
+      onAuthExpired: noop,
+    }),
+  );
+
+  try {
+    await delay(150);
+    assert.match(screen.text, /Release notes/);
+    await screen.press("\r");
+    assert.equal(selected.length, 1);
+    assert.equal(selected[0].id, 2);
+    assert.equal(selected[0].title, "Release notes");
   } finally {
     screen.unmount();
   }
