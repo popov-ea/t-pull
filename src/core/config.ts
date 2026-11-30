@@ -24,6 +24,7 @@ const CONFIG_DIR = join(homedir(), ".config", "telegram-export");
 export const configPath = join(CONFIG_DIR, "config.json");
 export const credentialsPath = join(CONFIG_DIR, "credentials.json");
 export const sessionPath = join(CONFIG_DIR, "session");
+export const userProxyPath = join(CONFIG_DIR, "proxy.json");
 
 export async function ensureConfigDir(): Promise<void> {
   await mkdir(CONFIG_DIR, { recursive: true, mode: 0o700 });

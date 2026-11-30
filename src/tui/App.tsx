@@ -10,6 +10,7 @@ import {
   saveCredentials,
 } from "../core/config.js";
 import { describeError } from "../core/errors.js";
+import { loadProxyConfig, type ProxyConfig } from "../core/proxy.js";
 import { TelegramService } from "../core/telegram.js";
 import type {
   Account,
@@ -84,6 +85,7 @@ export function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [service, setService] = useState<TelegramService | null>(null);
   const [account, setAccount] = useState<Account | null>(null);
+  const [proxy, setProxy] = useState<ProxyConfig | null>(null);
 
   const [group, setGroup] = useState<GroupSummary | null>(null);
   const [topicId, setTopicId] = useState<number | null>(null);
@@ -113,9 +115,10 @@ export function App() {
 
     void (async () => {
       try {
-        const [loadedConfig, loadedCredentials] = await Promise.all([
+        const [loadedConfig, loadedCredentials, loadedProxy] = await Promise.all([
           loadConfig(),
           loadCredentials(),
+          loadProxyConfig(),
         ]);
         if (cancelled) return;
 
@@ -124,14 +127,19 @@ export function App() {
         setFormat(loadedConfig.format);
         setCompression(loadedConfig.compression);
         setChunking(loadedConfig.chunking);
+        setProxy(loadedProxy);
 
         if (!loadedCredentials) {
           setStage("setup");
           return;
         }
 
-        setBootStatus("Connecting to Telegram...");
-        const created = await TelegramService.create(loadedCredentials);
+        setBootStatus(
+          loadedProxy
+            ? `Connecting to Telegram through ${loadedProxy.type.toUpperCase()} proxy...`
+            : "Connecting to Telegram...",
+        );
+        const created = await TelegramService.create(loadedCredentials, loadedProxy);
         if (cancelled) {
           await created.close();
           return;
@@ -546,6 +554,7 @@ export function App() {
           <AccountScreen
             account={account}
             service={service}
+            proxy={proxy}
             onBack={() => setStage("home")}
             onSignedOut={handleSignedOut}
           />

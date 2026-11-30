@@ -3,6 +3,7 @@ import { Api, TelegramClient } from "teleproto";
 import { Logger, LogLevel } from "teleproto/extensions/Logger";
 import { StringSession } from "teleproto/sessions";
 import { deleteSession, readSession, writeSession } from "./config.js";
+import { createProxyTransport, type ProxyConfig } from "./proxy.js";
 import type {
   Account,
   Credentials,
@@ -61,7 +62,10 @@ export class TelegramService {
     private readonly session: StringSession,
   ) {}
 
-  static async create(credentials: Credentials): Promise<TelegramService> {
+  static async create(
+    credentials: Credentials,
+    proxy?: ProxyConfig | null,
+  ): Promise<TelegramService> {
     const saved = (await readSession()).trim();
     let session: StringSession;
     try {
@@ -71,16 +75,25 @@ export class TelegramService {
       session = new StringSession("");
     }
     const logger = new Logger(LogLevel.NONE);
+    const transport = proxy ? createProxyTransport(proxy) : undefined;
     const client = new TelegramClient(session, credentials.apiId, credentials.apiHash, {
       connectionRetries: 5,
       floodSleepThreshold: 300,
       baseLogger: logger,
+      ...(transport ? { transport } : {}),
     });
     try {
       await client.connect();
       return new TelegramService(client, session);
     } catch (error) {
       await client.disconnect();
+      if (proxy) {
+        throw new Error(
+          `Could not connect to Telegram through the configured proxy (${proxy.host}:${proxy.port}): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
       throw error;
     }
   }

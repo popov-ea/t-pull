@@ -6,3 +6,5 @@ dist/
 chat*.json
 .env
 .DS_Store
+proxy.json
+proxy.local.json
