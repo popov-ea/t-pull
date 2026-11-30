@@ -34,7 +34,7 @@ export function FieldsScreen({ account, initial, onNext, onBack }: FieldsScreenP
       </Text>
       <Text dimColor wrap="wrap">
         Text is always exported. JSONL and TOON omit unavailable fields; SQLite stores them as NULL.
-        Transcript and Markdown show sender, date and reply target only when selected.
+        Markdown shows sender, date and reply target only when selected.
       </Text>
 
       <Box marginTop={1}>

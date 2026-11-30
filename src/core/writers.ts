@@ -112,52 +112,6 @@ class JsonlWriter extends TextWriter {
   }
 }
 
-class TranscriptWriter extends TextWriter {
-  private previousDate: string | undefined;
-  private previousSender: string | undefined;
-  private wroteMessage = false;
-
-  async writeHeader(): Promise<void> {
-    const lines = [
-      `# Group: ${this.settings.group.title}`,
-      `# Scope: ${topicLabel(this.settings)}`,
-      `# Exported: ${new Date().toISOString()}`,
-      "",
-    ];
-    await this.write(`${lines.join("\n")}\n`);
-  }
-
-  async writeMessage(message: Api.Message): Promise<void> {
-    const showDate = this.settings.fields.includes("date");
-    const showSender = this.settings.fields.includes("sender_name");
-    const showReply = this.settings.fields.includes("reply_to_id");
-    const iso = formatIsoDate(message.date);
-    const date = iso.slice(0, 10);
-    const time = iso.slice(11, 16);
-
-    if (showDate && date !== this.previousDate) {
-      if (this.wroteMessage) await this.write("\n");
-      await this.write(`## ${date}\n`);
-      this.previousDate = date;
-      this.previousSender = undefined;
-    }
-
-    const sender = showSender ? senderDisplayName(message) : undefined;
-    const showSenderPrefix = sender !== undefined && sender !== this.previousSender;
-    const senderPart = showSenderPrefix ? `${sender}: ` : "";
-    const replyPart =
-      showReply && message.replyToMsgId !== undefined
-        ? `↳#${message.replyToMsgId} `
-        : "";
-    const timePart = showDate ? `[${time}] ` : "";
-    const text = message.message.replace(/\s+$/u, "");
-
-    await this.write(`${timePart}${senderPart}${replyPart}${text}\n`);
-    this.previousSender = sender;
-    this.wroteMessage = true;
-  }
-}
-
 class MarkdownWriter extends TextWriter {
   async writeHeader(): Promise<void> {
     const lines = [
@@ -452,8 +406,6 @@ export function createWriter(
   switch (settings.format) {
     case "jsonl":
       return new JsonlWriter(settings, partialPath);
-    case "transcript":
-      return new TranscriptWriter(settings, partialPath);
     case "markdown":
       return new MarkdownWriter(settings, partialPath);
     case "toon":

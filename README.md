@@ -1,6 +1,6 @@
 # telegram-export
 
-An interactive terminal app that exports the text of a Telegram group to JSONL, Transcript, Markdown, TOON or SQLite, suitable for further processing with an LLM. It signs in with your own Telegram account through [teleproto](https://www.npmjs.com/package/teleproto), the maintained fork of GramJS.
+An interactive terminal app that exports the text of a Telegram group to TOON (default), JSONL, Markdown or SQLite, suitable for further processing with an LLM. It signs in with your own Telegram account through [teleproto](https://www.npmjs.com/package/teleproto), the maintained fork of GramJS.
 
 The app is TUI-only: there are no export commands or flags. Everything is configured on screen. The interface is in English.
 
@@ -56,7 +56,7 @@ Home → Group → Topic (forums only) → Fields → Range → Format → Outpu
 - **Topic** appears for groups with topics enabled. Choose a topic or **Entire group**. The General topic is listed as a normal topic.
 - **Fields** selects the metadata to include. `text` is always exported.
 - **Range** optionally sets a `since` date, an `until` date, and a maximum message count. Dates are UTC and inclusive. Leave a field empty for no restriction.
-- **Format** chooses JSONL, Transcript, Markdown, TOON or SQLite. Each option shows what it is best for. Use Space on the Compression row to enable Zstandard.
+- **Format** chooses TOON (default), JSONL, Markdown or SQLite. Each option shows what it is best for. Use Space on the Compression row to enable Zstandard.
 - **Output** sets the path; the file extension follows the selected format. `~` expands to your home directory, and missing folders are created. If the file already exists, the app asks before replacing it.
 - **Review** shows the full configuration. Nothing is written until you press Enter.
 - **Running** shows progress and can be cancelled with Esc or Ctrl+C.
@@ -81,10 +81,9 @@ The Format screen explains what each format is best for:
 
 | Format | Best for | What it writes |
 |---|---|---|
+| **TOON** (default) | Structured LLM input | Compact tabular records with the same fields as JSONL, usually fewer tokens. See [toonformat.dev](https://toonformat.dev/). |
 | **JSONL** | Pipelines and compatibility | One JSON object per line. Streamable and easy to re-process. |
-| **Transcript** | LLM context with low token cost | Compact text chat log with sender and time. |
 | **Markdown** | Reading and sharing | Readable transcript with bold senders, dates and message blocks. |
-| **TOON** | Structured LLM input | Compact tabular records with the same fields as JSONL, usually fewer tokens. See [toonformat.dev](https://toonformat.dev/). |
 | **SQLite** | Search, RAG and analysis | Single database with `messages` and a `messages_fts` full-text index. |
 
 Text formats can be compressed with **Zstandard**. Compression is not applied to SQLite. Unpack with:
@@ -108,7 +107,7 @@ Zstandard is applied after the text file is written and reads the complete file 
 | `reply_to_id` | ID of the message this one replies to |
 | `edited_at` | UTC timestamp of the last edit, when edited |
 
-JSONL and TOON include only selected fields and omit unavailable ones. SQLite always creates all columns and stores unselected or unavailable values as `NULL`. Transcript and Markdown render sender, date and reply target only when those fields are selected.
+JSONL and TOON include only selected fields and omit unavailable ones. SQLite always creates all columns and stores unselected or unavailable values as `NULL`. Markdown renders sender, date and reply target only when those fields are selected.
 
 ### Examples
 
@@ -116,18 +115,6 @@ JSONL:
 
 ```json
 {"text":"Hello","id":12345,"date":"2026-01-15T10:00:00.000Z","sender_id":"123456789","sender_name":"Alex"}
-```
-
-Transcript:
-
-```text
-# Group: Test Group
-# Scope: Entire group
-# Exported: 2026-01-15T10:03:00.000Z
-
-## 2026-01-15
-[10:00] Alex: Hello
-[10:03] Maria: ↳#12345 Hi
 ```
 
 Markdown:

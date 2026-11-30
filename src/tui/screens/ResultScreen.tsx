@@ -25,8 +25,6 @@ function formatHint(format: ExportFormat): string {
   switch (format) {
     case "jsonl":
       return "Each line is one JSON object.";
-    case "transcript":
-      return "Compact text transcript with sender and time.";
     case "markdown":
       return "Readable Markdown transcript.";
     case "toon":

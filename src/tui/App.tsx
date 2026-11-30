@@ -25,7 +25,7 @@ import type {
   HumanError,
   TopicSummary,
 } from "../core/types.js";
-import { outputExtension } from "../core/types.js";
+import { DEFAULT_FORMAT, outputExtension } from "../core/types.js";
 import { AccountScreen } from "./screens/AccountScreen.js";
 import { BootScreen } from "./screens/BootScreen.js";
 import { FieldsScreen } from "./screens/FieldsScreen.js";
@@ -85,7 +85,7 @@ export function App() {
   const [topicId, setTopicId] = useState<number | null>(null);
   const [topicLabel, setTopicLabel] = useState("Entire group");
   const [fields, setFields] = useState<Field[]>([]);
-  const [format, setFormat] = useState<ExportFormat>("jsonl");
+  const [format, setFormat] = useState<ExportFormat>(DEFAULT_FORMAT);
   const [compression, setCompression] = useState<Compression>("none");
   const [range, setRange] = useState<ExportRange>({});
   const [output, setOutput] = useState("");

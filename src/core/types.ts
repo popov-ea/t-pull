@@ -23,7 +23,7 @@ export const FIELD_OPTIONS: ReadonlyArray<{
 
 export const ALL_FIELDS: Field[] = FIELD_OPTIONS.map((option) => option.key);
 
-export type ExportFormat = "jsonl" | "transcript" | "markdown" | "toon" | "sqlite";
+export type ExportFormat = "toon" | "jsonl" | "markdown" | "sqlite";
 export type Compression = "none" | "zstd";
 
 export interface FormatOption {
@@ -37,6 +37,15 @@ export interface FormatOption {
 
 export const FORMAT_OPTIONS: ReadonlyArray<FormatOption> = [
   {
+    key: "toon",
+    label: "TOON",
+    extension: ".toon",
+    summary: "Compact structured format",
+    bestFor: "Structured LLM input",
+    description:
+      "Keeps fields like id, date and sender but usually uses fewer tokens than JSON. Best when an LLM must extract structure from the export. Recommended default.",
+  },
+  {
     key: "jsonl",
     label: "JSONL",
     extension: ".jsonl",
@@ -46,31 +55,13 @@ export const FORMAT_OPTIONS: ReadonlyArray<FormatOption> = [
       "Streamable and universally parseable. Best for scripts, chunking and re-processing. Unavailable metadata fields are omitted from each line.",
   },
   {
-    key: "transcript",
-    label: "Transcript",
-    extension: ".txt",
-    summary: "Compact text chat log",
-    bestFor: "LLM context with low token cost",
-    description:
-      "Keeps sender and time with minimal punctuation and no repeated keys. Best for feeding a whole conversation to an LLM.",
-  },
-  {
     key: "markdown",
     label: "Markdown",
     extension: ".md",
     summary: "Readable chat transcript",
     bestFor: "Reading and sharing",
     description:
-      "Bold sender names, dates and one block per message. Best for humans and chat-style prompts; slightly more tokens than Transcript.",
-  },
-  {
-    key: "toon",
-    label: "TOON",
-    extension: ".toon",
-    summary: "Compact structured format",
-    bestFor: "Structured LLM input",
-    description:
-      "Keeps fields like id, date and sender but usually uses fewer tokens than JSON. Best when an LLM must extract structure from the export.",
+      "Bold sender names, dates and one block per message. Best for humans and chat-style prompts.",
   },
   {
     key: "sqlite",
@@ -83,7 +74,7 @@ export const FORMAT_OPTIONS: ReadonlyArray<FormatOption> = [
   },
 ];
 
-export const DEFAULT_FORMAT: ExportFormat = "jsonl";
+export const DEFAULT_FORMAT: ExportFormat = "toon";
 export const DEFAULT_COMPRESSION: Compression = "none";
 
 export const COMPRESSION_OPTIONS: ReadonlyArray<{

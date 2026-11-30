@@ -36,7 +36,7 @@ export function HelpScreen({ account, onBack }: HelpScreenProps) {
         <Text bold>Range and output</Text>
         <Text dimColor>Dates are UTC and inclusive. A limit stops after the given count.</Text>
         <Text dimColor>
-          Formats: JSONL, Transcript, Markdown, TOON or SQLite. Zstandard compression is optional
+          Formats: TOON (default), JSONL, Markdown or SQLite. Zstandard compression is optional
           for text formats.
         </Text>
         <Text dimColor>

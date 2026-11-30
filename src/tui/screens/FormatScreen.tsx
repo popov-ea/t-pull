@@ -1,6 +1,7 @@
 import { Box, Text, useInput } from "ink";
 import { useEffect, useState } from "react";
 import {
+  DEFAULT_FORMAT,
   FORMAT_OPTIONS,
   compressionLabel,
   type Account,
@@ -22,7 +23,7 @@ const COMPRESSION_ROW = FORMAT_OPTIONS.length;
 const ROW_COUNT = FORMAT_OPTIONS.length + 1;
 const INITIAL_FORMAT_INDEX = Math.max(
   0,
-  FORMAT_OPTIONS.findIndex((option) => option.key === "jsonl"),
+  FORMAT_OPTIONS.findIndex((option) => option.key === DEFAULT_FORMAT),
 );
 
 export function FormatScreen({
@@ -102,6 +103,7 @@ export function FormatScreen({
               wrap="truncate"
             >
               {current ? "❯" : " "} {option.label} · {option.bestFor}
+              {option.key === DEFAULT_FORMAT ? " · default" : ""}
             </Text>
           );
         })}
