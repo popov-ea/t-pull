@@ -54,4 +54,4 @@ The directory is created with mode `0700`, and the files with mode `0600`. Set `
 
 On first start, `t-pull` moves an existing `~/.config/telegram-export` directory to `~/.config/t-pull`, preserving `credentials.json`, the Telegram session, profiles, redaction maps, presets and `state.sqlite`. If `~/.config/t-pull` already exists, it wins and the old directory is left untouched. Relative paths inside copied config files are not rewritten, so check custom profile, redaction or preset paths after the move.
 
-The old `TELEGRAM_EXPORT_*` environment variables are still accepted as aliases for `T_PULL_*`; the new names win when both are set. `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` are unchanged. To keep the old directory in place during the transition, set `T_PULL_SKIP_CONFIG_MIGRATION=1` for the first run.
+The old `TELEGRAM_EXPORT_*` environment variables are still accepted as aliases for `T_PULL_*`; the new names win when both are set. `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` are unchanged. To move the directory manually, or to keep it for another tool, set `T_PULL_SKIP_CONFIG_MIGRATION=1` for the first run; `t-pull` will then use a fresh `~/.config/t-pull`.
