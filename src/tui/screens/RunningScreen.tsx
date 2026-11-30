@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { describeError } from "../../core/errors.js";
 import { ExportFailure, runExport } from "../../core/export.js";
 import type { IncrementalPlan } from "../../core/incremental.js";
+import { isMediaEnabled } from "../../core/media.js";
 import type { ResumePlan } from "../../core/resume.js";
 import {
   formatBytes,
@@ -211,6 +212,13 @@ export function RunningScreen({
         <Text dimColor>
           Dates: {formatDateOnly(progress.firstDate)} → {formatDateOnly(progress.lastDate)}
         </Text>
+        {isMediaEnabled(settings.media) ? (
+          <Text dimColor>
+            Media: {progress.mediaFiles ?? 0}{" "}
+            {progress.mediaFiles === 1 ? "file" : "files"} ·{" "}
+            {formatBytes(progress.mediaBytes ?? 0)}
+          </Text>
+        ) : null}
         {progress.lastText ? (
           <Text dimColor>Latest: {truncate(progress.lastText, Math.max(20, columns - 14))}</Text>
         ) : null}

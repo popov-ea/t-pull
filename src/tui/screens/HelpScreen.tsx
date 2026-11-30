@@ -45,10 +45,21 @@ export function HelpScreen({ account, onBack }: HelpScreenProps) {
           Text and captions. Without media, messages with no text are skipped.
         </Text>
         <Text dimColor>
-          A profile can enable optional media downloads. Files go to a sibling .media
-          folder with generated names; only metadata is written to the rows.
+          Service messages are skipped. Message text is always included when present.
         </Text>
-        <Text dimColor>Service messages are skipped. Message text is always included when present.</Text>
+      </Box>
+
+      <Box flexDirection="column" marginTop={1}>
+        <Text bold>Media</Text>
+        <Text dimColor>
+          None, Photos or All. All uses Photo, Video, Audio and Document toggles; the
+          declared-size limit skips larger files with a warning and text still exports.
+        </Text>
+        <Text dimColor>
+          Files go to a sibling &lt;output&gt;.media directory by default; a profile can
+          set another path. It is created or checked on Continue, and only media
+          metadata is written to the rows.
+        </Text>
       </Box>
 
       <Box flexDirection="column" marginTop={1}>

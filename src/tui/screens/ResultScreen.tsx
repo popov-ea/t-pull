@@ -24,6 +24,8 @@ interface ResultScreenProps {
   chunking: ChunkingSettings;
   chunked: boolean;
   mode: ExportMode;
+  /** Effective media directory when media was enabled for the run. */
+  mediaDir?: string;
   onHome: () => void;
   onAgain: () => void;
   onQuit: () => void;
@@ -56,6 +58,7 @@ export function ResultScreen({
   chunking,
   chunked,
   mode,
+  mediaDir,
   onHome,
   onAgain,
   onQuit,
@@ -138,6 +141,11 @@ export function ResultScreen({
               {" · "}
               {formatBytes(outcome.result.bytes)} ·{" "}
               {formatDuration(outcome.result.durationMs)}
+              {outcome.result.mediaFiles !== undefined
+                ? ` · ${outcome.result.mediaFiles} media files · ${formatBytes(
+                    outcome.result.mediaBytes ?? 0,
+                  )}`
+                : ""}
             </Text>
             <Text dimColor>
               Dates: {formatDateOnly(outcome.result.firstDate)} →{" "}
@@ -149,6 +157,9 @@ export function ResultScreen({
             </Text>
             {chunked ? (
               <Text dimColor>Manifest: {outcome.result.path}/manifest.json</Text>
+            ) : null}
+            {outcome.result.mediaFiles !== undefined && mediaDir ? (
+              <Text dimColor>Media files are kept in {mediaDir}.</Text>
             ) : null}
           </Box>
           <Box marginTop={1}>
@@ -224,6 +235,11 @@ export function ResultScreen({
                 Cancelled before the output {partialLabel} was created.
               </Text>
             )}
+            {mediaDir ? (
+              <Text dimColor>
+                Completed media files are kept in {mediaDir}.
+              </Text>
+            ) : null}
           </Box>
         </>
       ) : (
@@ -250,6 +266,11 @@ export function ResultScreen({
             {incrementalOutput ? (
               <Text dimColor>
                 The output may contain messages added before the failure.
+              </Text>
+            ) : null}
+            {mediaDir ? (
+              <Text dimColor>
+                Completed media files are kept in {mediaDir}.
               </Text>
             ) : null}
           </Box>

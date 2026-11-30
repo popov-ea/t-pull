@@ -17,7 +17,7 @@ import {
   type ThreadingMode,
 } from "../../core/types.js";
 import { formatBytes } from "../../core/format.js";
-import type { MediaSettings } from "../../core/media.js";
+import { resolveMediaDir, type MediaSettings } from "../../core/media.js";
 import type { RedactionSettings } from "../../core/redaction.js";
 import { effectiveBudget } from "../../core/tokenizer.js";
 import { Layout } from "../components/Layout.js";
@@ -89,11 +89,13 @@ function redactionLabel(settings: RedactionSettings): string {
   return parts.join(" · ");
 }
 
-function mediaLabel(media: MediaSettings): string {
-  const mode = media.mode === "photos" ? "Photos" : "All";
-  const types = media.types.join(", ");
-  const size = `up to ${formatBytes(media.maxBytes)} per file`;
-  return `${mode} · ${types} · ${size}${media.dir ? ` · ${media.dir}` : ""}`;
+function mediaLabel(media: MediaSettings, output: string): string {
+  const dir = resolveMediaDir(media, output);
+  const size = formatBytes(media.maxBytes);
+  if (media.mode === "photos") {
+    return `Photos · up to ${size} per file · ${dir}`;
+  }
+  return `All · ${media.types.join(", ")} · up to ${size} · ${dir}`;
 }
 
 function rangeLabel(range: ExportRange): string {
@@ -334,7 +336,7 @@ export function ReviewScreen({
           {media && media.mode !== "none" ? (
             <Box>
               <Text dimColor>Media: </Text>
-              <Text>{mediaLabel(media)}</Text>
+              <Text>{mediaLabel(media, output)}</Text>
             </Box>
           ) : null}
           <Box>

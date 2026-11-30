@@ -7,14 +7,20 @@ import { PassThrough, Writable } from "node:stream";
 import { createElement } from "react";
 import { Text, render } from "ink";
 import { ALL_FIELDS, DEFAULT_CHUNKING } from "../dist/core/types.js";
+import {
+  DEFAULT_MEDIA_MAX_BYTES,
+  MEDIA_TYPES,
+} from "../dist/core/media.js";
 import { incrementalUnsupportedReason } from "../dist/tui/mode.js";
 import { Layout } from "../dist/tui/components/Layout.js";
 import { FieldsScreen } from "../dist/tui/screens/FieldsScreen.js";
+import { MediaScreen } from "../dist/tui/screens/MediaScreen.js";
 import { ModeScreen } from "../dist/tui/screens/ModeScreen.js";
 import { PrivacyScreen } from "../dist/tui/screens/PrivacyScreen.js";
 import { ProfilesScreen } from "../dist/tui/screens/ProfilesScreen.js";
 import { ResultScreen } from "../dist/tui/screens/ResultScreen.js";
 import { ReviewScreen } from "../dist/tui/screens/ReviewScreen.js";
+import { RunningScreen } from "../dist/tui/screens/RunningScreen.js";
 import { TopicsScreen } from "../dist/tui/screens/TopicsScreen.js";
 
 const ACCOUNT = { id: "1", name: "Tester" };
@@ -130,6 +136,8 @@ function doneOutcome({
   count = 105,
   skippedEdits,
   warnings = [],
+  mediaFiles,
+  mediaBytes,
 } = {}) {
   return {
     status: "done",
@@ -145,6 +153,8 @@ function doneOutcome({
       mode,
       ...(skippedEdits === undefined ? {} : { skippedEdits }),
       ...(warnings.length === 0 ? {} : { warnings }),
+      ...(mediaFiles === undefined ? {} : { mediaFiles }),
+      ...(mediaBytes === undefined ? {} : { mediaBytes }),
     },
   };
 }
@@ -190,7 +200,22 @@ function privacyScreen(mapPath, { initial = {}, onNext = noop, onBack = noop } =
   });
 }
 
-function resultScreen(outcome, mode = "incremental") {
+function mediaScreen(output, { initial = {}, onNext = noop, onBack = noop } = {}) {
+  return createElement(MediaScreen, {
+    account: ACCOUNT,
+    initial: {
+      mode: "none",
+      types: [...MEDIA_TYPES],
+      maxBytes: DEFAULT_MEDIA_MAX_BYTES,
+      ...initial,
+    },
+    output,
+    onNext,
+    onBack,
+  });
+}
+
+function resultScreen(outcome, mode = "incremental", extra = {}) {
   return createElement(ResultScreen, {
     account: ACCOUNT,
     outcome,
@@ -202,6 +227,7 @@ function resultScreen(outcome, mode = "incremental") {
     onHome: noop,
     onAgain: noop,
     onQuit: noop,
+    ...extra,
   });
 }
 
@@ -359,6 +385,63 @@ test("ResultScreen keeps output wording for a cancelled incremental JSONL run", 
   }
 });
 
+test("ResultScreen adds media counts and the media directory to a completed run", async () => {
+  const screen = await mount(
+    resultScreen(
+      doneOutcome({
+        mode: "full",
+        added: 5,
+        mediaFiles: 7,
+        mediaBytes: 3 * 1024 * 1024,
+      }),
+      "full",
+      { mediaDir: "/tmp/chat.jsonl.media" },
+    ),
+  );
+
+  try {
+    assert.match(screen.text, /Export complete/);
+    assert.match(screen.text, /7 media files/);
+    assert.match(screen.text, /3\.0 MB/);
+    assert.match(
+      screen.text,
+      /Media files are kept in \/tmp\/chat\.jsonl\.media\./,
+    );
+  } finally {
+    screen.unmount();
+  }
+});
+
+test("ResultScreen says completed media files are kept after a cancellation", async () => {
+  const screen = await mount(
+    resultScreen(
+      {
+        status: "cancelled",
+        partialPath: "/tmp/chat.jsonl.partial",
+        progress: {
+          written: 42,
+          bytes: 100,
+          mediaFiles: 3,
+          mediaBytes: 2048,
+          elapsedMs: 1000,
+        },
+      },
+      "full",
+      { mediaDir: "/tmp/chat.jsonl.media" },
+    ),
+  );
+
+  try {
+    assert.match(screen.text, /Export cancelled/);
+    assert.match(
+      screen.text,
+      /Completed media files are kept in \/tmp\/chat\.jsonl\.media\./,
+    );
+  } finally {
+    screen.unmount();
+  }
+});
+
 test("ProfilesScreen treats a missing file as an empty list", async () => {
   await withTempDir("telegram-export-tui-profiles-empty-", async (dir) => {
     const path = join(dir, "profiles.json");
@@ -491,11 +574,28 @@ test("ReviewScreen shows the media plan when enabled", async () => {
   try {
     assert.match(screen.text, /Media:/);
     assert.match(screen.text, /Photos/);
-    assert.match(screen.text, /photo/);
-    assert.match(screen.text, /1000 B/);
+    assert.match(screen.text, /up to 1000 B per file/);
     assert.match(screen.text, /\/tmp\/chat\.jsonl\.media/);
   } finally {
     screen.unmount();
+  }
+
+  const all = await mount(
+    reviewScreen({
+      media: {
+        mode: "all",
+        types: ["photo", "video"],
+        maxBytes: DEFAULT_MEDIA_MAX_BYTES,
+      },
+    }),
+  );
+  try {
+    assert.match(
+      all.text,
+      /Media: All · photo, video · up to 50 MB · \/tmp\/chat\.jsonl\.media/,
+    );
+  } finally {
+    all.unmount();
   }
 
   const off = await mount(reviewScreen());
@@ -797,6 +897,343 @@ test("PrivacyScreen fits the rows, warning and map path at 24 rows", async () =>
       screen.unmount();
     }
   });
+});
+
+test("MediaScreen shows None and the default directory without type or size rows", async () => {
+  await withTempDir("telegram-export-tui-media-none-", async (dir) => {
+    const output = join(dir, "chat.jsonl");
+    const mediaDir = join(dir, "chat.jsonl.media");
+    const picked = [];
+    const screen = await mount(
+      mediaScreen(output, { onNext: (settings) => picked.push(settings) }),
+      {
+        columns: 80,
+        rows: 24,
+      },
+    );
+
+    try {
+      assert.match(screen.text, /Media: None/);
+      assert.match(screen.text, /None · Photos · All/);
+      assert.match(
+        screen.text,
+        /Media stays in Telegram\. Only text and captions are exported\./,
+      );
+      assert.match(screen.text, /Directory:/);
+      assert.match(screen.text, /chat\.jsonl\.media/);
+      assert.match(screen.text, /Continue/);
+      assert.doesNotMatch(screen.text, /Maximum size per file/);
+      assert.doesNotMatch(screen.text, /\[x\] Photo/);
+
+      // Mode -> Continue. None must not create the default directory.
+      await screen.press("\u001B[B");
+      await screen.press("\r");
+      await delay(100);
+
+      assert.equal(picked.length, 1);
+      assert.equal(picked[0].mode, "none");
+      await assert.rejects(stat(mediaDir), { code: "ENOENT" });
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("MediaScreen creates the media directory after Photos is selected", async () => {
+  await withTempDir("telegram-export-tui-media-photos-", async (dir) => {
+    const output = join(dir, "chat.jsonl");
+    const mediaDir = join(dir, "chat.jsonl.media");
+    const picked = [];
+    const screen = await mount(
+      mediaScreen(output, { onNext: (settings) => picked.push(settings) }),
+      { columns: 80, rows: 24 },
+    );
+
+    try {
+      await screen.press("\r");
+      assert.match(screen.text, /Media: Photos/);
+      assert.match(
+        screen.text,
+        /Download photos only\. Documents, video and audio are skipped with warnings\./,
+      );
+      assert.match(screen.text, /Maximum size per file: 50 MB/);
+
+      // Mode -> maximum size -> Continue.
+      await screen.press("\u001B[B");
+      await screen.press("\u001B[B");
+      await screen.press("\r");
+      await delay(300);
+
+      assert.equal(picked.length, 1);
+      assert.equal(picked[0].mode, "photos");
+      assert.deepEqual(picked[0].types, ["photo"]);
+      assert.equal(picked[0].maxBytes, DEFAULT_MEDIA_MAX_BYTES);
+      const info = await stat(mediaDir);
+      assert.ok(info.isDirectory());
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("MediaScreen keeps a profile media directory and creates it on Continue", async () => {
+  await withTempDir("telegram-export-tui-media-custom-", async (dir) => {
+    const output = join(dir, "chat.jsonl");
+    const mediaDir = join(dir, "custom-media");
+    const picked = [];
+    const screen = await mount(
+      mediaScreen(output, {
+        initial: {
+          mode: "photos",
+          types: ["photo"],
+          maxBytes: DEFAULT_MEDIA_MAX_BYTES,
+          dir: mediaDir,
+        },
+        onNext: (settings) => picked.push(settings),
+      }),
+      { columns: 80, rows: 24 },
+    );
+
+    try {
+      assert.match(screen.text, /custom-media/);
+      assert.match(screen.text, /Set by the loaded profile/);
+      assert.doesNotMatch(screen.text, /chat\.jsonl\.media/);
+
+      // Mode -> maximum size -> Continue.
+      await screen.press("\u001B[B");
+      await screen.press("\u001B[B");
+      await screen.press("\r");
+      await delay(300);
+
+      assert.equal(picked.length, 1);
+      assert.equal(picked[0].dir, mediaDir);
+      assert.ok((await stat(mediaDir)).isDirectory());
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("MediaScreen toggles a media type and continues with the remaining types", async () => {
+  await withTempDir("telegram-export-tui-media-all-", async (dir) => {
+    const output = join(dir, "chat.jsonl");
+    const mediaDir = join(dir, "chat.jsonl.media");
+    const picked = [];
+    const screen = await mount(
+      mediaScreen(output, {
+        initial: {
+          mode: "all",
+          types: [...MEDIA_TYPES],
+          maxBytes: DEFAULT_MEDIA_MAX_BYTES,
+        },
+        onNext: (settings) => picked.push(settings),
+      }),
+      { columns: 80, rows: 24 },
+    );
+
+    try {
+      assert.match(screen.text, /Media: All/);
+      assert.match(screen.text, /\[x\] Photo/);
+      assert.match(screen.text, /\[x\] Document/);
+
+      // Move to Photo and turn it off.
+      await screen.press("\u001B[B");
+      await screen.press(" ");
+      assert.match(screen.text, /\[ \] Photo/);
+      assert.match(screen.text, /\[x\] Video/);
+
+      // Photo -> Video -> Audio -> Document -> size -> Continue.
+      for (let index = 0; index < 5; index += 1) {
+        await screen.press("\u001B[B");
+      }
+      await screen.press("\r");
+      await delay(300);
+
+      assert.equal(picked.length, 1);
+      assert.equal(picked[0].mode, "all");
+      assert.deepEqual(picked[0].types, ["video", "audio", "document"]);
+      assert.ok((await stat(mediaDir)).isDirectory());
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("MediaScreen keeps the last media type selected", async () => {
+  await withTempDir("telegram-export-tui-media-last-type-", async (dir) => {
+    const output = join(dir, "chat.jsonl");
+    const picked = [];
+    const screen = await mount(
+      mediaScreen(output, {
+        initial: {
+          mode: "all",
+          types: ["photo"],
+          maxBytes: DEFAULT_MEDIA_MAX_BYTES,
+        },
+        onNext: (settings) => picked.push(settings),
+      }),
+      { columns: 80, rows: 24 },
+    );
+
+    try {
+      await screen.press("\u001B[B");
+      await screen.press(" ");
+      assert.match(screen.text, /Keep at least one media type selected\./);
+      assert.match(screen.text, /\[x\] Photo/);
+
+      for (let index = 0; index < 5; index += 1) {
+        await screen.press("\u001B[B");
+      }
+      await screen.press("\r");
+      await delay(300);
+
+      assert.equal(picked.length, 1);
+      assert.deepEqual(picked[0].types, ["photo"]);
+      assert.ok((await stat(join(dir, "chat.jsonl.media"))).isDirectory());
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("MediaScreen cycles the maximum size preset", async () => {
+  await withTempDir("telegram-export-tui-media-size-", async (dir) => {
+    const output = join(dir, "chat.jsonl");
+    const picked = [];
+    const screen = await mount(
+      mediaScreen(output, { onNext: (settings) => picked.push(settings) }),
+      { columns: 80, rows: 24 },
+    );
+
+    try {
+      // None -> Photos reveals the size row, then move to it.
+      await screen.press("\r");
+      await screen.press("\u001B[B");
+      assert.match(screen.text, /Maximum size per file: 50 MB/);
+      await screen.press("\r");
+      assert.match(screen.text, /Maximum size per file: 200 MB/);
+      assert.match(screen.text, /209,715,200 bytes/);
+
+      await screen.press("\u001B[B");
+      await screen.press("\r");
+      await delay(300);
+
+      assert.equal(picked.length, 1);
+      assert.equal(picked[0].mode, "photos");
+      assert.equal(picked[0].maxBytes, 200 * 1024 * 1024);
+      assert.ok((await stat(join(dir, "chat.jsonl.media"))).isDirectory());
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("MediaScreen keeps the screen open when the media directory is unusable", async () => {
+  await withTempDir("telegram-export-tui-media-bad-", async (dir) => {
+    await writeFile(join(dir, "blocker"), "not a directory\n");
+    const output = join(dir, "blocker", "chat.jsonl");
+    const picked = [];
+    const screen = await mount(
+      mediaScreen(output, {
+        initial: {
+          mode: "photos",
+          types: ["photo"],
+          maxBytes: DEFAULT_MEDIA_MAX_BYTES,
+        },
+        onNext: (settings) => picked.push(settings),
+      }),
+      { columns: 80, rows: 24 },
+    );
+
+    try {
+      // Mode -> maximum size -> Continue.
+      await screen.press("\u001B[B");
+      await screen.press("\u001B[B");
+      await screen.press("\r");
+      await delay(300);
+
+      assert.equal(picked.length, 0);
+      assert.match(screen.text, /Could not prepare the media directory/);
+      assert.match(screen.text, /Media: Photos/);
+      assert.match(screen.text, /Continue/);
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("MediaScreen fits every row at 24 rows", async () => {
+  await withTempDir("telegram-export-tui-media-fit-", async (dir) => {
+    const output = join(dir, "chat.jsonl");
+    const screen = await mount(
+      mediaScreen(output, {
+        initial: {
+          mode: "all",
+          types: [...MEDIA_TYPES],
+          maxBytes: DEFAULT_MEDIA_MAX_BYTES,
+        },
+      }),
+      { columns: 80, rows: 24 },
+    );
+
+    try {
+      assert.match(screen.text, /Media: All/);
+      assert.match(screen.text, /\[x\] Photo/);
+      assert.match(screen.text, /\[x\] Video/);
+      assert.match(screen.text, /\[x\] Audio/);
+      assert.match(screen.text, /\[x\] Document/);
+      assert.match(screen.text, /Maximum size per file: 50 MB/);
+      assert.match(screen.text, /Directory:/);
+      assert.match(screen.text, /chat\.jsonl\.media/);
+      assert.match(screen.text, /Continue/);
+      assert.match(screen.text, /subject to the size limit/);
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("RunningScreen shows the media progress line while media is enabled", async () => {
+  const settings = {
+    group: {
+      id: "-1001234567890",
+      title: "Release planning",
+      username: "release",
+      archived: false,
+      isForum: false,
+      dialog: {},
+    },
+    topicId: null,
+    fields: [],
+    output: "/tmp/chat.jsonl",
+    overwrite: false,
+    format: "jsonl",
+    compression: "none",
+    threading: "flat",
+    chunking: DEFAULT_CHUNKING,
+    media: {
+      mode: "photos",
+      types: ["photo"],
+      maxBytes: DEFAULT_MEDIA_MAX_BYTES,
+    },
+  };
+  // The estimate never resolves, so runExport is never started and no state
+  // database is touched; the line is rendered from the initial progress.
+  const screen = await mount(
+    createElement(RunningScreen, {
+      service: { estimate: () => new Promise(() => undefined) },
+      account: ACCOUNT,
+      settings,
+      onDone: noop,
+    }),
+    { columns: 80, rows: 24 },
+  );
+
+  try {
+    assert.match(screen.text, /Media: 0 files · 0 B/);
+  } finally {
+    screen.unmount();
+  }
 });
 
 test("TopicsScreen preselects the topic stored in a loaded profile", async () => {

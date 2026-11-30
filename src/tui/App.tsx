@@ -37,7 +37,9 @@ import {
 import {
   DEFAULT_MEDIA_MAX_BYTES,
   MEDIA_TYPES,
+  isMediaEnabled,
   normalizeMediaTypes,
+  resolveMediaDir,
   type MediaSettings,
 } from "../core/media.js";
 import {
@@ -85,6 +87,7 @@ import { GroupsScreen } from "./screens/GroupsScreen.js";
 import { HelpScreen } from "./screens/HelpScreen.js";
 import { HomeScreen } from "./screens/HomeScreen.js";
 import { LoginScreen } from "./screens/LoginScreen.js";
+import { MediaScreen } from "./screens/MediaScreen.js";
 import { ModeScreen } from "./screens/ModeScreen.js";
 import { OutputScreen } from "./screens/OutputScreen.js";
 import { PrivacyScreen } from "./screens/PrivacyScreen.js";
@@ -112,6 +115,7 @@ type Stage =
   | "chunking"
   | "privacy"
   | "output"
+  | "media"
   | "mode"
   | "review"
   | "resume"
@@ -130,6 +134,7 @@ const EXPORT_STAGES = new Set<Stage>([
   "chunking",
   "privacy",
   "output",
+  "media",
   "mode",
   "review",
   "resume",
@@ -364,6 +369,8 @@ export function App() {
     setOutput("");
     setOverwrite(false);
     setRedaction({ mode: "none", ids: "none" });
+    // Start a manual export with media off so a previous choice cannot trigger
+    // unexpected downloads. Profiles set media explicitly when they are applied.
     setMedia({
       mode: "none",
       types: [...MEDIA_TYPES],
@@ -704,10 +711,15 @@ export function App() {
         setConfig(nextConfig);
         void saveConfig(nextConfig).catch(() => undefined);
       }
-      setStage("mode");
+      setStage("media");
     },
     [config, fields, format, compression, threading, chunking],
   );
+
+  const handleMedia = useCallback((next: MediaSettings) => {
+    setMedia(next);
+    setStage("mode");
+  }, []);
 
   const handleMode = useCallback((next: ExportMode) => {
     setMode(next);
@@ -1050,6 +1062,16 @@ export function App() {
             onBack={() => setStage("privacy")}
           />
         );
+      case "media":
+        return (
+          <MediaScreen
+            account={account}
+            initial={media}
+            output={output}
+            onNext={handleMedia}
+            onBack={() => setStage("output")}
+          />
+        );
       case "mode": {
         const unsupportedReason = incrementalUnsupportedReason({
           format,
@@ -1063,7 +1085,7 @@ export function App() {
             supported={unsupportedReason === null}
             unsupportedReason={unsupportedReason ?? undefined}
             onNext={handleMode}
-            onBack={() => setStage("output")}
+            onBack={() => setStage("media")}
           />
         );
       }
@@ -1138,6 +1160,9 @@ export function App() {
             chunking={chunking}
             chunked={chunked}
             mode={mode}
+            mediaDir={
+              isMediaEnabled(media) ? resolveMediaDir(media, output) : undefined
+            }
             onHome={() => setStage("home")}
             onAgain={beginExport}
             onQuit={quit}

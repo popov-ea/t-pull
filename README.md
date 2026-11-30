@@ -55,7 +55,7 @@ The directory is created with mode `0700`, and the files with mode `0600`. Set `
 The flow is:
 
 ```
-Home → Group → Topic (forums only) → Fields → Range → Format → Threading → Chunking → Privacy → Output → Mode → Review → Running → Result
+Home → Group → Topic (forums only) → Fields → Range → Format → Threading → Chunking → Privacy → Output → Media → Mode → Review → Running → Result
 ```
 
 - **Group** lists groups and supergroups, including archived ones. Type to filter by title, username, or ID.
@@ -67,6 +67,7 @@ Home → Group → Topic (forums only) → Fields → Range → Format → Threa
 - **Chunking** optionally splits text exports under a token budget, repeats the last N messages for context, and writes a manifest for RAG.
 - **Privacy** optionally redacts message text and sender IDs. Text modes are None, Basic (best-effort email, phone, IBAN, card numbers and token-bearing URLs) and Strict (also display names and usernames of senders seen in the export, and @mentions). Sender ID modes are None, Hash (a stable salted hash) and Placeholder (`<USER_n>`). The screen shows the effective map path and creates or updates the map with mode `0600` before you continue, because the map contains the original values. It also warns that redaction is best-effort. The path is not edited here; a profile can preset it along with both modes.
 - **Output** sets the file or folder path; the extension follows the selected format. `~` expands to your home directory, and missing folders are created. If the path already exists, the app asks before replacing it.
+- **Media** chooses None, Photos or All. Photos downloads photos only; All enables the Photo, Video, Audio and Document toggles, and at least one type stays selected. When media is on, the maximum declared file size cycles through 10 MB, 50 MB, 200 MB and 1 GB. The screen shows the effective directory and creates or validates it when you continue, so an unusable path fails before Mode or Review. The default is the sibling `<output>.media`; the path is not edited here, but a profile can preset it along with the mode, types and size.
 - **Mode** chooses Full export or Incremental append. Incremental append requires an uncompressed single-file output with chunking off and a completed export with the same chat, settings and path. Edited messages are skipped until edit history exists.
 - **Review** shows the full configuration, including the mode. Nothing is written until you press Enter. Press `s` to save the current settings as a named profile.
 - **Running** shows progress and can be cancelled with Esc or Ctrl+C.
@@ -186,7 +187,7 @@ Profiles saved from Review use the same JSON format. They include the selected g
 - `incremental` and `resume` are mutually exclusive. With no explicit `--incremental`, `--resume` or `--restart` flag, the profile selects the run mode. `--restart` starts a full export and overrides either profile mode.
 - `quiet`, `json_logs`, `overwrite` and `chunking` are defaults; the matching flags can still enable them.
 - `redact`, `redact_ids` and `redactions` mirror the flags. A profile that enables redaction creates or validates its map before connecting to Telegram. `redact_ids` may be set without `redact` for ids-only profiles. The redaction values are part of the profile hash, so changing them changes the profile provenance.
-- `media`, `media_types`, `media_max_size` and `media_dir` mirror the media flags. `media_types` must be a non-empty duplicate-free array. An explicit `media_dir` is validated before connecting to Telegram. TUI profiles saved from Review include these keys only when media is enabled; the TUI has no separate media screen yet and shows the media plan on Review.
+- `media`, `media_types`, `media_max_size` and `media_dir` mirror the media flags. `media_types` must be a non-empty duplicate-free array. An explicit `media_dir` is validated before connecting to Telegram. TUI profiles saved from Review include these keys only when media is enabled; the Media screen applies them and never edits an explicit `media_dir`.
 - Unknown keys, wrong types, unsupported `schema_version` values and invalid enums, dates or ranges fail with exit code 2 before connecting to Telegram. Errors name the exact field, for example `profiles.weekly-rag.format`.
 - The profile is resolved before the config file: flags override environment variables, environment variables override the profile, the profile overrides `config.json`, then built-in defaults apply.
 - A profile is provenance, not export identity. `hashSettings()` and resume/incremental matching are unchanged, so a profile and the equivalent flags produce the same data. The SHA-256 profile hash is stored in the state database, the `.meta.json` sidecar, SQLite `export_meta` and the chunk manifest, never in data rows. It covers the canonical profile object and its name, ignores `$schema` and the file path, is stable across object key order, and keeps array order as written.
@@ -266,7 +267,7 @@ Media downloading is optional and off by default. A text-only export started wit
 - A media download failure fails the export after it starts. The partial output and completed media files are kept, and a later run resumes the `.part` or reuses completed files. A skipped type or size is a warning, not a failure.
 - Media provenance is recorded in the state database (`media_mode`, `media_files`, `media_bytes`), the `.meta.json` sidecar, SQLite `export_meta` and chunk manifests (`media_mode`, `media_dir`, `media_files`, `media_bytes`). Media settings participate in `hashSettings()` only when enabled, so historical hashes and resume/incremental matching for text-only exports are unchanged.
 
-The TUI has no separate Media screen yet. A profile can enable media, the plan is shown on Review, and the run uses the same engine as the CLI.
+The TUI **Media** screen chooses None, Photos or All, the type toggles for All, and the declared-size limit (10 MB, 50 MB, 200 MB or 1 GB). It shows the effective directory and creates or checks it on Continue; the path is not edited there, but a profile can set `media_dir`. Review shows the plan, Running shows the downloaded file and byte counts, and Result repeats them with the directory used. A text-only export never touches the media directory.
 
 ### Progress, logs and stdout
 
@@ -321,10 +322,10 @@ The sidecar `<output>.meta.json` is updated only when a run actually adds messag
 | Key | Action |
 |---|---|
 | `↑` `↓` | Move between items or fields |
-| `←` `→` | Cycle the text or sender ID setting on the Privacy screen |
+| `←` `→` | Cycle the media mode or maximum size on the Media screen; cycle a Privacy setting |
 | `Enter` | Select, continue, start, or cycle a setting |
 | `Esc` | Go back; while exporting, cancel |
-| `Space` | Toggle a metadata field; toggle compression on the Format screen; cycle a Privacy setting |
+| `Space` | Toggle a metadata field or a media type; toggle compression on the Format screen; cycle a Media or Privacy setting |
 | `a` / `n` | Select all / no metadata fields |
 | `q` | Quit from the home screen or result screen |
 | `?` | Open help from the home screen |
