@@ -1,5 +1,13 @@
 import { parseArgs } from "node:util";
 import { isValidDateString } from "../core/config.js";
+import {
+  DEFAULT_MEDIA_MAX_BYTES,
+  MEDIA_TYPES,
+  normalizeMediaTypes,
+  type MediaMode,
+  type MediaSettings,
+  type MediaType,
+} from "../core/media.js";
 import { profileHash, type ExportProfile } from "../core/profiles.js";
 import {
   REDACTION_ID_MODES,
@@ -57,6 +65,10 @@ export interface ExportArgs {
   redact?: RedactionMode;
   redactIds?: RedactionIdMode;
   redactions?: string;
+  media?: MediaMode;
+  mediaTypes?: MediaType[];
+  mediaMaxSize?: number;
+  mediaDir?: string;
   /** Named profile to apply, resolved before options are merged. */
   profile?: string;
   /** Profiles file path. Defaults to TELEGRAM_EXPORT_PROFILES or profiles.json. */
@@ -98,6 +110,7 @@ export interface ResolvedExportOptions {
   quiet: boolean;
   outputDir: string;
   redaction: RedactionSettings;
+  media: MediaSettings;
   /** Provenance only. It never participates in hashSettings(). */
   profile?: { name: string; hash: string };
 }
@@ -272,6 +285,46 @@ export function parseRedactionIdMode(
   return value as RedactionIdMode;
 }
 
+export function parseMediaMode(raw: string, source: string): MediaMode {
+  const value = raw.trim().toLowerCase();
+  if (value !== "none" && value !== "photos" && value !== "all") {
+    throw new CliUsageError(
+      `Invalid ${source}: "${raw}". Expected one of: none, photos, all.`,
+    );
+  }
+  return value;
+}
+
+export function parseMediaTypes(raw: string, source: string): MediaType[] {
+  const value = raw.trim();
+  if (!value) {
+    throw new CliUsageError(`Invalid ${source}: the value is empty.`);
+  }
+  const selected = new Set<MediaType>();
+  for (const part of value.split(",")) {
+    const type = part.trim().toLowerCase();
+    if (!type) {
+      throw new CliUsageError(
+        `Invalid ${source}: "${raw}" contains an empty media type. ` +
+          `Expected a comma-separated list of: ${MEDIA_TYPES.join(", ")}.`,
+      );
+    }
+    if (!MEDIA_TYPES.includes(type as MediaType)) {
+      throw new CliUsageError(
+        `Invalid ${source}: unknown media type "${type}". ` +
+          `Expected a comma-separated list of: ${MEDIA_TYPES.join(", ")}.`,
+      );
+    }
+    if (selected.has(type as MediaType)) {
+      throw new CliUsageError(
+        `Invalid ${source}: duplicate media type "${type}".`,
+      );
+    }
+    selected.add(type as MediaType);
+  }
+  return MEDIA_TYPES.filter((type) => selected.has(type));
+}
+
 export function parseFields(raw: string, source: string): Field[] {
   const value = raw.trim();
   if (!value) {
@@ -340,6 +393,10 @@ const EXPORT_OPTIONS: Record<string, OptionSpec> = {
   redact: { type: "string" },
   "redact-ids": { type: "string" },
   redactions: { type: "string" },
+  media: { type: "string" },
+  "media-types": { type: "string" },
+  "media-max-size": { type: "string" },
+  "media-dir": { type: "string" },
   profile: { type: "string" },
   profiles: { type: "string" },
   help: { type: "boolean", short: "h" },
@@ -493,6 +550,37 @@ function parseExportValues(values: RawValues): ExportArgs {
     throw new CliUsageError("Invalid --redactions: the path is empty.");
   }
 
+  const mediaValue = stringValue(values, "media");
+  const media =
+    mediaValue === undefined
+      ? undefined
+      : parseMediaMode(mediaValue, "--media");
+
+  const mediaTypesValue = stringValue(values, "media-types");
+  const mediaTypes =
+    mediaTypesValue === undefined
+      ? undefined
+      : parseMediaTypes(mediaTypesValue, "--media-types");
+
+  const mediaMaxSizeValue = stringValue(values, "media-max-size");
+  const mediaMaxSize =
+    mediaMaxSizeValue === undefined
+      ? undefined
+      : parseInteger(
+          mediaMaxSizeValue,
+          "--media-max-size",
+          1,
+          undefined,
+          "a positive whole number of bytes",
+        );
+
+  const mediaDirValue = stringValue(values, "media-dir");
+  const mediaDir =
+    mediaDirValue === undefined ? undefined : trimString(mediaDirValue);
+  if (mediaDirValue !== undefined && !mediaDir) {
+    throw new CliUsageError("Invalid --media-dir: the path is empty.");
+  }
+
   const resume = booleanValue(values, "resume");
   const restart = booleanValue(values, "restart");
   const incremental = booleanValue(values, "incremental");
@@ -537,6 +625,10 @@ function parseExportValues(values: RawValues): ExportArgs {
     redact,
     redactIds,
     redactions,
+    media,
+    mediaTypes,
+    mediaMaxSize,
+    mediaDir,
     profile,
     profiles,
   };
@@ -665,6 +757,36 @@ function envRedactionsPath(env: NodeJS.ProcessEnv): string | undefined {
   return readEnv(env, "TELEGRAM_EXPORT_REDACTIONS");
 }
 
+function envMedia(env: NodeJS.ProcessEnv): MediaMode | undefined {
+  const raw = readEnv(env, "TELEGRAM_EXPORT_MEDIA");
+  return raw === undefined
+    ? undefined
+    : parseMediaMode(raw, "TELEGRAM_EXPORT_MEDIA");
+}
+
+function envMediaTypes(env: NodeJS.ProcessEnv): MediaType[] | undefined {
+  const raw = readEnv(env, "TELEGRAM_EXPORT_MEDIA_TYPES");
+  return raw === undefined
+    ? undefined
+    : parseMediaTypes(raw, "TELEGRAM_EXPORT_MEDIA_TYPES");
+}
+
+function envMediaMaxSize(env: NodeJS.ProcessEnv): number | undefined {
+  const raw = readEnv(env, "TELEGRAM_EXPORT_MEDIA_MAX_SIZE");
+  if (raw === undefined) return undefined;
+  return parseInteger(
+    raw,
+    "TELEGRAM_EXPORT_MEDIA_MAX_SIZE",
+    1,
+    undefined,
+    "a positive whole number of bytes",
+  );
+}
+
+function envMediaDir(env: NodeJS.ProcessEnv): string | undefined {
+  return readEnv(env, "TELEGRAM_EXPORT_MEDIA_DIR");
+}
+
 function profileFields(profile: ExportProfile | undefined): Field[] | undefined {
   if (profile?.fields === undefined) return undefined;
   if (profile.fields === "all") return [...ALL_FIELDS];
@@ -700,6 +822,10 @@ export function resolveExportOptions(
     redact: envRedaction(env),
     redactIds: envRedactionIds(env),
     redactions: envRedactionsPath(env),
+    media: envMedia(env),
+    mediaTypes: envMediaTypes(env),
+    mediaMaxSize: envMediaMaxSize(env),
+    mediaDir: envMediaDir(env),
   };
 
   const chat = args.chat ?? profile?.chat;
@@ -856,6 +982,29 @@ export function resolveExportOptions(
     })(),
   };
 
+  const mediaMode =
+    args.media ?? fromEnv.media ?? profile?.media ?? "none";
+  const requestedMediaTypes =
+    args.mediaTypes ?? fromEnv.mediaTypes ?? profile?.mediaTypes;
+  const mediaMaxBytes =
+    args.mediaMaxSize ??
+    fromEnv.mediaMaxSize ??
+    profile?.mediaMaxSize ??
+    DEFAULT_MEDIA_MAX_BYTES;
+  if (!Number.isSafeInteger(mediaMaxBytes) || mediaMaxBytes < 1) {
+    throw new CliUsageError(
+      `Invalid configuration: media maximum size must be a positive whole ` +
+        `number of bytes (got ${String(mediaMaxBytes)}).`,
+    );
+  }
+  const mediaDir = args.mediaDir ?? fromEnv.mediaDir ?? profile?.mediaDir;
+  const media: MediaSettings = {
+    mode: mediaMode,
+    types: normalizeMediaTypes(mediaMode, requestedMediaTypes),
+    maxBytes: mediaMaxBytes,
+    ...(mediaDir ? { dir: mediaDir } : {}),
+  };
+
   return {
     chat,
     output,
@@ -876,6 +1025,7 @@ export function resolveExportOptions(
     quiet,
     outputDir: fromEnv.outputDir ?? config.outputDir,
     redaction,
+    media,
     ...(profile
       ? { profile: { name: profile.name, hash: profileHash(profile) } }
       : {}),

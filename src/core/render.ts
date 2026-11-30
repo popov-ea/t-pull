@@ -1,6 +1,7 @@
 import { encode } from "@toon-format/toon";
 import type { Api } from "teleproto";
-import { formatIsoDate, senderDisplayName } from "./format.js";
+import { formatBytes, formatIsoDate, senderDisplayName } from "./format.js";
+import { MEDIA_FIELDS, isMediaEnabled } from "./media.js";
 import type {
   ExportSettings,
   Field,
@@ -94,17 +95,41 @@ export function markdownBlock(
 
   const body = typeof record?.text === "string" ? record.text : message.message;
   const text = body.replace(/\s+$/u, "");
-  return `${header ? `${header}\n` : ""}${reply}${quote}${text}\n\n`;
+  const attachment = markdownAttachment(record);
+  const content = attachment
+    ? text
+      ? `${text}\n${attachment}`
+      : attachment
+    : text;
+  return `${header ? `${header}\n` : ""}${reply}${quote}${content}\n\n`;
+}
+
+function markdownAttachment(record?: OutputRecord): string {
+  if (!record) return "";
+  const type = record.media_type;
+  const path = record.media_path;
+  const size = record.media_size;
+  if (
+    typeof type !== "string" ||
+    typeof path !== "string" ||
+    typeof size !== "number"
+  ) {
+    return "";
+  }
+  return `Attachment: ${type} · ${formatBytes(size)} · ${path}`;
 }
 
 export function toonFields(
   fields: Field[],
   threading: ThreadingMode = "flat",
+  media = false,
 ): string[] {
   const names: string[] = ["text", ...fields];
-  if (threading === "flat") return names;
-  if (!names.includes("reply_to_id")) names.push("reply_to_id");
-  names.push("reply_to_exported", "thread_root_id");
+  if (threading !== "flat") {
+    if (!names.includes("reply_to_id")) names.push("reply_to_id");
+    names.push("reply_to_exported", "thread_root_id");
+  }
+  if (media) names.push(...MEDIA_FIELDS);
   return names;
 }
 
@@ -112,9 +137,10 @@ export function toonNormalized(
   record: OutputRecord,
   fields: Field[],
   threading: ThreadingMode = "flat",
+  media = false,
 ): OutputRecord {
   const normalized: OutputRecord = {};
-  for (const field of toonFields(fields, threading)) {
+  for (const field of toonFields(fields, threading, media)) {
     const value = field === "text" ? (record.text ?? "") : record[field];
     normalized[field] = value ?? null;
   }
@@ -125,9 +151,10 @@ export function toonRow(
   record: OutputRecord,
   fields: Field[],
   threading: ThreadingMode = "flat",
+  media = false,
 ): string {
   const encoded = encode({
-    rows: [toonNormalized(record, fields, threading)],
+    rows: [toonNormalized(record, fields, threading, media)],
   });
   const lines = encoded.split("\n");
   return lines.length > 1 ? `${lines.slice(1).join("\n")}\n` : "";
@@ -153,8 +180,9 @@ export function toonTableHeader(
   fields: Field[],
   messageCount: number,
   threading: ThreadingMode = "flat",
+  media = false,
 ): string {
-  return `messages[${messageCount}]{${toonFields(fields, threading).join(",")}}:`;
+  return `messages[${messageCount}]{${toonFields(fields, threading, media).join(",")}}:`;
 }
 
 export function toonHeader(
@@ -165,6 +193,11 @@ export function toonHeader(
   const messages =
     messageCount === 0
       ? "messages: []"
-      : toonTableHeader(settings.fields, messageCount, settings.threading);
+      : toonTableHeader(
+          settings.fields,
+          messageCount,
+          settings.threading,
+          isMediaEnabled(settings.media),
+        );
   return `${toonMeta(settings, messageCount, chunkIndex)}\n${messages}\n`;
 }

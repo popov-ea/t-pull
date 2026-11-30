@@ -21,6 +21,14 @@ import {
   type IncrementalLookup,
 } from "../core/incremental.js";
 import {
+  DEFAULT_MEDIA_MAX_BYTES,
+  isMediaEnabled,
+  normalizeMediaTypes,
+  prepareMediaDirectory,
+  resolveMediaDir,
+  type MediaSettings,
+} from "../core/media.js";
+import {
   discardResume,
   findResumePlan,
   supportsResume,
@@ -192,6 +200,20 @@ Export options:
   --redactions <path>          Redaction map path. Auto-created with mode 0600.
                                Defaults to ~/.config/telegram-export/redactions.json.
                                Allowed without a redaction mode but then unused.
+  --media <mode>               none, photos or all. Default none. photos
+                               downloads photos only; all downloads photos and
+                               documents filtered by --media-types.
+  --media-types <list>         Comma-separated photo,video,audio,document.
+                               Defaults to photo for photos mode and all four
+                               for all mode. Documents are classified by their
+                               Telegram attributes and MIME type.
+  --media-max-size <bytes>     Skip media whose declared size is larger.
+                               Positive whole number of bytes. Default 52428800
+                               (50 MiB).
+  --media-dir <path>           Media directory. Defaults to <output>.media next
+                               to the output. Relative paths resolve against the
+                               current directory; ~ expands to the home
+                               directory.
   --profile <name>             Apply defaults from a named profile. Flags and
                                environment variables override profile values.
   --profiles <path>            Profiles file path. Requires --profile for
@@ -213,6 +235,10 @@ Environment:
   TELEGRAM_EXPORT_REDACT               none, basic or strict.
   TELEGRAM_EXPORT_REDACT_IDS           none, hash or placeholder.
   TELEGRAM_EXPORT_REDACTIONS           Redaction map path.
+  TELEGRAM_EXPORT_MEDIA                none, photos or all.
+  TELEGRAM_EXPORT_MEDIA_TYPES          Comma-separated media type list.
+  TELEGRAM_EXPORT_MEDIA_MAX_SIZE       Maximum declared media size in bytes.
+  TELEGRAM_EXPORT_MEDIA_DIR            Media directory path.
 
 Redaction is best-effort and always warns: it may miss PII, especially names
 first seen in later messages. The map contains original values, is written
@@ -223,6 +249,12 @@ a flat raw-to-placeholder object is also accepted.
 Precedence: flags, then environment variables, then the selected profile, then
 the config file, then built-in defaults. A profile is validated against
 schema/profiles.schema.json before connecting to Telegram.
+
+Media is optional and off by default. Files are written next to the output
+(<output>.media unless --media-dir is set) with generated names, mode 0600 and
+a hidden .media-index.json. Downloads are resumable through <name>.part and
+deduplicated by file identity. A text-only export started without --media is
+byte-identical to earlier versions.
 
 Exit codes:
   0  Success, list-chats finished, --resume found nothing to resume, or an
@@ -415,10 +447,16 @@ class Reporter {
       result.mode === "incremental" && result.added !== undefined
         ? ` (${result.added} new)`
         : "";
+    const mediaText =
+      result.mediaFiles === undefined
+        ? ""
+        : ` · ${result.mediaFiles} media files · ` +
+          `${formatBytes(result.mediaBytes ?? 0)}`;
     this.stderr.write(
       `Done: ${result.path} · ${result.count} messages${addedText} · ` +
         `${formatBytes(result.bytes)} · ${formatTokens(result.tokens ?? 0)} tokens · ` +
-        `${result.chunks ?? 0} chunks · ${formatDuration(result.durationMs)}` +
+        `${result.chunks ?? 0} chunks${mediaText} · ` +
+        `${formatDuration(result.durationMs)}` +
         `${redacted ? " · redacted" : ""}\n`,
     );
   }
@@ -742,6 +780,24 @@ async function runExportCommand(
     const config = await loadConfigOrFail(deps);
     const options = resolveExportOptions(args, config, process.env, profile);
     const chunked = chunkedFor(options.format, options.chunking.enabled);
+    const mediaEnabled = isMediaEnabled(options.media);
+
+    // An explicit media directory can be validated before any network work.
+    // The default sibling depends on the output path and is prepared by
+    // runExport before it writes anything.
+    if (mediaEnabled && options.media.dir !== undefined) {
+      // Resolve relative to the CLI cwd, not later against process.cwd(), so
+      // validation, the settings hash and the downloader all use one path.
+      const mediaDir = expandPath(options.media.dir, cwd);
+      try {
+        await prepareMediaDirectory(mediaDir);
+      } catch (error) {
+        throw new CliUsageError(
+          `Could not prepare the media directory: ${errorMessage(error)}`,
+        );
+      }
+      options.media.dir = mediaDir;
+    }
 
     const redactionSettings: RedactionSettings = {
       mode: options.redaction.mode,
@@ -891,6 +947,20 @@ async function runExportCommand(
       });
     }
 
+    const mediaSettings: MediaSettings | undefined = mediaEnabled
+      ? {
+          mode: options.media.mode,
+          types: [...options.media.types],
+          maxBytes: options.media.maxBytes,
+          ...(options.media.dir !== undefined
+            ? { dir: expandPath(options.media.dir, cwd) }
+            : {}),
+        }
+      : undefined;
+    const mediaDir =
+      mediaSettings !== undefined
+        ? resolveMediaDir(mediaSettings, output, cwd)
+        : undefined;
     const settings: ExportSettings = {
       group,
       topicId,
@@ -906,6 +976,7 @@ async function runExportCommand(
       threading: options.threading,
       chunking: options.chunking,
       ...(redactionEnabled ? { redaction: redactionSettings } : {}),
+      ...(mediaSettings ? { media: mediaSettings } : {}),
     };
     const resumable = supportsResume(settings);
     let runtime: ExportRuntime | undefined;
@@ -1165,6 +1236,18 @@ async function runExportCommand(
           mode: outcome.result.mode ?? (options.incremental ? "incremental" : "full"),
           added: outcome.result.added ?? outcome.result.count,
           skipped_edits: outcome.result.skippedEdits ?? 0,
+          ...(mediaSettings
+            ? {
+                media: {
+                  mode: mediaSettings.mode,
+                  types: mediaSettings.types,
+                  max_bytes: mediaSettings.maxBytes,
+                  dir: mediaDir,
+                  files: outcome.result.mediaFiles ?? 0,
+                  bytes: outcome.result.mediaBytes ?? 0,
+                },
+              }
+            : {}),
           ...(redactionProvenance
             ? {
                 redaction: {
@@ -1250,6 +1333,10 @@ interface ProfileListRow {
   mode: string;
   redaction: string;
   redact_ids: string;
+  media: string;
+  media_types: string[];
+  media_max_size: number;
+  media_dir: string | null;
   hash: string;
 }
 
@@ -1264,11 +1351,13 @@ function formatProfileTable(rows: readonly ProfileListRow[]): string {
       9,
       ...rows.map((row) => row.redaction.length),
     ),
+    media: Math.max(5, ...rows.map((row) => row.media.length)),
   };
   const header =
     `${"NAME".padEnd(widths.name)}  ${"CHAT".padEnd(widths.chat)}  ` +
     `${"FORMAT".padEnd(widths.format)}  ${"MODE".padEnd(widths.mode)}  ` +
-    `${"REDACTION".padEnd(widths.redaction)}  OUTPUT\n`;
+    `${"REDACTION".padEnd(widths.redaction)}  ` +
+    `${"MEDIA".padEnd(widths.media)}  OUTPUT\n`;
   const body = rows
     .map(
       (row) =>
@@ -1276,7 +1365,8 @@ function formatProfileTable(rows: readonly ProfileListRow[]): string {
         `${(row.chat ?? "-").padEnd(widths.chat)}  ` +
         `${(row.format ?? "-").padEnd(widths.format)}  ` +
         `${row.mode.padEnd(widths.mode)}  ` +
-        `${row.redaction.padEnd(widths.redaction)}  ${row.output ?? "-"}`,
+        `${row.redaction.padEnd(widths.redaction)}  ` +
+        `${row.media.padEnd(widths.media)}  ${row.output ?? "-"}`,
     )
     .join("\n");
   return `${header}${body}\n`;
@@ -1409,6 +1499,13 @@ async function runListProfilesCommand(
             ? "none"
             : profile.redact,
         redact_ids: profile.redactIds ?? "none",
+        media: profile.media ?? "none",
+        media_types: normalizeMediaTypes(
+          profile.media ?? "none",
+          profile.mediaTypes,
+        ),
+        media_max_size: profile.mediaMaxSize ?? DEFAULT_MEDIA_MAX_BYTES,
+        media_dir: profile.mediaDir ?? null,
         hash: profileHash(profile),
       }));
 

@@ -1,4 +1,5 @@
 import type { Api } from "teleproto";
+import { isMediaEnabled } from "./media.js";
 import {
   jsonlLine,
   markdownBlock,
@@ -67,6 +68,7 @@ export function messageCost(
           { ...record, text: record.text ?? message.message },
           settings.fields,
           settings.threading,
+          isMediaEnabled(settings.media),
         ),
       );
     case "sqlite":

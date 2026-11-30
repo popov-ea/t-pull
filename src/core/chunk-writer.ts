@@ -15,6 +15,7 @@ import {
   type FormatterContext,
   type FormatterMessage,
 } from "./formatters.js";
+import type { MediaInfo } from "./media.js";
 import type { RedactionProvenance } from "./redaction.js";
 import { topicLabel } from "./render.js";
 import { OUTPUT_SCHEMA_VERSION } from "./schema.js";
@@ -72,6 +73,8 @@ export class ChunkedWriter implements Formatter {
   private exportId: string | undefined;
   private profile: { readonly name: string; readonly hash: string } | undefined;
   private redaction: RedactionProvenance | undefined;
+  private media: MediaInfo | undefined;
+  private mediaStats: (() => { files: number; bytes: number }) | undefined;
 
   constructor(
     private readonly settings: ExportSettings,
@@ -102,6 +105,8 @@ export class ChunkedWriter implements Formatter {
     this.exportId = context.exportId;
     this.profile = context.profile;
     this.redaction = context.redaction;
+    this.media = context.media;
+    this.mediaStats = context.mediaStats;
     await mkdir(this.partialDir);
   }
 
@@ -275,6 +280,7 @@ export class ChunkedWriter implements Formatter {
   }
 
   private async writeManifest(status: "complete" | "partial"): Promise<void> {
+    const mediaStats = this.media ? this.mediaStats?.() : undefined;
     const manifest: ExportManifest = {
       schema_version: OUTPUT_SCHEMA_VERSION,
       export_id: this.exportId,
@@ -282,6 +288,14 @@ export class ChunkedWriter implements Formatter {
         ? {
             profile_name: this.profile.name,
             profile_hash: this.profile.hash,
+          }
+        : {}),
+      ...(this.media
+        ? {
+            media_mode: this.media.mode,
+            media_dir: this.media.dir,
+            media_files: mediaStats?.files ?? 0,
+            media_bytes: mediaStats?.bytes ?? 0,
           }
         : {}),
       ...(this.redaction &&

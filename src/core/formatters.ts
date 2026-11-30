@@ -23,6 +23,7 @@ import {
   toonNormalized,
   toonRow,
 } from "./render.js";
+import { isMediaEnabled, type MediaInfo } from "./media.js";
 import type { RedactionProvenance } from "./redaction.js";
 import { OUTPUT_SCHEMA_VERSION } from "./schema.js";
 import type { TokenCounter } from "./tokenizer.js";
@@ -70,6 +71,13 @@ export interface FormatterContext {
    * data row and never contains raw values.
    */
   readonly redaction?: RedactionProvenance;
+  /**
+   * Media provenance for metadata stores only. Data rows carry their own
+   * media_* columns. Absent when media downloading is off.
+   */
+  readonly media?: MediaInfo;
+  /** Live media totals for export_meta/manifest written during the run. */
+  readonly mediaStats?: () => { files: number; bytes: number };
   /**
    * Extends a finished output in place. JSONL appends to the final file,
    * Markdown and TOON stage new records and merge at finalize, and SQLite
@@ -364,6 +372,7 @@ class ToonFormatter implements Formatter {
   private incremental = false;
   private incrementalBase: IncrementalBase | undefined;
   private exportId: string | undefined;
+  private mediaEnabled = false;
 
   get bytes(): number {
     return this.bytesWritten;
@@ -380,6 +389,7 @@ class ToonFormatter implements Formatter {
     this.exportId = context.exportId;
     this.incremental = context.incremental !== undefined;
     this.incrementalBase = context.incremental;
+    this.mediaEnabled = isMediaEnabled(context.settings.media);
     if (this.incremental) {
       // Stage rows without meta or a messages header. The finished document is
       // assembled only at finalize.
@@ -411,11 +421,13 @@ class ToonFormatter implements Formatter {
       { ...record, text: record.text ?? message.message },
       this.settings.fields,
       this.settings.threading,
+      this.mediaEnabled,
     );
     const row = toonRow(
       normalized,
       this.settings.fields,
       this.settings.threading,
+      this.mediaEnabled,
     );
 
     this.batch.push(normalized);
@@ -524,6 +536,7 @@ class ToonFormatter implements Formatter {
     const expectedFields = toonFields(
       this.settings.fields,
       this.settings.threading,
+      this.mediaEnabled,
     );
     const headerLine = lines[headerIndex];
     if (!/^messages:\s*\[\]\s*$/.test(headerLine)) {
@@ -594,6 +607,15 @@ class ToonFormatter implements Formatter {
   }
 }
 
+interface SqliteMediaRow {
+  messageId: number;
+  type: string;
+  path: string;
+  size: number;
+  mime: string | null;
+  sha256: string | null;
+}
+
 interface SqliteRow {
   id: number | null;
   date: string | null;
@@ -604,6 +626,7 @@ interface SqliteRow {
   thread_root_id: number | null;
   edited_at: string | null;
   text: string;
+  media: SqliteMediaRow | null;
 }
 
 class SqliteFormatter implements Formatter {
@@ -612,6 +635,7 @@ class SqliteFormatter implements Formatter {
   private insertMessage: Database.Statement | undefined;
   private insertFts: Database.Statement | undefined;
   private insertMeta: Database.Statement | undefined;
+  private insertMedia: Database.Statement | undefined;
   private transaction: ((rows: SqliteRow[]) => void) | undefined;
   private batch: SqliteRow[] = [];
   private count = 0;
@@ -622,6 +646,8 @@ class SqliteFormatter implements Formatter {
   private exportId: string | undefined;
   private profile: { readonly name: string; readonly hash: string } | undefined;
   private redaction: RedactionProvenance | undefined;
+  private media: MediaInfo | undefined;
+  private mediaStats: (() => { files: number; bytes: number }) | undefined;
   private baseTokens = 0;
   private baseMessageCount = 0;
   private resumed = false;
@@ -642,6 +668,8 @@ class SqliteFormatter implements Formatter {
     this.exportId = context.exportId;
     this.profile = context.profile;
     this.redaction = context.redaction;
+    this.media = context.media;
+    this.mediaStats = context.mediaStats;
     this.resumed = context.resume === true;
     this.incremental = context.incremental !== undefined;
     this.baseTokens =
@@ -700,6 +728,20 @@ class SqliteFormatter implements Formatter {
       GROUP BY m.thread_root_id;
       CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(text, sender_name);
     `);
+    // The media table exists only for media-enabled exports. Non-media
+    // databases keep their exact historical schema.
+    if (this.media) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS media (
+          message_id INTEGER PRIMARY KEY,
+          type TEXT NOT NULL,
+          path TEXT NOT NULL,
+          size INTEGER NOT NULL,
+          mime TEXT,
+          sha256 TEXT
+        );
+      `);
+    }
     // An incremental run never changes the schema version of an existing
     // output. A normal run creates a fresh database and stamps it as today.
     if (existingVersion === 0 && !this.incremental) {
@@ -719,9 +761,17 @@ class SqliteFormatter implements Formatter {
     this.insertMeta = db.prepare(
       "INSERT OR REPLACE INTO export_meta (key, value) VALUES (?, ?)",
     );
+    this.insertMedia = this.media
+      ? db.prepare(`
+          INSERT OR REPLACE INTO media (
+            message_id, type, path, size, mime, sha256
+          ) VALUES (?, ?, ?, ?, ?, ?)
+        `)
+      : undefined;
 
     const insertMessage = this.insertMessage;
     const insertFts = this.insertFts;
+    const insertMedia = this.insertMedia;
     this.transaction = db.transaction((rows: SqliteRow[]) => {
       for (const row of rows) {
         const info = insertMessage.run(
@@ -739,6 +789,16 @@ class SqliteFormatter implements Formatter {
         // duplicates. Do not create an FTS row for an ignored insert.
         if (info.changes > 0) {
           insertFts.run(info.lastInsertRowid, row.text, row.sender_name);
+        }
+        if (insertMedia && row.media) {
+          insertMedia.run(
+            row.media.messageId,
+            row.media.type,
+            row.media.path,
+            row.media.size,
+            row.media.mime,
+            row.media.sha256,
+          );
         }
       }
     });
@@ -777,6 +837,14 @@ class SqliteFormatter implements Formatter {
       safety_margin: String(this.settings.chunking.safetyMargin),
     };
     if (this.exportId) meta.export_id = this.exportId;
+    // Media metadata exists only for media-enabled exports, so a text-only
+    // SQLite output keeps its exact historical export_meta.
+    if (this.media) {
+      meta.media_mode = this.media.mode;
+      meta.media_dir = this.media.dir;
+      meta.media_types = this.media.types.join(",");
+      meta.media_max_bytes = String(this.media.maxBytes);
+    }
     // Provenance is set only when this run used a profile. A run without one
     // leaves existing keys untouched instead of deleting them.
     if (this.profile) {
@@ -812,6 +880,27 @@ class SqliteFormatter implements Formatter {
     this.writeTotals();
   }
 
+  private mediaRow(
+    message: Api.Message,
+    record: OutputRecord,
+  ): SqliteMediaRow | null {
+    if (!this.media) return null;
+    const type = record.media_type;
+    const path = record.media_path;
+    const size = record.media_size;
+    if (typeof type !== "string" || typeof path !== "string") return null;
+    if (typeof size !== "number" || !Number.isFinite(size)) return null;
+    return {
+      messageId: message.id,
+      type,
+      path,
+      size,
+      mime: typeof record.media_mime === "string" ? record.media_mime : null,
+      sha256:
+        typeof record.media_sha256 === "string" ? record.media_sha256 : null,
+    };
+  }
+
   private appendMessage(
     message: Api.Message,
     record: OutputRecord,
@@ -837,6 +926,7 @@ class SqliteFormatter implements Formatter {
       thread_root_id: thread?.threadRootId ?? null,
       edited_at: typeof record.edited_at === "string" ? record.edited_at : null,
       text: typeof record.text === "string" ? record.text : message.message,
+      media: this.mediaRow(message, record),
     };
     this.batch.push(row);
     this.count += 1;
@@ -865,6 +955,11 @@ class SqliteFormatter implements Formatter {
       // run's deltas.
       this.insertMeta!.run("total_tokens", String(this.baseTokens + this.tokensWritten));
       this.insertMeta!.run("message_count", String(this.baseMessageCount + this.count));
+      if (this.media && this.mediaStats) {
+        const stats = this.mediaStats();
+        this.insertMeta!.run("media_files", String(stats.files));
+        this.insertMeta!.run("media_bytes", String(stats.bytes));
+      }
       if (this.incremental) {
         this.insertMeta!.run("updated_at", new Date().toISOString());
       }

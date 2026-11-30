@@ -1,4 +1,5 @@
 import type { Dialog } from "teleproto/tl/custom/dialog";
+import type { MediaSettings } from "./media.js";
 import type {
   RedactionIdMode,
   RedactionMode,
@@ -304,6 +305,9 @@ export interface ExportProgress {
   bytes: number;
   tokens?: number;
   chunks?: number;
+  /** Present only when media downloading is enabled. */
+  mediaFiles?: number;
+  mediaBytes?: number;
   elapsedMs: number;
   firstDate?: string;
   lastDate?: string;
@@ -318,6 +322,9 @@ export interface ExportResult {
   bytes: number;
   tokens?: number;
   chunks?: number;
+  /** Unique media files downloaded or reused by this run. */
+  mediaFiles?: number;
+  mediaBytes?: number;
   durationMs: number;
   path: string;
   /** Messages added by this run. Equal to count for non-incremental runs. */
@@ -352,6 +359,7 @@ export interface ExportSettings {
   chunkIndex?: number;
   estimatedTotal?: number;
   redaction?: RedactionSettings;
+  media?: MediaSettings;
 }
 
 export type ExportPhase = "preparing" | "exporting" | "finalizing";
@@ -421,6 +429,10 @@ export interface ExportManifest {
   export_id?: string;
   profile_name?: string;
   profile_hash?: string;
+  media_mode?: "photos" | "all";
+  media_dir?: string;
+  media_files?: number;
+  media_bytes?: number;
   redaction?: {
     mode: RedactionMode;
     ids: RedactionIdMode;

@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { decode } from "@toon-format/toon";
 import Database from "better-sqlite3";
 import { pathExists } from "./config.js";
+import { isMediaEnabled } from "./media.js";
 import { toonFields } from "./render.js";
 import { OUTPUT_SCHEMA_VERSION } from "./schema.js";
 import {
@@ -533,6 +534,7 @@ async function inspectToon(
   const expectedFields = toonFields(
     settings.fields,
     settings.threading ?? DEFAULT_THREADING,
+    isMediaEnabled(settings.media),
   );
   if (
     info.rowCount > 0 &&

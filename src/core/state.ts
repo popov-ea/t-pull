@@ -51,6 +51,9 @@ export interface CreateExportInput {
   redactIds?: RedactionIdMode;
   /** Hash of the redaction map as loaded, before the run adds more values. */
   redactionsHash?: string | null;
+  mediaMode?: "none" | "photos" | "all";
+  mediaFiles?: number;
+  mediaBytes?: number;
   schemaVersion?: number;
   startedAt?: string;
 }
@@ -74,6 +77,9 @@ export interface ExportStateRecord {
   readonly redaction: RedactionMode;
   readonly redactIds: RedactionIdMode;
   readonly redactionsHash: string | null;
+  readonly mediaMode: "none" | "photos" | "all";
+  readonly mediaFiles: number;
+  readonly mediaBytes: number;
   readonly schemaVersion: number;
   readonly status: StateExportStatus;
   readonly startedAt: string;
@@ -110,6 +116,8 @@ export interface ExportProgressUpdate {
   messageCount?: number;
   bytes?: number;
   tokens?: number;
+  mediaFiles?: number;
+  mediaBytes?: number;
 }
 
 export interface ExportedMessage {
@@ -125,6 +133,8 @@ export interface CompleteExportInput {
   firstMessageDate?: string | null;
   lastMessageId?: number | null;
   lastMessageDate?: string | null;
+  mediaFiles?: number;
+  mediaBytes?: number;
 }
 
 export interface SettingsHashInput {
@@ -143,6 +153,12 @@ export interface SettingsHashInput {
   until?: string | null;
   limit?: number | null;
   redaction?: { mode: string; ids: string } | null;
+  media?: {
+    mode: "none" | "photos" | "all";
+    types: readonly string[];
+    maxBytes: number;
+    dir?: string | null;
+  } | null;
 }
 
 export interface ContentHashInput {
@@ -173,6 +189,9 @@ interface ExportRow {
   redaction: string;
   redact_ids: string;
   redactions_hash: string | null;
+  media_mode: string;
+  media_files: number;
+  media_bytes: number;
   schema_version: number;
   status: string;
   started_at: string;
@@ -228,6 +247,17 @@ export function hashSettings(settings: SettingsHashInput): string {
     canonical.redaction = {
       mode: settings.redaction.mode,
       ids: settings.redaction.ids,
+    };
+  }
+  // Media changes both the message rows and the files next to the output. It
+  // is part of the identity only when enabled, so historical hashes and
+  // text-only outputs stay compatible.
+  if (settings.media && settings.media.mode !== "none") {
+    canonical.media = {
+      mode: settings.media.mode,
+      types: [...new Set(settings.media.types)].sort(),
+      max_bytes: settings.media.maxBytes,
+      dir: settings.media.dir ?? null,
     };
   }
   return sha256(JSON.stringify(canonical));
@@ -334,6 +364,9 @@ export class StateStore {
           redaction TEXT NOT NULL DEFAULT 'none',
           redact_ids TEXT NOT NULL DEFAULT 'none',
           redactions_hash TEXT,
+          media_mode TEXT NOT NULL DEFAULT 'none',
+          media_files INTEGER NOT NULL DEFAULT 0,
+          media_bytes INTEGER NOT NULL DEFAULT 0,
           schema_version INTEGER NOT NULL,
           status TEXT NOT NULL CHECK (
             status IN ('running', 'complete', 'cancelled', 'failed', 'abandoned')
@@ -381,12 +414,13 @@ export class StateStore {
 
   /**
    * v1 -> v2 adds incremental-export bookkeeping; v2 -> v3 adds profile
-   * provenance; v3 -> v4 adds redaction provenance. Older databases take all
-   * steps in one transaction. Existing rows are preserved; legacy rows get
-   * mode 'full', an unknown first date, no profile and redaction none.
+   * provenance; v3 -> v4 adds redaction provenance; v4 -> v5 adds media
+   * provenance. Older databases take all steps in one transaction. Existing
+   * rows are preserved; legacy rows get mode 'full', an unknown first date, no
+   * profile, redaction none and media none/0.
    */
   private migrateSchema(fromVersion: number): void {
-    if (fromVersion < 1 || fromVersion > 3) {
+    if (fromVersion < 1 || fromVersion > 4) {
       throw new Error(
         `State database schema version ${fromVersion} cannot be migrated to ` +
           `${STATE_SCHEMA_VERSION}: ${this.path}`,
@@ -428,6 +462,9 @@ export class StateStore {
       addColumn("redaction", "redaction TEXT NOT NULL DEFAULT 'none'");
       addColumn("redact_ids", "redact_ids TEXT NOT NULL DEFAULT 'none'");
       addColumn("redactions_hash", "redactions_hash TEXT");
+      addColumn("media_mode", "media_mode TEXT NOT NULL DEFAULT 'none'");
+      addColumn("media_files", "media_files INTEGER NOT NULL DEFAULT 0");
+      addColumn("media_bytes", "media_bytes INTEGER NOT NULL DEFAULT 0");
 
       this.db.pragma(`user_version = ${STATE_SCHEMA_VERSION}`);
     });
@@ -443,11 +480,13 @@ export class StateStore {
         export_id, chat_id, chat_title, topic_id, output_path, format, threading,
         compression, chunking_enabled, field_set_hash, settings_hash, mode,
         profile_name, profile_hash, redaction, redact_ids, redactions_hash,
+        media_mode, media_files, media_bytes,
         schema_version, status, started_at, updated_at
       ) VALUES (
         @exportId, @chatId, @chatTitle, @topicId, @outputPath, @format, @threading,
         @compression, @chunkingEnabled, @fieldSetHash, @settingsHash, @mode,
         @profileName, @profileHash, @redaction, @redactIds, @redactionsHash,
+        @mediaMode, @mediaFiles, @mediaBytes,
         @schemaVersion, 'running', @startedAt, @startedAt
       )
     `);
@@ -470,6 +509,9 @@ export class StateStore {
       redaction: input.redaction ?? "none",
       redactIds: input.redactIds ?? "none",
       redactionsHash: input.redactionsHash ?? null,
+      mediaMode: input.mediaMode ?? "none",
+      mediaFiles: input.mediaFiles ?? 0,
+      mediaBytes: input.mediaBytes ?? 0,
       schemaVersion,
       startedAt,
     });
@@ -587,6 +629,14 @@ export class StateStore {
       assignments.push("tokens = @tokens");
       params.tokens = progress.tokens;
     }
+    if (progress.mediaFiles !== undefined) {
+      assignments.push("media_files = @mediaFiles");
+      params.mediaFiles = progress.mediaFiles;
+    }
+    if (progress.mediaBytes !== undefined) {
+      assignments.push("media_bytes = @mediaBytes");
+      params.mediaBytes = progress.mediaBytes;
+    }
 
     const result = this.db
       .prepare(`UPDATE exports SET ${assignments.join(", ")} WHERE export_id = @exportId`)
@@ -653,6 +703,14 @@ export class StateStore {
     if (input.lastMessageDate !== undefined) {
       assignments.push("last_message_date = @lastMessageDate");
       params.lastMessageDate = input.lastMessageDate;
+    }
+    if (input.mediaFiles !== undefined) {
+      assignments.push("media_files = @mediaFiles");
+      params.mediaFiles = input.mediaFiles;
+    }
+    if (input.mediaBytes !== undefined) {
+      assignments.push("media_bytes = @mediaBytes");
+      params.mediaBytes = input.mediaBytes;
     }
 
     const result = this.db
@@ -735,6 +793,14 @@ export class StateStore {
       assignments.push("tokens = @tokens");
       params.tokens = progress.tokens;
     }
+    if (progress.mediaFiles !== undefined) {
+      assignments.push("media_files = @mediaFiles");
+      params.mediaFiles = progress.mediaFiles;
+    }
+    if (progress.mediaBytes !== undefined) {
+      assignments.push("media_bytes = @mediaBytes");
+      params.mediaBytes = progress.mediaBytes;
+    }
 
     const result = this.db
       .prepare(`UPDATE exports SET ${assignments.join(", ")} WHERE export_id = @exportId`)
@@ -791,6 +857,9 @@ export class StateStore {
       redaction: (row.redaction as RedactionMode | undefined) ?? "none",
       redactIds: (row.redact_ids as RedactionIdMode | undefined) ?? "none",
       redactionsHash: row.redactions_hash ?? null,
+      mediaMode: (row.media_mode as "none" | "photos" | "all" | undefined) ?? "none",
+      mediaFiles: row.media_files ?? 0,
+      mediaBytes: row.media_bytes ?? 0,
       schemaVersion: row.schema_version,
       status: row.status as StateExportStatus,
       startedAt: row.started_at,

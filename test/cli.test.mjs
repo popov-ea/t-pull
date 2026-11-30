@@ -227,6 +227,10 @@ test("--help and --version exit 0 and document the CLI", async () => {
     "--restart",
     "--json-logs",
     "--quiet",
+    "--media",
+    "--media-types",
+    "--media-max-size",
+    "--media-dir",
   ]) {
     assert.ok(help.includes(flag), `help should mention ${flag}`);
   }

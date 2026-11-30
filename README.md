@@ -48,7 +48,7 @@ All files live in `~/.config/telegram-export/`:
 | `profiles.json` | Optional named export defaults shared by the TUI and CLI |
 | `state.sqlite` | Central export history and exported-message state (schema version 4) |
 
-The directory is created with mode `0700`, and the files with mode `0600`. Set `TELEGRAM_EXPORT_STATE_DB` to use a different path for the state database. Existing state databases are migrated in place when opened: schema version 1 adds the incremental columns as version 2, profile provenance as version 3, and redaction provenance as version 4. Existing rows are preserved. A redaction map is also stored here by default and contains original values, so it is always written with mode `0600`.
+The directory is created with mode `0700`, and the files with mode `0600`. Set `TELEGRAM_EXPORT_STATE_DB` to use a different path for the state database. Existing state databases are migrated in place when opened: schema version 1 adds the incremental columns as version 2, profile provenance as version 3, redaction provenance as version 4, and media provenance as version 5. Existing rows are preserved; media columns default to `none`/`0`. A redaction map is also stored here by default and contains original values, so it is always written with mode `0600`.
 
 ## Exporting
 
@@ -71,7 +71,7 @@ Home → Group → Topic (forums only) → Fields → Range → Format → Threa
 - **Review** shows the full configuration, including the mode. Nothing is written until you press Enter. Press `s` to save the current settings as a named profile.
 - **Running** shows progress and can be cancelled with Esc or Ctrl+C.
 
-**Home → Profiles** loads saved settings. Applying a profile fills fields, format, compression, threading, chunking, redaction (text mode, sender ID mode and map path), range, overwrite and mode, then starts the export flow at **Group**. The profile chat is used as the initial group search, and the output path plus forum topic are applied only when you choose the group that matches that chat. Otherwise the normal suggested output is used and the topic is not preselected. Profiles are stored in `~/.config/telegram-export/profiles.json` by default (or `TELEGRAM_EXPORT_PROFILES`), and the CLI can use the same file with `--profile`.
+**Home → Profiles** loads saved settings. Applying a profile fills fields, format, compression, threading, chunking, redaction (text mode, sender ID mode and map path), media downloads, range, overwrite and mode, then starts the export flow at **Group**. The profile chat is used as the initial group search, and the output path plus forum topic are applied only when you choose the group that matches that chat. Otherwise the normal suggested output is used and the topic is not preselected. Profiles are stored in `~/.config/telegram-export/profiles.json` by default (or `TELEGRAM_EXPORT_PROFILES`), and the CLI can use the same file with `--profile`.
 
 Saving from Review writes or replaces the named profile. Saving an existing name updates it in place and the Review screen says `Updated profile <name>.`; a new name says `Saved profile <name>.` The TUI never deletes profiles; edit the JSON file to remove one.
 
@@ -99,7 +99,7 @@ npm run cli -- list-chats --json
 
 `list-chats --json` prints the array on stdout. Without `--json`, the human-readable table goes to stderr, keeping stdout reserved for machine-readable output.
 
-`list-profiles --json` prints `[{name, chat, output, format, mode, redaction, redact_ids, hash}]` on stdout; `mode` is `full`, `incremental` or `resume`, and `redaction` is `none`, `basic` or `strict`. Without `--json`, the table goes to stderr. A missing profiles file is an empty list with exit code 0; a malformed file exits 2.
+`list-profiles --json` prints `[{name, chat, output, format, mode, redaction, redact_ids, media, media_types, media_max_size, media_dir, hash}]` on stdout; `mode` is `full`, `incremental` or `resume`, and `redaction` is `none`, `basic` or `strict`. Without `--json`, the table goes to stderr. A missing profiles file is an empty list with exit code 0; a malformed file exits 2.
 
 ### Export options
 
@@ -129,6 +129,10 @@ npm run cli -- list-chats --json
 | `--redact <mode>` | `none`, `basic` or `strict`. Best-effort text redaction. `strict` also replaces names and usernames of senders seen during the run. |
 | `--redact-ids <mode>` | `none`, `hash` or `placeholder`. Applies to `sender_id` only. Message ids, `reply_to_id` and `thread_root_id` stay numeric so resume, incremental exports and threading keep working. |
 | `--redactions <path>` | Redaction map path. Auto-created with mode `0600`. Defaults to `TELEGRAM_EXPORT_REDACTIONS` or `~/.config/telegram-export/redactions.json`. Allowed without a redaction mode, but then unused. |
+| `--media <mode>` | `none`, `photos` or `all`. Default `none`. `photos` downloads photos only; `all` downloads photos and documents filtered by `--media-types`. |
+| `--media-types <list>` | Comma-separated subset of `photo`, `video`, `audio`, `document`. Defaults to `photo` in photos mode and all four in all mode. Documents are classified by Telegram attributes and MIME: video, audio (including voice), or document. |
+| `--media-max-size <bytes>` | Skip media whose declared size is larger. Positive whole number of bytes. Default `52428800` (50 MiB). |
+| `--media-dir <path>` | Media directory. Defaults to `<output>.media` next to the output file or folder. Relative paths resolve against the current directory and `~` expands to your home directory. |
 | `--profile <name>` | Apply defaults from a named profile. Flags and environment variables override profile values. |
 | `--profiles <path>` | Profiles file path. Requires `--profile` for `export`. Defaults to `TELEGRAM_EXPORT_PROFILES` or `~/.config/telegram-export/profiles.json`. |
 
@@ -158,7 +162,11 @@ Profiles are reusable JSON defaults, useful for cron jobs and RAG pipelines. The
       "json_logs": false,
       "redact": "strict",
       "redact_ids": "hash",
-      "redactions": "~/.config/telegram-export/redactions.json"
+      "redactions": "~/.config/telegram-export/redactions.json",
+      "media": "photos",
+      "media_types": ["photo"],
+      "media_max_size": 52428800,
+      "media_dir": "./exports/weekly.media"
     }
   }
 }
@@ -178,6 +186,7 @@ Profiles saved from Review use the same JSON format. They include the selected g
 - `incremental` and `resume` are mutually exclusive. With no explicit `--incremental`, `--resume` or `--restart` flag, the profile selects the run mode. `--restart` starts a full export and overrides either profile mode.
 - `quiet`, `json_logs`, `overwrite` and `chunking` are defaults; the matching flags can still enable them.
 - `redact`, `redact_ids` and `redactions` mirror the flags. A profile that enables redaction creates or validates its map before connecting to Telegram. `redact_ids` may be set without `redact` for ids-only profiles. The redaction values are part of the profile hash, so changing them changes the profile provenance.
+- `media`, `media_types`, `media_max_size` and `media_dir` mirror the media flags. `media_types` must be a non-empty duplicate-free array. An explicit `media_dir` is validated before connecting to Telegram. TUI profiles saved from Review include these keys only when media is enabled; the TUI has no separate media screen yet and shows the media plan on Review.
 - Unknown keys, wrong types, unsupported `schema_version` values and invalid enums, dates or ranges fail with exit code 2 before connecting to Telegram. Errors name the exact field, for example `profiles.weekly-rag.format`.
 - The profile is resolved before the config file: flags override environment variables, environment variables override the profile, the profile overrides `config.json`, then built-in defaults apply.
 - A profile is provenance, not export identity. `hashSettings()` and resume/incremental matching are unchanged, so a profile and the equivalent flags produce the same data. The SHA-256 profile hash is stored in the state database, the `.meta.json` sidecar, SQLite `export_meta` and the chunk manifest, never in data rows. It covers the canonical profile object and its name, ignores `$schema` and the file path, is stable across object key order, and keeps array order as written.
@@ -198,6 +207,10 @@ Profiles saved from Review use the same JSON format. They include the selected g
 | `TELEGRAM_EXPORT_REDACT` | `none`, `basic` or `strict`. |
 | `TELEGRAM_EXPORT_REDACT_IDS` | `none`, `hash` or `placeholder`. |
 | `TELEGRAM_EXPORT_REDACTIONS` | Redaction map path. `--redactions` overrides it. |
+| `TELEGRAM_EXPORT_MEDIA` | `none`, `photos` or `all`. |
+| `TELEGRAM_EXPORT_MEDIA_TYPES` | Comma-separated `photo,video,audio,document` list. |
+| `TELEGRAM_EXPORT_MEDIA_MAX_SIZE` | Maximum declared media size in bytes. |
+| `TELEGRAM_EXPORT_MEDIA_DIR` | Media directory. `--media-dir` overrides it. |
 
 Invalid environment values are configuration errors and name the variable in the message.
 
@@ -239,6 +252,22 @@ Replacement keys are sorted for stable review. Placeholders are assigned in firs
 
 Redaction mode and id mode are part of the export settings identity: changing them makes an existing output a different export, so resume and incremental matching require the same values. A non-redacted export keeps its previous settings hash. The state database, `.meta.json` sidecar, SQLite `export_meta` and chunk manifest record the redaction mode, id mode and the hash of the map as loaded at the start of the run. The map may grow during the run; later additions are not covered by that recorded hash. None of those metadata stores contain raw replacement values. With `--json-logs`, the final summary includes `redaction: {mode, ids, map_hash}` when redaction is enabled.
 
+### Media downloads
+
+Media downloading is optional and off by default. A text-only export started without `--media` is byte-identical to earlier versions, including the data rows and the chunk manifest. Media files are never downloaded when the mode is `none`.
+
+- `--media photos` downloads photos and is a hard cap: it never downloads a document. `--media all` downloads photos and documents, filtered by `--media-types photo,video,audio,document`. Documents are classified from their Telegram attributes first (video, audio including voice) and otherwise as `document`; an unknown MIME type falls back to `.bin`.
+- `--media-max-size` compares the declared Telegram file size before starting. A larger file is skipped with a warning and is not downloaded. If a message has text, the text still exports; a message whose only media was skipped is skipped as well.
+- `--media-dir` defaults to `<output>.media`, a sibling of the output file or folder. Relative paths resolve against the current directory and `~` expands to the home directory. An explicit directory is validated before connecting to Telegram.
+- File names are generated from the raw message id and a short hash of the file identity, plus a small extension derived from MIME or the original extension. The original filename is discarded and never written to a file name, log line or error; captions go through the normal redactor when redaction is enabled.
+- Downloads are sequential and deduplicated by `(type, file id, access hash)`. The same file referenced by several messages is downloaded once, and each row points to the same relative path.
+- A download writes `<name>.part`, continues from its size with a Telegram offset, appends and fsyncs, then links or renames it to the final name. If Telegram rejects the offset, the `.part` is restarted from zero once. An existing final file with the expected size is reused; a file with a different size is never overwritten.
+- `<media-dir>/.media-index.json` maps each dedupe key to the relative path, size, MIME type and SHA-256. It is written atomically with mode `0600` at checkpoints and on success. A re-run reuses entries without re-hashing; a missing or stale entry falls back to hashing the existing final file. Media files are created with mode `0600`.
+- A media download failure fails the export after it starts. The partial output and completed media files are kept, and a later run resumes the `.part` or reuses completed files. A skipped type or size is a warning, not a failure.
+- Media provenance is recorded in the state database (`media_mode`, `media_files`, `media_bytes`), the `.meta.json` sidecar, SQLite `export_meta` and chunk manifests (`media_mode`, `media_dir`, `media_files`, `media_bytes`). Media settings participate in `hashSettings()` only when enabled, so historical hashes and resume/incremental matching for text-only exports are unchanged.
+
+The TUI has no separate Media screen yet. A profile can enable media, the plan is shown on Review, and the run uses the same engine as the CLI.
+
 ### Progress, logs and stdout
 
 Export data is always written to the output file or folder. Human progress, phase messages and the final summary go to stderr. The summary line includes the path, message count, bytes, tokens and chunks.
@@ -249,7 +278,7 @@ With `--json-logs`, every stderr line is a standalone JSON object with an ISO ti
 {"status":"done","output":"/exports/release.jsonl","format":"jsonl","messages":1200,"bytes":1234567,"tokens":345678,"chunks":0,"export_id":"…","mode":"incremental","added":12,"skipped_edits":0}
 ```
 
-`mode` is `full` or `incremental`; `added` is the number of messages this run wrote, and `skipped_edits` counts edited messages that were left unchanged because edit history is not exported yet. When a profile is used, the summary also includes `profile` and `profile_hash`; non-profile summaries do not add those keys.
+`mode` is `full` or `incremental`; `added` is the number of messages this run wrote, and `skipped_edits` counts edited messages that were left unchanged because edit history is not exported yet. When a profile is used, the summary also includes `profile` and `profile_hash`; non-profile summaries do not add those keys. When media is enabled, the summary adds `media: {mode, types, max_bytes, dir, files, bytes}` and the human `Done` line includes the media file count and size. Text-only summaries and outputs do not change.
 
 On error or cancellation, stdout stays empty and the error or cancellation event is written to stderr. `--quiet` suppresses human progress, but errors are still shown.
 
@@ -274,7 +303,7 @@ Single-file JSONL exports without compression and SQLite exports can be resumed.
 - Chunked and zstd-compressed outputs cannot be extended: the CLI exits 2 before connecting. `--incremental` cannot be combined with `--overwrite`, `--resume` or `--restart`.
 - Markdown has no machine-readable message ids, so its verification is limited to the state checkpoint and the existence of the file. It also cannot recover parent text or ids from an earlier run, so a new reply to an older message is shown without a parent quote and may be marked as not exported. Use JSONL, TOON or SQLite when exact reply metadata matters.
 
-The sidecar `<output>.meta.json` is updated only when a run actually adds messages. It keeps `schema_version: 1` and adds `mode` (`full` or `incremental`), `first_date`, `added`, `profile` (`{name, hash}` or `null`) and `redaction` (`{mode, ids, map_hash}` or `null`); existing readers can ignore the extra fields. `mode`, `first_message_date`, nullable `profile_name`/`profile_hash` and redaction provenance (`redaction`, `redact_ids`, `redactions_hash`) are stored on every state row in schema version 4.
+The sidecar `<output>.meta.json` is updated only when a run actually adds messages. It keeps `schema_version: 1` and adds `mode` (`full` or `incremental`), `first_date`, `added`, `profile` (`{name, hash}` or `null`), `redaction` (`{mode, ids, map_hash}` or `null`) and `media` (`{mode, dir, files, bytes}` or `null`); existing readers can ignore the extra fields. `mode`, `first_message_date`, nullable `profile_name`/`profile_hash`, redaction provenance (`redaction`, `redact_ids`, `redactions_hash`) and media provenance (`media_mode`, `media_files`, `media_bytes`) are stored on every state row in schema version 5.
 
 ### Exit codes
 
@@ -311,9 +340,9 @@ The Format screen explains what each format is best for:
 | **TOON** (default) | Structured LLM input | Compact tabular records with the same fields as JSONL, usually fewer tokens. See [toonformat.dev](https://toonformat.dev/). |
 | **JSONL** | Pipelines and compatibility | One JSON object per line. Streamable and easy to re-process. |
 | **Markdown** | Reading and sharing | Readable transcript with bold senders, dates, message blocks and optional parent quotes. |
-| **SQLite** | Search, RAG and analysis | Single database with `messages`, a `messages_fts` full-text index and a `threads` view. |
+| **SQLite** | Search, RAG and analysis | Single database with `messages`, a `messages_fts` full-text index and a `threads` view. Media adds a `media` table when enabled. |
 
-Single-file JSONL, TOON and Markdown exports also write `<output>.meta.json` next to the output with `schema_version` and export metadata. The sidecar also records `mode`, `first_date`, `added`, `profile` and `redaction`; an incremental run that adds nothing leaves the sidecar untouched. Chunked exports record the schema version and export ID in `manifest.json`, plus `profile_name`/`profile_hash` when a profile supplied defaults and a `redaction` object when redaction is enabled. SQLite stores profile and redaction provenance in `export_meta` only when the corresponding feature is used; a non-redacted export adds no extra metadata keys.
+Single-file JSONL, TOON and Markdown exports also write `<output>.meta.json` next to the output with `schema_version` and export metadata. The sidecar also records `mode`, `first_date`, `added`, `profile`, `redaction` and `media` (`null` when media is off); an incremental run that adds nothing leaves the sidecar untouched. Chunked exports record the schema version and export ID in `manifest.json`, plus `profile_name`/`profile_hash` when a profile supplied defaults, a `redaction` object when redaction is enabled, and `media_mode`/`media_dir`/`media_files`/`media_bytes` when media is enabled. SQLite stores profile and redaction provenance in `export_meta` only when the corresponding feature is used; a non-redacted, non-media export adds no extra metadata keys.
 
 Text formats can be compressed with **Zstandard**. Compression is not applied to SQLite. Unpack with:
 
@@ -418,6 +447,35 @@ ORDER BY started_at;
 ```
 
 In Flat mode `thread_root_id` and `reply_to_exported` stay `NULL`, and `threads` returns no rows. JSONL and TOON add no automatic fields in Flat mode.
+
+### Media in output
+
+When media is enabled, every record carries the media identity after the text, selected fields and thread fields. The five columns are always present in JSONL and TOON; they are `null` for a message without media.
+
+| Field | Meaning |
+|---|---|
+| `media_type` | `photo`, `video`, `audio` or `document`. |
+| `media_path` | Path relative to the output's parent, with POSIX separators, for example `weekly.jsonl.media/42-a1b2c3d4e5f6.jpg`. |
+| `media_size` | Final file size in bytes. |
+| `media_mime` | MIME type reported by Telegram (photos use `image/jpeg`). |
+| `media_sha256` | SHA-256 of the final file. |
+
+Markdown adds a line after the message text: `Attachment: photo · 1.2 MB · weekly.jsonl.media/42-….jpg`. When the message has no text, that line is the whole block. No emoji is added.
+
+SQLite creates a `media` table only for media-enabled exports. The `messages` table, its indexes and the `threads` view are unchanged:
+
+```sql
+CREATE TABLE media (
+  message_id INTEGER PRIMARY KEY,
+  type TEXT NOT NULL,
+  path TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  mime TEXT,
+  sha256 TEXT
+);
+```
+
+Rows use the raw Telegram message id and `INSERT OR REPLACE`. A deduplicated file referenced by several messages appears once in `media_path` but has one `media` row per message. SQLite `export_meta` gains `media_mode`, `media_dir`, `media_types`, `media_max_bytes`, `media_files` and `media_bytes` only when media is enabled.
 
 ### Metadata fields
 
@@ -608,7 +666,7 @@ messages[2]{text,id,date,sender_id,sender_name,reply_to_id,edited_at}:
 
 The `totals.tokens` includes chunk headers and repeated overlap messages, so it is higher than the single-file estimate.
 
-Only text and captions are exported. Messages without text are skipped, including media-only messages and service messages. Media files are never downloaded. Text is preserved, including line breaks.
+By default only text and captions are exported. Messages without text are skipped, including media-only messages and service messages, and media files are not downloaded. With media enabled, a message that has only media is exported with empty text and the media columns. Service messages are still skipped. Text is preserved, including line breaks.
 
 ## Partial files and cancellation
 
@@ -625,5 +683,7 @@ Only messages accessible to the signed-in account through Telegram's history API
 Exports can contain personal or confidential data. Secure the files, respect participant privacy, and consider your obligations before uploading them to an LLM provider. Large exports may exceed a model's context window; use token chunking to split them. Semantic summarization is outside this tool.
 
 `--redact` is best-effort and may miss PII. It recognises common patterns and names of senders seen during the run; it cannot find every name, mention or unusual identifier. The redaction map contains the original values and must be protected like the export itself. Review a redacted export before sharing it, especially in strict mode.
+
+Media files are raw Telegram downloads. Redaction applies to captions and text, not to image or document contents, and the downloader deliberately discards the original file name. Generated names still reveal the Telegram message id and file type, the media sidecar/manifest records the media directory, size and SHA-256, and the files themselves may contain personal or confidential data. Protect the `.media` directory like the export.
 
 Run `npm test` for the tokenizer, chunking, threading, resume, TUI and headless CLI tests. The CLI tests use a mocked Telegram client and temporary state databases; they do not open network connections. A live export requires your own Telegram account and credentials.

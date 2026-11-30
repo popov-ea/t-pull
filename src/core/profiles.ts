@@ -14,6 +14,7 @@ import {
   expandPath,
   isValidDateString,
 } from "./config.js";
+import { MEDIA_TYPES, type MediaMode, type MediaType } from "./media.js";
 import {
   REDACTION_ID_MODES,
   REDACTION_MODES,
@@ -67,6 +68,10 @@ export interface ExportProfile {
   readonly redact?: RedactionMode;
   readonly redactIds?: RedactionIdMode;
   readonly redactions?: string;
+  readonly media?: MediaMode;
+  readonly mediaTypes?: MediaType[];
+  readonly mediaMaxSize?: number;
+  readonly mediaDir?: string;
 }
 
 export interface ProfilesFile {
@@ -216,6 +221,10 @@ const PROFILE_KEYS = [
   "redact",
   "redact_ids",
   "redactions",
+  "media",
+  "media_types",
+  "media_max_size",
+  "media_dir",
 ] as const;
 
 type PlainObject = Record<string, unknown>;
@@ -357,6 +366,46 @@ function optionalFields(
   return value as Field[];
 }
 
+function optionalMediaTypes(
+  raw: PlainObject,
+  path: string,
+  source: string,
+): MediaType[] | undefined {
+  if (!Object.hasOwn(raw, "media_types")) return undefined;
+  const value = raw.media_types;
+  if (!Array.isArray(value)) {
+    fail(
+      source,
+      `${path}.media_types`,
+      `expected an array of media types (got ${describeValue(value)}).`,
+    );
+  }
+  if (value.length === 0) {
+    fail(
+      source,
+      `${path}.media_types`,
+      "expected at least one media type.",
+    );
+  }
+  const selected = new Set<MediaType>();
+  for (let index = 0; index < value.length; index += 1) {
+    const type = value[index];
+    if (typeof type !== "string" || !MEDIA_TYPES.includes(type as MediaType)) {
+      fail(
+        source,
+        `${path}.media_types[${index}]`,
+        `unknown media type ${describeValue(type)}. Expected one of: ` +
+          `${MEDIA_TYPES.join(", ")}.`,
+      );
+    }
+    if (selected.has(type as MediaType)) {
+      fail(source, `${path}.media_types`, `duplicate media type "${type}".`);
+    }
+    selected.add(type as MediaType);
+  }
+  return MEDIA_TYPES.filter((type) => selected.has(type));
+}
+
 function optionalDate(
   raw: PlainObject,
   key: string,
@@ -469,6 +518,20 @@ function validateProfile(
     REDACTION_ID_MODES,
   );
   const redactions = optionalString(raw, "redactions", path, source);
+  const media = optionalEnum(raw, "media", path, source, [
+    "none",
+    "photos",
+    "all",
+  ] as const);
+  const mediaTypes = optionalMediaTypes(raw, path, source);
+  const mediaMaxSize = optionalInteger(
+    raw,
+    "media_max_size",
+    path,
+    source,
+    1,
+  );
+  const mediaDir = optionalString(raw, "media_dir", path, source);
 
   if (since !== undefined && until !== undefined && since > until) {
     fail(
@@ -516,6 +579,10 @@ function validateProfile(
     ...(redact !== undefined ? { redact } : {}),
     ...(redactIds !== undefined ? { redactIds } : {}),
     ...(redactions !== undefined ? { redactions } : {}),
+    ...(media !== undefined ? { media } : {}),
+    ...(mediaTypes !== undefined ? { mediaTypes } : {}),
+    ...(mediaMaxSize !== undefined ? { mediaMaxSize } : {}),
+    ...(mediaDir !== undefined ? { mediaDir } : {}),
   } as Omit<ExportProfile, "name">;
   return attachProfileName(profile, name);
 }
@@ -647,6 +714,10 @@ const PROFILE_JSON_KEYS: ReadonlyArray<
   ["redact", "redact"],
   ["redactIds", "redact_ids"],
   ["redactions", "redactions"],
+  ["media", "media"],
+  ["mediaTypes", "media_types"],
+  ["mediaMaxSize", "media_max_size"],
+  ["mediaDir", "media_dir"],
 ];
 
 const PROFILE_FIELD_KEYS = new Set<string>(
@@ -865,6 +936,10 @@ const HASH_KEYS: ReadonlyArray<readonly [keyof ExportProfile, string]> = [
   ["redact", "redact"],
   ["redactIds", "redact_ids"],
   ["redactions", "redactions"],
+  ["media", "media"],
+  ["mediaTypes", "media_types"],
+  ["mediaMaxSize", "media_max_size"],
+  ["mediaDir", "media_dir"],
 ];
 
 /**

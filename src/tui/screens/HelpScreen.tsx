@@ -41,9 +41,14 @@ export function HelpScreen({ account, onBack }: HelpScreenProps) {
 
       <Box flexDirection="column" marginTop={1}>
         <Text bold>What gets exported</Text>
-        <Text dimColor>Only text and captions. Messages with no text are skipped.</Text>
-        <Text dimColor>Service messages are skipped. Media files are never downloaded.</Text>
-        <Text dimColor>Message text is always included; metadata fields are optional.</Text>
+        <Text dimColor>
+          Text and captions. Without media, messages with no text are skipped.
+        </Text>
+        <Text dimColor>
+          A profile can enable optional media downloads. Files go to a sibling .media
+          folder with generated names; only metadata is written to the rows.
+        </Text>
+        <Text dimColor>Service messages are skipped. Message text is always included when present.</Text>
       </Box>
 
       <Box flexDirection="column" marginTop={1}>

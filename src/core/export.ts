@@ -25,6 +25,13 @@ import {
   type IncrementalPlan,
 } from "./incremental.js";
 import {
+  MediaDownloader,
+  isMediaEnabled,
+  resolveMediaDir,
+  withMediaFields,
+  type MediaInfo,
+} from "./media.js";
+import {
   isRedactionEnabled,
   loadRedactor,
   type RedactionProvenance,
@@ -99,6 +106,11 @@ export interface ExportRuntime {
    * before connecting to Telegram; otherwise runExport loads it itself.
    */
   redactor?: Redactor;
+  /**
+   * Prepared media downloader. The CLI and TUI normally let runExport create
+   * one from settings, after the output path is known; tests may inject one.
+   */
+  media?: MediaDownloader;
 }
 
 interface ExportSidecar {
@@ -119,6 +131,12 @@ interface ExportSidecar {
     mode: string;
     ids: string;
     map_hash: string | null;
+  } | null;
+  media: {
+    mode: string;
+    dir: string;
+    files: number;
+    bytes: number;
   } | null;
   created_at: string;
   finished_at: string;
@@ -177,6 +195,9 @@ export async function runExport(
   const redactionEnabled = isRedactionEnabled(redactionSettings);
   let redactor: Redactor | undefined = runtime?.redactor;
   let redactionProvenance: RedactionProvenance | null = null;
+  const mediaSettings = effectiveSettings.media;
+  const mediaEnabled = isMediaEnabled(mediaSettings);
+  let mediaDownloader: MediaDownloader | undefined = runtime?.media;
   const requestedSettingsHash = hashSettings(effectiveSettings);
   // For incremental runs the per-run --limit is a fetch cap, not part of the
   // output identity. The limit-free hash lets a run started with --limit 1 find
@@ -203,6 +224,26 @@ export async function runExport(
     ) {
       throw new ExportFailure(
         "The prepared redactor does not match the export redaction settings.",
+      );
+    }
+  }
+  if (runtime?.media !== undefined) {
+    if (!mediaEnabled || !mediaSettings) {
+      throw new ExportFailure(
+        "A media downloader was provided but media is not enabled in the export settings.",
+      );
+    }
+    const expectedDir = resolveMediaDir(mediaSettings, output);
+    const prepared = runtime.media.settings;
+    if (
+      prepared.mode !== mediaSettings.mode ||
+      prepared.maxBytes !== mediaSettings.maxBytes ||
+      resolve(expectedDir) !== resolve(runtime.media.dir) ||
+      prepared.types.length !== mediaSettings.types.length ||
+      prepared.types.some((type) => !mediaSettings.types.includes(type))
+    ) {
+      throw new ExportFailure(
+        "The prepared media downloader does not match the export media settings.",
       );
     }
   }
@@ -311,6 +352,12 @@ export async function runExport(
     bytes,
     tokens,
     chunks: chunked ? chunks : undefined,
+    ...(mediaEnabled
+      ? {
+          mediaFiles: mediaDownloader?.stats().files ?? 0,
+          mediaBytes: mediaDownloader?.stats().bytes ?? 0,
+        }
+      : {}),
     elapsedMs: Date.now() - started,
     firstDate,
     lastDate,
@@ -343,6 +390,12 @@ export async function runExport(
     messageCount: written,
     bytes,
     tokens,
+    ...(mediaEnabled && mediaDownloader
+      ? {
+          mediaFiles: mediaDownloader.stats().files,
+          mediaBytes: mediaDownloader.stats().bytes,
+        }
+      : {}),
   });
 
   const persistMessages = (): void => {
@@ -357,6 +410,8 @@ export async function runExport(
 
   const checkpoint = async (): Promise<void> => {
     if (writer?.checkpoint) await writer.checkpoint();
+    // A checkpoint is only durable when the media index is durable too.
+    if (mediaDownloader) await mediaDownloader.flushIndex();
     if (!stateStore || !stateRecord) return;
     persistMessages();
     stateStore.recordProgress(stateRecord.exportId, progressUpdate());
@@ -391,6 +446,10 @@ export async function runExport(
             map_hash: redactionProvenance.mapHash,
           }
         : null,
+      media:
+        mediaEnabled && mediaDownloader
+          ? mediaDownloader.provenance()
+          : null,
       created_at: stateRecord.startedAt,
       finished_at: finishedAt,
       status,
@@ -478,6 +537,8 @@ export async function runExport(
 
     // Best-effort: a cancelled export still keeps every mapping it discovered.
     if (redactor) await redactor.save().catch(() => undefined);
+    // Best-effort: a cancellation must not be masked by an index write error.
+    if (mediaDownloader) await mediaDownloader.flushIndex().catch(() => undefined);
 
     return cancelled();
   };
@@ -508,6 +569,25 @@ export async function runExport(
     redactionProvenance = redactionEnabled
       ? redactor?.provenance() ?? null
       : null;
+    if (mediaEnabled && mediaSettings) {
+      if (!mediaDownloader) {
+        mediaDownloader = new MediaDownloader({
+          client: service.client,
+          settings: mediaSettings,
+          dir: resolveMediaDir(mediaSettings, output),
+          output,
+        });
+      }
+      try {
+        // Media setup happens before any output byte is written. A bad media
+        // directory therefore fails the export as a configuration error.
+        await mediaDownloader.init();
+      } catch (error) {
+        throw new ExportFailure(
+          `Could not prepare the media directory: ${errorMessage(error)}`,
+        );
+      }
+    }
     await mkdir(dirname(output), { recursive: true });
 
     if (resuming) {
@@ -617,6 +697,9 @@ export async function runExport(
           redaction: redactionProvenance?.mode ?? "none",
           redactIds: redactionProvenance?.ids ?? "none",
           redactionsHash: redactionProvenance?.mapHash ?? null,
+          mediaMode: mediaEnabled ? mediaSettings!.mode : "none",
+          mediaFiles: 0,
+          mediaBytes: 0,
           schemaVersion: OUTPUT_SCHEMA_VERSION,
         });
       }
@@ -639,6 +722,18 @@ export async function runExport(
         ? { name: runProfile.name, hash: runProfile.hash }
         : undefined,
       redaction: redactionProvenance ?? undefined,
+      ...(mediaEnabled && mediaSettings && mediaDownloader
+        ? {
+            media: {
+              mode:
+                mediaSettings.mode === "none" ? "all" : mediaSettings.mode,
+              dir: mediaDownloader.dir,
+              types: [...mediaSettings.types],
+              maxBytes: mediaSettings.maxBytes,
+            } satisfies MediaInfo,
+            mediaStats: () => mediaDownloader!.stats(),
+          }
+        : {}),
       baseTokens: incrementalMode ? incremental!.tokens : resume?.tokens ?? 0,
       baseMessageCount: incrementalMode
         ? incremental!.messageCount
@@ -700,7 +795,10 @@ export async function runExport(
       // write a message at or below the retained resume/incremental point.
       if (resumeAfterId !== undefined && raw.id <= resumeAfterId) continue;
       const text = raw.message;
-      if (!text?.trim()) continue;
+      const hasText = Boolean(text?.trim());
+      // Without media, a message needs text. With media enabled, the media
+      // target decides later whether the message has exportable content.
+      if (!mediaEnabled && !hasText) continue;
       if (settings.topicId === 1 && !isGeneralTopicMessage(raw)) continue;
       if (since !== undefined && raw.date < since) continue;
       if (until !== undefined && raw.date > until) continue;
@@ -731,10 +829,25 @@ export async function runExport(
         }
       }
 
+      let mediaRecord = null;
+      if (mediaEnabled && mediaDownloader) {
+        // Download before writing the row so a failure cannot leave a row
+        // pointing at a file that was never completed.
+        const mediaResult = await mediaDownloader.ensure(raw, signal);
+        mediaRecord = mediaResult.record;
+        if (mediaResult.reason) {
+          runWarnings.push(`Message ${raw.id}: ${mediaResult.reason}.`);
+        }
+      }
+      if (!hasText && !mediaRecord) continue;
+
       const thread = threads?.resolve(raw);
       const record = formatMessage(raw, selected, thread);
-      const redacted = redactor?.redact(raw, record, thread) ?? {
-        record,
+      const recordWithMedia = mediaEnabled
+        ? withMediaFields(record, mediaRecord)
+        : record;
+      const redacted = redactor?.redact(raw, recordWithMedia, thread) ?? {
+        record: recordWithMedia,
         thread,
       };
       await writer.onBatch([
@@ -848,6 +961,12 @@ export async function runExport(
           firstMessageDate: firstDate ?? null,
           lastMessageId: lastMessageId ?? null,
           lastMessageDate: lastDate ?? null,
+          ...(mediaEnabled && mediaDownloader
+            ? {
+                mediaFiles: mediaDownloader.stats().files,
+                mediaBytes: mediaDownloader.stats().bytes,
+              }
+            : {}),
         });
       } catch (error) {
         throw new Error(
@@ -881,6 +1000,12 @@ export async function runExport(
         bytes,
         tokens,
         chunks: chunked ? chunks : undefined,
+        ...(mediaEnabled && mediaDownloader
+          ? {
+              mediaFiles: mediaDownloader.stats().files,
+              mediaBytes: mediaDownloader.stats().bytes,
+            }
+          : {}),
         durationMs: Date.now() - started,
         path: output,
         added: incrementalMode ? added : written,
@@ -916,9 +1041,10 @@ export async function runExport(
       return await finishCancelled();
     }
 
-    // Best-effort: keep mappings discovered before the failure. The original
-    // failure remains the reported error.
+    // Best-effort: keep mappings and media index entries discovered before the
+    // failure. The original failure remains the reported error.
     if (redactor) await redactor.save().catch(() => undefined);
+    if (mediaDownloader) await mediaDownloader.flushIndex().catch(() => undefined);
 
     const message = errorMessage(error);
     if (!stateTerminal) {

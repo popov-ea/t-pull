@@ -244,6 +244,9 @@ test("exports table contains the roadmap fields and lookup indexes", async () =>
         "redaction",
         "redact_ids",
         "redactions_hash",
+        "media_mode",
+        "media_files",
+        "media_bytes",
         "schema_version",
         "status",
         "started_at",
@@ -700,7 +703,7 @@ test("a newer state database schema version is rejected", async () => {
   await withTempDir("telegram-export-state-version-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const db = new Database(path);
-    db.pragma("user_version = 5");
+    db.pragma("user_version = 6");
     db.close();
 
     assert.throws(

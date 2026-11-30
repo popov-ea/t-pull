@@ -477,6 +477,35 @@ test("ReviewScreen shows the redaction mode when enabled", async () => {
   }
 });
 
+test("ReviewScreen shows the media plan when enabled", async () => {
+  const screen = await mount(
+    reviewScreen({
+      media: {
+        mode: "photos",
+        types: ["photo"],
+        maxBytes: 1000,
+        dir: "/tmp/chat.jsonl.media",
+      },
+    }),
+  );
+  try {
+    assert.match(screen.text, /Media:/);
+    assert.match(screen.text, /Photos/);
+    assert.match(screen.text, /photo/);
+    assert.match(screen.text, /1000 B/);
+    assert.match(screen.text, /\/tmp\/chat\.jsonl\.media/);
+  } finally {
+    screen.unmount();
+  }
+
+  const off = await mount(reviewScreen());
+  try {
+    assert.doesNotMatch(off.text, /Media:/);
+  } finally {
+    off.unmount();
+  }
+});
+
 test("ReviewScreen saves a named profile from the s prompt", async () => {
   const names = [];
   const screen = await mount(

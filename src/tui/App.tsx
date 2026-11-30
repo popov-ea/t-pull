@@ -35,6 +35,12 @@ import {
   type IncrementalPlan,
 } from "../core/incremental.js";
 import {
+  DEFAULT_MEDIA_MAX_BYTES,
+  MEDIA_TYPES,
+  normalizeMediaTypes,
+  type MediaSettings,
+} from "../core/media.js";
+import {
   discardResume,
   findResumePlan,
   supportsResume,
@@ -173,6 +179,11 @@ export function App() {
   const [redaction, setRedaction] = useState<RedactionSettings>({
     mode: "none",
     ids: "none",
+  });
+  const [media, setMedia] = useState<MediaSettings>({
+    mode: "none",
+    types: [...MEDIA_TYPES],
+    maxBytes: DEFAULT_MEDIA_MAX_BYTES,
   });
   const [range, setRange] = useState<ExportRange>({});
   const [output, setOutput] = useState("");
@@ -353,6 +364,11 @@ export function App() {
     setOutput("");
     setOverwrite(false);
     setRedaction({ mode: "none", ids: "none" });
+    setMedia({
+      mode: "none",
+      types: [...MEDIA_TYPES],
+      maxBytes: DEFAULT_MEDIA_MAX_BYTES,
+    });
     setAppliedProfile(null);
     setRunProfile(null);
     setProfileOutput(null);
@@ -381,6 +397,14 @@ export function App() {
         ids: profile.redactIds ?? "none",
         ...(profile.redactions !== undefined
           ? { mapPath: expandPath(profile.redactions, process.cwd()) }
+          : {}),
+      });
+      setMedia({
+        mode: profile.media ?? "none",
+        types: normalizeMediaTypes(profile.media ?? "none", profile.mediaTypes),
+        maxBytes: profile.mediaMaxSize ?? DEFAULT_MEDIA_MAX_BYTES,
+        ...(profile.mediaDir !== undefined
+          ? { dir: expandPath(profile.mediaDir, process.cwd()) }
           : {}),
       });
 
@@ -501,6 +525,14 @@ export function App() {
         (redaction.mode !== "none" || redaction.ids !== "none")
           ? { redactions: redaction.mapPath }
           : {}),
+        ...(media.mode !== "none"
+          ? {
+              media: media.mode,
+              mediaTypes: [...media.types],
+              mediaMaxSize: media.maxBytes,
+              ...(media.dir !== undefined ? { mediaDir: media.dir } : {}),
+            }
+          : {}),
         ...(mode === "incremental" ? { incremental: true } : {}),
       };
 
@@ -531,6 +563,7 @@ export function App() {
       mode,
       chunking,
       redaction,
+      media,
       range,
       profilesPath,
     ],
@@ -723,6 +756,7 @@ export function App() {
       threading,
       chunking,
       redaction,
+      ...(media.mode !== "none" ? { media } : {}),
     };
   }, [
     group,
@@ -737,6 +771,7 @@ export function App() {
     threading,
     chunking,
     redaction,
+    media,
   ]);
 
   const handleReviewStart = useCallback(() => {
@@ -1049,6 +1084,7 @@ export function App() {
             threading={threading}
             chunking={chunking}
             redaction={redaction}
+            media={media}
             chunked={chunked}
             mode={mode}
             busy={resumeChecking || incrementalChecking}

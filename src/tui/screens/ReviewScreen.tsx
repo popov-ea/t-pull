@@ -16,6 +16,8 @@ import {
   type GroupSummary,
   type ThreadingMode,
 } from "../../core/types.js";
+import { formatBytes } from "../../core/format.js";
+import type { MediaSettings } from "../../core/media.js";
 import type { RedactionSettings } from "../../core/redaction.js";
 import { effectiveBudget } from "../../core/tokenizer.js";
 import { Layout } from "../components/Layout.js";
@@ -38,6 +40,7 @@ interface ReviewScreenProps {
   threading: ThreadingMode;
   chunking: ChunkingSettings;
   redaction?: RedactionSettings;
+  media?: MediaSettings;
   chunked: boolean;
   mode: ExportMode;
   busy?: boolean;
@@ -86,6 +89,13 @@ function redactionLabel(settings: RedactionSettings): string {
   return parts.join(" · ");
 }
 
+function mediaLabel(media: MediaSettings): string {
+  const mode = media.mode === "photos" ? "Photos" : "All";
+  const types = media.types.join(", ");
+  const size = `up to ${formatBytes(media.maxBytes)} per file`;
+  return `${mode} · ${types} · ${size}${media.dir ? ` · ${media.dir}` : ""}`;
+}
+
 function rangeLabel(range: ExportRange): string {
   const parts: string[] = [];
   if (range.since) parts.push(`from ${range.since}`);
@@ -108,6 +118,7 @@ export function ReviewScreen({
   threading,
   chunking,
   redaction = { mode: "none", ids: "none" },
+  media,
   chunked,
   mode,
   busy = false,
@@ -318,6 +329,12 @@ export function ReviewScreen({
             <Box>
               <Text dimColor>Redaction: </Text>
               <Text>{redactionLabel(redaction)}</Text>
+            </Box>
+          ) : null}
+          {media && media.mode !== "none" ? (
+            <Box>
+              <Text dimColor>Media: </Text>
+              <Text>{mediaLabel(media)}</Text>
             </Box>
           ) : null}
           <Box>
