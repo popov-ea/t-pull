@@ -1,6 +1,13 @@
 import { useApp, useInput } from "ink";
 import { dirname } from "node:path";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   defaultOutputPath,
   deleteCredentials,
@@ -10,6 +17,13 @@ import {
   saveCredentials,
 } from "../core/config.js";
 import { describeError } from "../core/errors.js";
+import {
+  discardJsonlResume,
+  findJsonlResumePlan,
+  supportsJsonlResume,
+  type JsonlResumeLookup,
+  type JsonlResumePlan,
+} from "../core/resume.js";
 import { TelegramService } from "../core/telegram.js";
 import type {
   Account,
@@ -45,6 +59,7 @@ import { LoginScreen } from "./screens/LoginScreen.js";
 import { OutputScreen } from "./screens/OutputScreen.js";
 import { RangeScreen } from "./screens/RangeScreen.js";
 import { ResultScreen } from "./screens/ResultScreen.js";
+import { ResumeScreen } from "./screens/ResumeScreen.js";
 import { ReviewScreen } from "./screens/ReviewScreen.js";
 import { RunningScreen } from "./screens/RunningScreen.js";
 import { SetupScreen } from "./screens/SetupScreen.js";
@@ -65,6 +80,7 @@ type Stage =
   | "chunking"
   | "output"
   | "review"
+  | "resume"
   | "running"
   | "result"
   | "account"
@@ -79,6 +95,7 @@ const EXPORT_STAGES = new Set<Stage>([
   "chunking",
   "output",
   "review",
+  "resume",
   "running",
 ]);
 
@@ -106,6 +123,15 @@ export function App() {
   const [output, setOutput] = useState("");
   const [overwrite, setOverwrite] = useState(false);
   const [outcome, setOutcome] = useState<ExportOutcome | null>(null);
+
+  const [resumePlan, setResumePlan] = useState<JsonlResumeLookup | null>(null);
+  const [resumeChecking, setResumeChecking] = useState(false);
+  const [resumeBusy, setResumeBusy] = useState(false);
+  const [resumeError, setResumeError] = useState<string | null>(null);
+  const [runResume, setRunResume] = useState<JsonlResumePlan | null>(null);
+  const resumeCheckToken = useRef(0);
+  const resumeCheckInFlight = useRef(false);
+  const resumeActionInFlight = useRef(false);
 
   const quit = useCallback(() => {
     exit();
@@ -185,8 +211,9 @@ export function App() {
 
   useEffect(() => {
     if (stage === "result" && !outcome) setStage("home");
+    if (stage === "resume" && !resumePlan) setStage("review");
     if (EXPORT_STAGES.has(stage) && !group) setStage("groups");
-  }, [stage, outcome, group]);
+  }, [stage, outcome, group, resumePlan]);
 
   const handleSetup = useCallback(async (next: Credentials): Promise<string | null> => {
     try {
@@ -233,6 +260,14 @@ export function App() {
   }, []);
 
   const beginExport = useCallback(() => {
+    resumeCheckToken.current += 1;
+    resumeCheckInFlight.current = false;
+    resumeActionInFlight.current = false;
+    setResumePlan(null);
+    setResumeChecking(false);
+    setResumeBusy(false);
+    setResumeError(null);
+    setRunResume(null);
     setGroup(null);
     setTopicId(null);
     setTopicLabel("Entire group");
@@ -350,6 +385,9 @@ export function App() {
 
   const handleOutput = useCallback(
     (next: { output: string; overwrite: boolean }) => {
+      setResumePlan(null);
+      setResumeError(null);
+      setRunResume(null);
       setOutput(next.output);
       setOverwrite(next.overwrite);
       if (config) {
@@ -370,6 +408,9 @@ export function App() {
   );
 
   const handleDone = useCallback((result: ExportOutcome) => {
+    setRunResume(null);
+    setResumePlan(null);
+    setResumeError(null);
     setOutcome(result);
     setStage("result");
   }, []);
@@ -413,6 +454,86 @@ export function App() {
     threading,
     chunking,
   ]);
+
+  const handleReviewStart = useCallback(() => {
+    if (!settings || resumeCheckInFlight.current) return;
+
+    setResumeError(null);
+    if (!supportsJsonlResume(settings)) {
+      setResumePlan(null);
+      setRunResume(null);
+      setStage("running");
+      return;
+    }
+
+    const token = resumeCheckToken.current + 1;
+    resumeCheckToken.current = token;
+    resumeCheckInFlight.current = true;
+    setResumeChecking(true);
+
+    void (async () => {
+      try {
+        const plan = await findJsonlResumePlan(settings, settings.output);
+        if (resumeCheckToken.current !== token) return;
+        if (plan) {
+          setResumePlan(plan);
+          setStage("resume");
+        } else {
+          setResumePlan(null);
+          setRunResume(null);
+          setStage("running");
+        }
+      } catch (error) {
+        if (resumeCheckToken.current !== token) return;
+        setResumeError(describeError(error).message);
+      } finally {
+        if (resumeCheckToken.current === token) {
+          resumeCheckInFlight.current = false;
+          setResumeChecking(false);
+        }
+      }
+    })();
+  }, [settings]);
+
+  const handleResume = useCallback(() => {
+    if (!resumePlan || resumePlan.status !== "available") return;
+    if (resumeActionInFlight.current) return;
+    setRunResume(resumePlan);
+    setResumePlan(null);
+    setResumeError(null);
+    setStage("running");
+  }, [resumePlan]);
+
+  const handleStartOver = useCallback(() => {
+    if (!resumePlan || resumeActionInFlight.current) return;
+    const plan = resumePlan;
+    resumeActionInFlight.current = true;
+    setResumeBusy(true);
+    setResumeError(null);
+
+    void (async () => {
+      try {
+        await discardJsonlResume(plan);
+        setRunResume(null);
+        setResumePlan(null);
+        setStage("running");
+      } catch (error) {
+        setResumeError(describeError(error).message);
+      } finally {
+        resumeActionInFlight.current = false;
+        setResumeBusy(false);
+      }
+    })();
+  }, [resumePlan]);
+
+  const handleResumeBack = useCallback(() => {
+    resumeCheckToken.current += 1;
+    resumeCheckInFlight.current = false;
+    setResumePlan(null);
+    setResumeError(null);
+    setResumeChecking(false);
+    setStage("review");
+  }, []);
 
   const renderStage = (): ReactNode => {
     if (stage === "boot") {
@@ -559,8 +680,23 @@ export function App() {
             threading={threading}
             chunking={chunking}
             chunked={chunked}
-            onStart={() => setStage("running")}
+            busy={resumeChecking}
+            error={resumeError}
+            onStart={handleReviewStart}
             onBack={() => setStage("output")}
+          />
+        );
+      case "resume":
+        if (!resumePlan) return null;
+        return (
+          <ResumeScreen
+            account={account}
+            plan={resumePlan}
+            busy={resumeBusy}
+            error={resumeError}
+            onResume={handleResume}
+            onStartOver={handleStartOver}
+            onBack={handleResumeBack}
           />
         );
       case "running":
@@ -570,6 +706,7 @@ export function App() {
             service={service}
             account={account}
             settings={settings}
+            resume={runResume ?? undefined}
             onDone={handleDone}
           />
         );

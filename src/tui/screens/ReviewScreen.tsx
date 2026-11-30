@@ -17,6 +17,7 @@ import {
 } from "../../core/types.js";
 import { effectiveBudget } from "../../core/tokenizer.js";
 import { Layout } from "../components/Layout.js";
+import { Loading } from "../components/Spinner.js";
 import { theme } from "../theme.js";
 
 interface ReviewScreenProps {
@@ -33,6 +34,8 @@ interface ReviewScreenProps {
   threading: ThreadingMode;
   chunking: ChunkingSettings;
   chunked: boolean;
+  busy?: boolean;
+  error?: string | null;
   onStart: () => void;
   onBack: () => void;
 }
@@ -67,6 +70,8 @@ export function ReviewScreen({
   threading,
   chunking,
   chunked,
+  busy = false,
+  error,
   onStart,
   onBack,
 }: ReviewScreenProps) {
@@ -99,24 +104,31 @@ export function ReviewScreen({
         )} in export_meta`
       : `Off (single file) · estimate with ${tokenProfileLabel(chunking.tokenProfile)}`;
 
-  useInput((_input, key) => {
-    if (key.return) {
-      onStart();
-      return;
-    }
-    if (key.escape) {
-      onBack();
-    }
-  });
+  useInput(
+    (_input, key) => {
+      if (key.return) {
+        onStart();
+        return;
+      }
+      if (key.escape) {
+        onBack();
+      }
+    },
+    { isActive: !busy },
+  );
 
   return (
-    <Layout account={account} hints="Enter start export · Esc back">
+    <Layout
+      account={account}
+      hints={busy ? "Checking for an unfinished export..." : "Enter start export · Esc back"}
+    >
       <Text bold color={theme.accent}>
         Review export
       </Text>
       <Text dimColor>
-        Nothing has been written yet. Starting creates the{" "}
-        {chunked ? "output folder and manifest" : "output file"}.
+        {busy
+          ? "Checking the state database and the partial output before starting."
+          : "Nothing has been written yet. Starting creates the output or resumes an unfinished single-file JSONL export."}
       </Text>
 
       <Box
@@ -175,8 +187,18 @@ export function ReviewScreen({
       </Box>
 
       <Box marginTop={1}>
-        <Text dimColor>Press Enter to begin. You can cancel while it runs.</Text>
+        {busy ? (
+          <Loading label="Checking for an unfinished export..." />
+        ) : (
+          <Text dimColor>Press Enter to begin. You can cancel while it runs.</Text>
+        )}
       </Box>
+
+      {error ? (
+        <Box marginTop={1}>
+          <Text color={theme.danger}>{error}</Text>
+        </Box>
+      ) : null}
     </Layout>
   );
 }

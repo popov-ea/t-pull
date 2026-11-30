@@ -37,6 +37,12 @@ export interface FormatterContext {
   readonly outputPath: string;
   readonly counter: TokenCounter;
   readonly exportId?: string;
+  /**
+   * Appends to an existing partial output instead of creating it. Only the
+   * single-file JSONL formatter supports this; other formatters must create
+   * their output from scratch.
+   */
+  readonly resume?: boolean;
 }
 
 export interface FormatterMessage {
@@ -105,6 +111,14 @@ abstract class TextFormatter implements Formatter {
   protected bytesWritten = 0;
   protected tokensWritten = 0;
 
+  private canResume(context: FormatterContext): boolean {
+    return (
+      context.resume === true &&
+      context.settings.format === "jsonl" &&
+      context.settings.compression === "none"
+    );
+  }
+
   get bytes(): number {
     return this.bytesWritten;
   }
@@ -121,6 +135,12 @@ abstract class TextFormatter implements Formatter {
       context.settings.compression === "zstd"
         ? `${context.outputPath}.raw`
         : context.outputPath;
+    if (this.canResume(context)) {
+      // JSONL has no header, so appending after the retained last record is
+      // enough to continue exactly where the killed export stopped.
+      this.handle = await open(this.rawPath, "a", 0o600);
+      return;
+    }
     this.handle = await open(this.rawPath, "wx", 0o600);
     await this.writeHeader();
   }

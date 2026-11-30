@@ -388,7 +388,9 @@ Only text and captions are exported. Messages without text are skipped, includin
 
 ## Partial files and cancellation
 
-The app writes to `<output>.partial` for single files, or `<output>.partial/` for chunked exports, and renames it to the final path only after a successful run. During a run it may also create temporary `.raw` (Zstandard/TOON) and `.rows` (TOON) files. If you cancel or the export fails, the partial file or folder is kept so nothing already written is lost; chunked exports also get a `manifest.json` with `"status": "partial"`. There is no resume: delete or move the partial output before exporting to the same path again. An existing partial output is never overwritten automatically.
+The app writes to `<output>.partial` for single files, or `<output>.partial/` for chunked exports, and renames it to the final path only after a successful run. During a run it may also create temporary `.raw` (Zstandard/TOON) and `.rows` (TOON) files. If you cancel or the export fails, the partial file or folder is kept so nothing already written is lost; chunked exports also get a `manifest.json` with `"status": "partial"`.
+
+A single-file JSONL export that was killed or interrupted by an app crash can be resumed. On the review step the app checks the export state database and offers Resume, Start over or Back. Resume appends after the last record kept in the partial file, so messages are not written twice. When Message ID is not selected, only rows confirmed by the state checkpoint are kept, which may restart from an earlier checkpoint rather than risk duplicates. Chunked, Zstandard-compressed and SQLite exports are not resumable; delete or move their partial output before exporting to the same path again. An existing partial output is never overwritten automatically.
 
 Telegram rate limits up to five minutes are waited out automatically. Longer waits fail with an error, and the partial file is retained.
 

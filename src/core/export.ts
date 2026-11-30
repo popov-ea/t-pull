@@ -20,6 +20,7 @@ import {
   type Formatter,
   type FormatterContext,
 } from "./formatters.js";
+import type { JsonlResumePlan } from "./resume.js";
 import { OUTPUT_SCHEMA_VERSION } from "./schema.js";
 import {
   contentHashForMessage,
@@ -61,6 +62,11 @@ export class ExportFailure extends Error {
 // State is updated in batches: at every N messages and at terminal transitions.
 // This keeps the database durable across a kill without a write per message.
 const STATE_CHECKPOINT_INTERVAL = 100;
+
+export interface ExportRuntime {
+  /** Continue an unfinished single-file JSONL export instead of starting one. */
+  resume?: JsonlResumePlan;
+}
 
 interface ExportSidecar {
   schema_version: number;
@@ -113,6 +119,7 @@ export async function runExport(
   settings: ExportSettings,
   signal: AbortSignal,
   onEvent: (event: ExportEvent) => void,
+  runtime?: ExportRuntime,
 ): Promise<ExportOutcome> {
   const output = resolve(settings.output);
   const chunked = settings.chunking.enabled && settings.format !== "sqlite";
@@ -121,20 +128,50 @@ export async function runExport(
     threading === settings.threading ? settings : { ...settings, threading };
   const partial = `${output}.partial`;
   const partialKind: PartialKind = chunked ? "directory" : "file";
-  const exportId = randomUUID();
+  const resume = runtime?.resume;
+  if (
+    resume &&
+    (settings.format !== "jsonl" ||
+      settings.compression !== "none" ||
+      chunked ||
+      resume.status !== "available")
+  ) {
+    throw new ExportFailure(
+      "Only an unfinished single-file JSONL export can be resumed.",
+    );
+  }
+  if (
+    resume &&
+    (resolve(resume.outputPath) !== output ||
+      resolve(resume.partialPath) !== partial)
+  ) {
+    throw new ExportFailure(
+      "The unfinished export does not match the selected output path.",
+    );
+  }
+
+  const resuming = resume !== undefined;
+  const exportId = resume?.exportId ?? randomUUID();
+  const baseBytes = resume?.bytes ?? 0;
+  const baseTokens = resume?.tokens ?? 0;
+  const resumeAfterId = resume?.lastMessageId ?? undefined;
+  // A resumed file without a derivable first date must not claim the first
+  // resumed message as the start of the whole export.
+  const canDeriveFirstDate =
+    !resume || resume.messageCount === 0 || resume.firstDate !== undefined;
   let writer: Formatter | undefined;
   let stateStore: StateStore | undefined;
   let stateRecord: ExportStateRecord | undefined;
   let stateTerminal = false;
   let pendingMessages: ExportedMessage[] = [];
   let counter: TokenCounter | undefined;
-  let written = 0;
-  let bytes = 0;
-  let tokens = 0;
+  let written = resume?.messageCount ?? 0;
+  let bytes = baseBytes;
+  let tokens = baseTokens;
   let chunks = 0;
-  let firstDate: string | undefined;
-  let lastDate: string | undefined;
-  let lastMessageId: number | undefined;
+  let firstDate = resume?.firstDate;
+  let lastDate = resume?.lastMessageDate ?? undefined;
+  let lastMessageId = resume?.lastMessageId ?? undefined;
   let lastText: string | undefined;
   let lastSender: string | undefined;
   let lastEmit = 0;
@@ -258,8 +295,8 @@ export async function runExport(
     if (writer) {
       try {
         await writer.abort();
-        bytes = writer.bytes;
-        tokens = writer.tokens;
+        bytes = baseBytes + writer.bytes;
+        tokens = baseTokens + writer.tokens;
         chunks = writer.chunks ?? 0;
       } catch {
         // Keep the partial output as-is.
@@ -300,7 +337,13 @@ export async function runExport(
     onEvent({ type: "phase", phase: "preparing" });
     await mkdir(dirname(output), { recursive: true });
 
-    if (!settings.overwrite && (await pathExists(output))) {
+    if (resuming) {
+      if (await pathExists(output)) {
+        throw new ExportFailure(
+          `Output already exists: ${output}. The unfinished export can no longer be resumed.`,
+        );
+      }
+    } else if (!settings.overwrite && (await pathExists(output))) {
       throw new ExportFailure(`Output already exists: ${output}`);
     }
 
@@ -313,6 +356,22 @@ export async function runExport(
         );
       }
       writer = new ChunkedWriter(effectiveSettings, partial, counter);
+    } else if (resuming) {
+      let partialSize: number;
+      try {
+        partialSize = (await stat(partial)).size;
+      } catch {
+        throw new ExportFailure(
+          `The partial export is missing: ${partial}. The unfinished export can no longer be resumed.`,
+        );
+      }
+      if (resume && partialSize !== resume.bytes) {
+        throw new ExportFailure(
+          `The partial export changed after the resume check: ${partial}. ` +
+            "Go back and check for an unfinished export again.",
+        );
+      }
+      writer = createFormatter(effectiveSettings, partial, counter);
     } else {
       const leftovers = [`${partial}`, `${partial}.raw`, `${partial}.rows`];
       for (const path of leftovers) {
@@ -327,20 +386,29 @@ export async function runExport(
 
     try {
       stateStore = new StateStore();
-      stateRecord = stateStore.createExport({
-        exportId,
-        chatId: settings.group.id,
-        chatTitle: settings.group.title,
-        topicId: settings.topicId,
-        outputPath: output,
-        format: settings.format,
-        threading,
-        compression: settings.compression,
-        chunkingEnabled: chunked,
-        fieldSetHash: hashFieldSet(effectiveSettings.fields),
-        settingsHash: hashSettings(effectiveSettings),
-        schemaVersion: OUTPUT_SCHEMA_VERSION,
-      });
+      if (resume) {
+        stateRecord = stateStore.getExport(resume.exportId) ?? undefined;
+        if (!stateRecord || stateRecord.status !== "running") {
+          throw new Error(
+            `The unfinished export state is no longer running: ${resume.exportId}`,
+          );
+        }
+      } else {
+        stateRecord = stateStore.createExport({
+          exportId,
+          chatId: settings.group.id,
+          chatTitle: settings.group.title,
+          topicId: settings.topicId,
+          outputPath: output,
+          format: settings.format,
+          threading,
+          compression: settings.compression,
+          chunkingEnabled: chunked,
+          fieldSetHash: hashFieldSet(effectiveSettings.fields),
+          settingsHash: hashSettings(effectiveSettings),
+          schemaVersion: OUTPUT_SCHEMA_VERSION,
+        });
+      }
     } catch (error) {
       stateStore?.close();
       stateStore = undefined;
@@ -354,7 +422,8 @@ export async function runExport(
       settings: effectiveSettings,
       outputPath: partial,
       counter,
-      exportId,
+      exportId: stateRecord.exportId,
+      resume: resuming,
     };
 
     await writer.init(context);
@@ -372,11 +441,15 @@ export async function runExport(
     for await (const raw of service.client.iterMessages(settings.group.dialog.inputEntity, {
       reverse: true,
       replyTo,
+      ...(resumeAfterId !== undefined ? { minId: resumeAfterId } : {}),
     })) {
       if (signal.aborted) {
         return await finishCancelled();
       }
       if (!(raw instanceof Api.Message)) continue;
+      // The real client honors minId, but mock/older iterators may not. Never
+      // write a message at or below the retained resume point.
+      if (resumeAfterId !== undefined && raw.id <= resumeAfterId) continue;
       const text = raw.message;
       if (!text?.trim()) continue;
       if (settings.topicId === 1 && !isGeneralTopicMessage(raw)) continue;
@@ -387,13 +460,13 @@ export async function runExport(
       const thread = threads?.resolve(raw);
       const record = formatMessage(raw, selected, thread);
       await writer.onBatch([{ message: raw, record, thread }]);
-      bytes = writer.bytes;
-      tokens = writer.tokens;
+      bytes = baseBytes + writer.bytes;
+      tokens = baseTokens + writer.tokens;
       chunks = writer.chunks ?? 0;
 
       written += 1;
       const iso = formatIsoDate(raw.date);
-      if (!firstDate || iso < firstDate) firstDate = iso;
+      if (canDeriveFirstDate && (!firstDate || iso < firstDate)) firstDate = iso;
       if (!lastDate || iso > lastDate) lastDate = iso;
       lastMessageId = raw.id;
       lastText = text;
@@ -419,8 +492,8 @@ export async function runExport(
     emitProgress(true);
     await checkpoint();
     await writer.finalize();
-    bytes = writer.bytes;
-    tokens = writer.tokens;
+    bytes = baseBytes + writer.bytes;
+    tokens = baseTokens + writer.tokens;
     chunks = writer.chunks ?? 0;
     writer = undefined;
 
@@ -493,8 +566,8 @@ export async function runExport(
     if (writer) {
       try {
         await writer.abort();
-        bytes = writer.bytes;
-        tokens = writer.tokens;
+        bytes = baseBytes + writer.bytes;
+        tokens = baseTokens + writer.tokens;
         chunks = writer.chunks ?? 0;
       } catch {
         // Keep the partial output as-is.

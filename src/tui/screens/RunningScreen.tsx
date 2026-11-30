@@ -2,6 +2,7 @@ import { Box, Text, useInput } from "ink";
 import { useEffect, useRef, useState } from "react";
 import { describeError } from "../../core/errors.js";
 import { ExportFailure, runExport } from "../../core/export.js";
+import type { JsonlResumePlan } from "../../core/resume.js";
 import {
   formatBytes,
   formatDateOnly,
@@ -28,6 +29,7 @@ interface RunningScreenProps {
   service: TelegramService;
   account: Account;
   settings: ExportSettings;
+  resume?: JsonlResumePlan;
   onDone: (outcome: ExportOutcome) => void;
 }
 
@@ -45,12 +47,21 @@ function phaseLabel(phase: ExportPhase | "estimating", cancelling: boolean): str
   }
 }
 
-export function RunningScreen({ service, account, settings, onDone }: RunningScreenProps) {
+export function RunningScreen({
+  service,
+  account,
+  settings,
+  resume,
+  onDone,
+}: RunningScreenProps) {
   const [phase, setPhase] = useState<ExportPhase | "estimating">("estimating");
   const [progress, setProgress] = useState<ExportProgress>({
-    written: 0,
-    bytes: 0,
+    written: resume?.messageCount ?? 0,
+    bytes: resume?.bytes ?? 0,
+    tokens: resume?.tokens,
     elapsedMs: 0,
+    firstDate: resume?.firstDate,
+    lastDate: resume?.lastMessageDate ?? undefined,
   });
   const [cancelling, setCancelling] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
@@ -91,6 +102,7 @@ export function RunningScreen({ service, account, settings, onDone }: RunningScr
             if (event.type === "phase") setPhase(event.phase);
             else setProgress(event.progress);
           },
+          resume ? { resume } : undefined,
         );
         finish(outcome);
       } catch (runError) {
@@ -142,6 +154,12 @@ export function RunningScreen({ service, account, settings, onDone }: RunningScr
         {scope}
         {chunkingText ? ` · ${chunkingText}` : ""}
       </Text>
+      {resume ? (
+        <Text color={theme.warning} wrap="truncate">
+          Resuming after message #{resume.lastMessageId ?? "?"} ·{" "}
+          {resume.messageCount} messages already written
+        </Text>
+      ) : null}
 
       <Box marginTop={1}>
         <Loading label={phaseLabel(phase, cancelling)} />
