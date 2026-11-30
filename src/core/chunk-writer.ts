@@ -16,6 +16,7 @@ import {
   type FormatterMessage,
 } from "./formatters.js";
 import { topicLabel } from "./render.js";
+import { OUTPUT_SCHEMA_VERSION } from "./schema.js";
 import type { TokenCounter } from "./tokenizer.js";
 import type {
   ChunkManifestEntry,
@@ -67,6 +68,7 @@ export class ChunkedWriter implements Formatter {
   private totalBytes = 0;
   private totalNewMessages = 0;
   private totalOverlapMessages = 0;
+  private exportId: string | undefined;
 
   constructor(
     private readonly settings: ExportSettings,
@@ -91,9 +93,15 @@ export class ChunkedWriter implements Formatter {
     return this.chunksList.length;
   }
 
-  async init(_context: FormatterContext): Promise<void> {
-    // The chunk writer is configured in its constructor; init only creates the output directory.
+  async init(context: FormatterContext): Promise<void> {
+    // The chunk writer is configured in its constructor; init only creates the
+    // output directory and remembers the export identity for the manifest.
+    this.exportId = context.exportId;
     await mkdir(this.partialDir);
+  }
+
+  async checkpoint(): Promise<void> {
+    await this.current?.writer.checkpoint?.();
   }
 
   async onBatch(messages: FormatterMessage[]): Promise<void> {
@@ -263,7 +271,8 @@ export class ChunkedWriter implements Formatter {
 
   private async writeManifest(status: "complete" | "partial"): Promise<void> {
     const manifest: ExportManifest = {
-      schema_version: 1,
+      schema_version: OUTPUT_SCHEMA_VERSION,
+      export_id: this.exportId,
       status,
       export: {
         group_id: this.settings.group.id,

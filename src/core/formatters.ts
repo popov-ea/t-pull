@@ -22,6 +22,7 @@ import {
   toonNormalized,
   toonRow,
 } from "./render.js";
+import { OUTPUT_SCHEMA_VERSION } from "./schema.js";
 import type { TokenCounter } from "./tokenizer.js";
 import type {
   ExportFormat,
@@ -35,6 +36,7 @@ export interface FormatterContext {
   readonly settings: ExportSettings;
   readonly outputPath: string;
   readonly counter: TokenCounter;
+  readonly exportId?: string;
 }
 
 export interface FormatterMessage {
@@ -50,6 +52,7 @@ export interface Formatter {
   readonly chunks?: number;
   init(context: FormatterContext): Promise<void>;
   onBatch(messages: FormatterMessage[]): Promise<void>;
+  checkpoint?(): Promise<void>;
   finalize(): Promise<void>;
   abort(): Promise<void>;
 }
@@ -140,6 +143,10 @@ abstract class TextFormatter implements Formatter {
     for (const { message, record, thread } of messages) {
       await this.appendMessage(message, record, thread);
     }
+  }
+
+  async checkpoint(): Promise<void> {
+    if (this.handle) await this.handle.sync();
   }
 
   protected abstract writeHeader(): Promise<void>;
@@ -237,6 +244,11 @@ class ToonFormatter implements Formatter {
     for (const { message, record } of messages) {
       await this.appendMessage(message, record);
     }
+  }
+
+  async checkpoint(): Promise<void> {
+    await this.flushBatch();
+    if (this.rowsHandle) await this.rowsHandle.sync();
   }
 
   private async appendMessage(
@@ -349,6 +361,7 @@ class SqliteFormatter implements Formatter {
   private tokensWritten = 0;
   private settings!: ExportSettings;
   private counter!: TokenCounter;
+  private exportId: string | undefined;
 
   get bytes(): number {
     return this.bytesWritten;
@@ -361,11 +374,21 @@ class SqliteFormatter implements Formatter {
   async init(context: FormatterContext): Promise<void> {
     this.settings = context.settings;
     this.counter = context.counter;
+    this.exportId = context.exportId;
 
     const db = new Database(context.outputPath);
     this.db = db;
     db.pragma("journal_mode = DELETE");
     db.pragma("synchronous = NORMAL");
+    const existingVersion = db.pragma("user_version", { simple: true }) as number;
+    if (existingVersion > OUTPUT_SCHEMA_VERSION) {
+      db.close();
+      this.db = undefined;
+      throw new Error(
+        `SQLite output schema version ${existingVersion} is newer than supported ` +
+          `version ${OUTPUT_SCHEMA_VERSION}: ${context.outputPath}`,
+      );
+    }
     db.exec(`
       CREATE TABLE export_meta (
         key TEXT PRIMARY KEY,
@@ -397,6 +420,9 @@ class SqliteFormatter implements Formatter {
       GROUP BY m.thread_root_id;
       CREATE VIRTUAL TABLE messages_fts USING fts5(text, sender_name);
     `);
+    if (existingVersion === 0) {
+      db.pragma(`user_version = ${OUTPUT_SCHEMA_VERSION}`);
+    }
 
     this.insertMessage = db.prepare(`
       INSERT INTO messages (
@@ -442,6 +468,7 @@ class SqliteFormatter implements Formatter {
       scope: topicLabel(this.settings),
       topic_id: this.settings.topicId === null ? "" : String(this.settings.topicId),
       exported_at: new Date().toISOString(),
+      schema_version: String(OUTPUT_SCHEMA_VERSION),
       format_version: "1",
       fields: JSON.stringify(this.settings.fields),
       threading: this.settings.threading,
@@ -450,6 +477,7 @@ class SqliteFormatter implements Formatter {
       token_estimation: this.counter.accuracy,
       safety_margin: String(this.settings.chunking.safetyMargin),
     };
+    if (this.exportId) meta.export_id = this.exportId;
     const write = this.db.transaction(() => {
       for (const [key, value] of Object.entries(meta)) this.insertMeta!.run(key, value);
     });
@@ -460,6 +488,10 @@ class SqliteFormatter implements Formatter {
     for (const { message, record, thread } of messages) {
       this.appendMessage(message, record, thread);
     }
+  }
+
+  async checkpoint(): Promise<void> {
+    this.flush();
   }
 
   private appendMessage(

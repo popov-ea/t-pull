@@ -11,6 +11,13 @@ import {
   settingsFor,
 } from "./golden-fixture.mjs";
 
+// Keep the central state database out of the developer's home directory.
+const STATE_DIR = await mkdtemp(join(tmpdir(), "telegram-export-state-"));
+process.env.TELEGRAM_EXPORT_STATE_DB = join(STATE_DIR, "state.sqlite");
+test.after(async () => {
+  await rm(STATE_DIR, { recursive: true, force: true });
+});
+
 const FORMATS = ["jsonl", "markdown", "toon", "sqlite"];
 
 test("formatter registry resolves every built-in format", async () => {

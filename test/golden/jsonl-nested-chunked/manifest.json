@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "export_id": "<EXPORT_ID>",
   "status": "complete",
   "export": {
     "group_id": "-1001",

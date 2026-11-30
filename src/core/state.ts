@@ -1,0 +1,624 @@
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import Database from "better-sqlite3";
+import type { Api } from "teleproto";
+import { CONFIG_DIR } from "./config.js";
+import { OUTPUT_SCHEMA_VERSION, STATE_SCHEMA_VERSION } from "./schema.js";
+import {
+  DEFAULT_THREADING,
+  type Compression,
+  type ExportFormat,
+  type ThreadingMode,
+} from "./types.js";
+
+export { STATE_SCHEMA_VERSION, OUTPUT_SCHEMA_VERSION };
+
+export const DEFAULT_STATE_DB_PATH = join(CONFIG_DIR, "state.sqlite");
+
+export function resolveStateDbPath(): string {
+  const configured = process.env.TELEGRAM_EXPORT_STATE_DB?.trim();
+  return configured ? resolve(configured) : DEFAULT_STATE_DB_PATH;
+}
+
+export type StateExportStatus =
+  | "running"
+  | "complete"
+  | "cancelled"
+  | "failed"
+  | "abandoned";
+
+export interface CreateExportInput {
+  exportId?: string;
+  chatId: string;
+  chatTitle: string;
+  topicId: number | null;
+  outputPath: string;
+  format: ExportFormat;
+  threading: ThreadingMode;
+  compression: Compression;
+  chunkingEnabled: boolean;
+  fieldSetHash: string;
+  settingsHash: string;
+  schemaVersion?: number;
+  startedAt?: string;
+}
+
+export interface ExportStateRecord {
+  readonly id: number;
+  readonly exportId: string;
+  readonly chatId: string;
+  readonly chatTitle: string;
+  readonly topicId: number | null;
+  readonly outputPath: string;
+  readonly format: ExportFormat;
+  readonly threading: ThreadingMode;
+  readonly compression: Compression;
+  readonly chunkingEnabled: boolean;
+  readonly fieldSetHash: string;
+  readonly settingsHash: string;
+  readonly schemaVersion: number;
+  readonly status: StateExportStatus;
+  readonly startedAt: string;
+  readonly updatedAt: string;
+  readonly finishedAt: string | null;
+  readonly lastMessageId: number | null;
+  readonly lastMessageDate: string | null;
+  readonly messageCount: number;
+  readonly bytes: number;
+  readonly tokens: number;
+  readonly chunkManifestPath: string | null;
+  readonly error: string | null;
+}
+
+export interface IncompleteExportQuery {
+  chatId?: string;
+  outputPath?: string;
+  exportId?: string;
+  settingsHash?: string;
+}
+
+export interface ExportProgressUpdate {
+  lastMessageId?: number | null;
+  lastMessageDate?: string | null;
+  messageCount?: number;
+  bytes?: number;
+  tokens?: number;
+}
+
+export interface ExportedMessage {
+  id: number;
+  contentHash: string;
+}
+
+export interface CompleteExportInput {
+  chunkManifestPath?: string | null;
+  messageCount: number;
+  bytes: number;
+  tokens: number;
+  lastMessageId?: number | null;
+  lastMessageDate?: string | null;
+}
+
+export interface SettingsHashInput {
+  fields: readonly string[];
+  format: string;
+  threading?: string;
+  compression: string;
+  chunking: {
+    enabled: boolean;
+    budget: number;
+    tokenProfile: string;
+    safetyMargin: number;
+    overlapMessages: number;
+  };
+  since?: string | null;
+  until?: string | null;
+  limit?: number | null;
+}
+
+export interface ContentHashInput {
+  id: number;
+  date: number | string;
+  text?: string | null;
+  replyToId?: number | null;
+  editedAt?: number | string | null;
+  senderId?: string | number | bigint | { toString(): string } | null;
+}
+
+interface ExportRow {
+  id: number;
+  export_id: string;
+  chat_id: string;
+  chat_title: string;
+  topic_id: number | null;
+  output_path: string;
+  format: string;
+  threading: string;
+  compression: string;
+  chunking_enabled: number;
+  field_set_hash: string;
+  settings_hash: string;
+  schema_version: number;
+  status: string;
+  started_at: string;
+  updated_at: string;
+  finished_at: string | null;
+  last_message_id: number | null;
+  last_message_date: string | null;
+  message_count: number;
+  bytes: number;
+  tokens: number;
+  chunk_manifest_path: string | null;
+  error: string | null;
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+export function hashFieldSet(fields: readonly string[]): string {
+  return sha256(JSON.stringify([...new Set(fields)].sort()));
+}
+
+// Canonical hash of the settings that determine the exported content. The
+// output path and chat identify an export but are not part of this hash.
+export function hashSettings(settings: SettingsHashInput): string {
+  const canonical = {
+    fields: [...new Set(settings.fields)].sort(),
+    format: settings.format,
+    threading: settings.threading ?? DEFAULT_THREADING,
+    compression: settings.compression,
+    chunking: {
+      enabled: settings.chunking.enabled,
+      budget: settings.chunking.budget,
+      token_profile: settings.chunking.tokenProfile,
+      safety_margin: settings.chunking.safetyMargin,
+      overlap_messages: settings.chunking.overlapMessages,
+    },
+    range: {
+      since: settings.since ?? null,
+      until: settings.until ?? null,
+      limit: settings.limit ?? null,
+    },
+  };
+  return sha256(JSON.stringify(canonical));
+}
+
+function normalizeDate(value: number | string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number") return new Date(value * 1000).toISOString();
+  return value;
+}
+
+function normalizeText(value: string | null | undefined): string {
+  return (value ?? "").replace(/\r\n?/g, "\n");
+}
+
+// Stable hash of the message itself, independent of the selected output fields.
+export function messageContentHash(input: ContentHashInput): string {
+  const canonical = {
+    id: input.id,
+    date: normalizeDate(input.date),
+    text: normalizeText(input.text),
+    reply_to_id: input.replyToId ?? null,
+    edited_at: normalizeDate(input.editedAt),
+    sender_id:
+      input.senderId === null || input.senderId === undefined
+        ? null
+        : String(input.senderId),
+  };
+  return sha256(JSON.stringify(canonical));
+}
+
+export function contentHashForMessage(message: Api.Message): string {
+  return messageContentHash({
+    id: message.id,
+    date: message.date,
+    text: message.message,
+    replyToId: message.replyToMsgId ?? null,
+    editedAt: message.editDate ?? null,
+    senderId: message.senderId ?? null,
+  });
+}
+
+export class StateStore {
+  readonly path: string;
+  private readonly db: Database.Database;
+  private closed = false;
+
+  constructor(path: string = resolveStateDbPath()) {
+    this.path = path;
+
+    const directory = dirname(path);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if (directory === CONFIG_DIR) chmodSync(directory, 0o700);
+
+    const db = new Database(path);
+    this.db = db;
+    try {
+      // DELETE keeps the state database a single self-contained file. State
+      // writes are small, so WAL is unnecessary here.
+      db.pragma("journal_mode = DELETE");
+      db.pragma("synchronous = NORMAL");
+      db.pragma("busy_timeout = 5000");
+      chmodSync(path, 0o600);
+
+      const version = db.pragma("user_version", { simple: true }) as number;
+      if (version > STATE_SCHEMA_VERSION) {
+        throw new Error(
+          `State database schema version ${version} is newer than supported version ` +
+            `${STATE_SCHEMA_VERSION}: ${path}`,
+        );
+      }
+      if (version === 0) {
+        this.initializeSchema();
+      } else {
+        this.verifySchema();
+      }
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+
+  private initializeSchema(): void {
+    const initialize = this.db.transaction(() => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS exports (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          export_id TEXT NOT NULL UNIQUE,
+          chat_id TEXT NOT NULL,
+          chat_title TEXT NOT NULL,
+          topic_id INTEGER,
+          output_path TEXT NOT NULL,
+          format TEXT NOT NULL,
+          threading TEXT NOT NULL,
+          compression TEXT NOT NULL,
+          chunking_enabled INTEGER NOT NULL,
+          field_set_hash TEXT NOT NULL,
+          settings_hash TEXT NOT NULL,
+          schema_version INTEGER NOT NULL,
+          status TEXT NOT NULL CHECK (
+            status IN ('running', 'complete', 'cancelled', 'failed', 'abandoned')
+          ),
+          started_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          finished_at TEXT,
+          last_message_id INTEGER,
+          last_message_date TEXT,
+          message_count INTEGER NOT NULL DEFAULT 0,
+          bytes INTEGER NOT NULL DEFAULT 0,
+          tokens INTEGER NOT NULL DEFAULT 0,
+          chunk_manifest_path TEXT,
+          error TEXT
+        );
+        CREATE INDEX IF NOT EXISTS exports_lookup_idx
+          ON exports(chat_id, output_path, status);
+        CREATE INDEX IF NOT EXISTS exports_settings_hash_idx
+          ON exports(settings_hash);
+        CREATE TABLE IF NOT EXISTS messages_exported (
+          chat_id TEXT NOT NULL,
+          message_id INTEGER NOT NULL,
+          exported_at TEXT NOT NULL,
+          content_hash TEXT NOT NULL,
+          PRIMARY KEY (chat_id, message_id)
+        );
+      `);
+      this.db.pragma(`user_version = ${STATE_SCHEMA_VERSION}`);
+    });
+    initialize();
+  }
+
+  private verifySchema(): void {
+    const rows = this.db
+      .prepare(
+        `SELECT name FROM sqlite_master
+         WHERE type = 'table' AND name IN ('exports', 'messages_exported')`,
+      )
+      .all() as Array<{ name: string }>;
+    if (rows.length !== 2) {
+      throw new Error(`State database schema is incomplete: ${this.path}`);
+    }
+  }
+
+  createExport(input: CreateExportInput): ExportStateRecord {
+    const exportId = input.exportId ?? randomUUID();
+    const startedAt = input.startedAt ?? new Date().toISOString();
+    const schemaVersion = input.schemaVersion ?? OUTPUT_SCHEMA_VERSION;
+    const insert = this.db.prepare(`
+      INSERT INTO exports (
+        export_id, chat_id, chat_title, topic_id, output_path, format, threading,
+        compression, chunking_enabled, field_set_hash, settings_hash,
+        schema_version, status, started_at, updated_at
+      ) VALUES (
+        @exportId, @chatId, @chatTitle, @topicId, @outputPath, @format, @threading,
+        @compression, @chunkingEnabled, @fieldSetHash, @settingsHash,
+        @schemaVersion, 'running', @startedAt, @startedAt
+      )
+    `);
+
+    insert.run({
+      exportId,
+      chatId: input.chatId,
+      chatTitle: input.chatTitle,
+      topicId: input.topicId ?? null,
+      outputPath: input.outputPath,
+      format: input.format,
+      threading: input.threading,
+      compression: input.compression,
+      chunkingEnabled: input.chunkingEnabled ? 1 : 0,
+      fieldSetHash: input.fieldSetHash,
+      settingsHash: input.settingsHash,
+      schemaVersion,
+      startedAt,
+    });
+
+    const record = this.getExport(exportId);
+    if (!record) throw new Error(`Export was not created: ${exportId}`);
+    return record;
+  }
+
+  getExport(exportId: string): ExportStateRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM exports WHERE export_id = ?")
+      .get(exportId) as ExportRow | undefined;
+    return row ? this.mapRow(row) : null;
+  }
+
+  getIncompleteExport(query: IncompleteExportQuery = {}): ExportStateRecord | null {
+    const { conditions, params } = this.incompleteConditions(query);
+    const row = this.db
+      .prepare(
+        `SELECT * FROM exports
+         WHERE ${conditions.join(" AND ")}
+         ORDER BY updated_at DESC, id DESC
+         LIMIT 1`,
+      )
+      .get(params) as ExportRow | undefined;
+    return row ? this.mapRow(row) : null;
+  }
+
+  listIncompleteExports(): ExportStateRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM exports
+         WHERE status = 'running'
+         ORDER BY updated_at DESC, id DESC`,
+      )
+      .all() as ExportRow[];
+    return rows.map((row) => this.mapRow(row));
+  }
+
+  recordProgress(exportId: string, progress: ExportProgressUpdate): void {
+    const params: Record<string, string | number | null> = {
+      exportId,
+      updatedAt: new Date().toISOString(),
+    };
+    const assignments = ["updated_at = @updatedAt"];
+
+    if (progress.lastMessageId !== undefined) {
+      assignments.push("last_message_id = @lastMessageId");
+      params.lastMessageId = progress.lastMessageId;
+    }
+    if (progress.lastMessageDate !== undefined) {
+      assignments.push("last_message_date = @lastMessageDate");
+      params.lastMessageDate = progress.lastMessageDate;
+    }
+    if (progress.messageCount !== undefined) {
+      assignments.push("message_count = @messageCount");
+      params.messageCount = progress.messageCount;
+    }
+    if (progress.bytes !== undefined) {
+      assignments.push("bytes = @bytes");
+      params.bytes = progress.bytes;
+    }
+    if (progress.tokens !== undefined) {
+      assignments.push("tokens = @tokens");
+      params.tokens = progress.tokens;
+    }
+
+    const result = this.db
+      .prepare(`UPDATE exports SET ${assignments.join(", ")} WHERE export_id = @exportId`)
+      .run(params);
+    this.requireExport(result.changes, exportId);
+  }
+
+  recordMessages(
+    chatId: string,
+    messages: readonly ExportedMessage[],
+    exportedAt: string = new Date().toISOString(),
+  ): void {
+    if (messages.length === 0) return;
+
+    const insert = this.db.prepare(`
+      INSERT INTO messages_exported (chat_id, message_id, exported_at, content_hash)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(chat_id, message_id) DO UPDATE SET
+        exported_at = excluded.exported_at,
+        content_hash = excluded.content_hash
+    `);
+    const write = this.db.transaction((items: readonly ExportedMessage[]) => {
+      for (const message of items) {
+        if (!Number.isSafeInteger(message.id)) {
+          throw new Error(`Invalid message id: ${String(message.id)}`);
+        }
+        if (!message.contentHash) {
+          throw new Error(`Missing content hash for message ${message.id}`);
+        }
+        insert.run(chatId, message.id, exportedAt, message.contentHash);
+      }
+    });
+    write(messages);
+  }
+
+  completeExport(exportId: string, input: CompleteExportInput): void {
+    const params: Record<string, string | number | null> = {
+      exportId,
+      updatedAt: new Date().toISOString(),
+      messageCount: input.messageCount,
+      bytes: input.bytes,
+      tokens: input.tokens,
+      chunkManifestPath: input.chunkManifestPath ?? null,
+    };
+    const assignments = [
+      "status = 'complete'",
+      "updated_at = @updatedAt",
+      "finished_at = @updatedAt",
+      "message_count = @messageCount",
+      "bytes = @bytes",
+      "tokens = @tokens",
+      "chunk_manifest_path = @chunkManifestPath",
+      "error = NULL",
+    ];
+
+    if (input.lastMessageId !== undefined) {
+      assignments.push("last_message_id = @lastMessageId");
+      params.lastMessageId = input.lastMessageId;
+    }
+    if (input.lastMessageDate !== undefined) {
+      assignments.push("last_message_date = @lastMessageDate");
+      params.lastMessageDate = input.lastMessageDate;
+    }
+
+    const result = this.db
+      .prepare(`UPDATE exports SET ${assignments.join(", ")} WHERE export_id = @exportId`)
+      .run(params);
+    this.requireExport(result.changes, exportId);
+  }
+
+  cancelExport(exportId: string, progress: ExportProgressUpdate = {}): void {
+    this.finishWithProgress(exportId, "cancelled", progress, null);
+  }
+
+  failExport(
+    exportId: string,
+    error: string,
+    progress: ExportProgressUpdate = {},
+  ): void {
+    this.finishWithProgress(exportId, "failed", progress, error);
+  }
+
+  abandonExport(exportId: string): void {
+    const now = new Date().toISOString();
+    const result = this.db
+      .prepare(
+        `UPDATE exports
+         SET status = 'abandoned', updated_at = @now, finished_at = @now
+         WHERE export_id = @exportId`,
+      )
+      .run({ exportId, now });
+    this.requireExport(result.changes, exportId);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.db.close();
+  }
+
+  private finishWithProgress(
+    exportId: string,
+    status: "cancelled" | "failed",
+    progress: ExportProgressUpdate,
+    error: string | null,
+  ): void {
+    const params: Record<string, string | number | null> = {
+      exportId,
+      updatedAt: new Date().toISOString(),
+      status,
+      error,
+    };
+    const assignments = [
+      "status = @status",
+      "updated_at = @updatedAt",
+      "finished_at = @updatedAt",
+    ];
+
+    if (status === "failed") assignments.push("error = @error");
+
+    if (progress.lastMessageId !== undefined) {
+      assignments.push("last_message_id = @lastMessageId");
+      params.lastMessageId = progress.lastMessageId;
+    }
+    if (progress.lastMessageDate !== undefined) {
+      assignments.push("last_message_date = @lastMessageDate");
+      params.lastMessageDate = progress.lastMessageDate;
+    }
+    if (progress.messageCount !== undefined) {
+      assignments.push("message_count = @messageCount");
+      params.messageCount = progress.messageCount;
+    }
+    if (progress.bytes !== undefined) {
+      assignments.push("bytes = @bytes");
+      params.bytes = progress.bytes;
+    }
+    if (progress.tokens !== undefined) {
+      assignments.push("tokens = @tokens");
+      params.tokens = progress.tokens;
+    }
+
+    const result = this.db
+      .prepare(`UPDATE exports SET ${assignments.join(", ")} WHERE export_id = @exportId`)
+      .run(params);
+    this.requireExport(result.changes, exportId);
+  }
+
+  private incompleteConditions(query: IncompleteExportQuery): {
+    conditions: string[];
+    params: Record<string, string>;
+  } {
+    const conditions = ["status = 'running'"];
+    const params: Record<string, string> = {};
+    if (query.exportId !== undefined) {
+      conditions.push("export_id = @exportId");
+      params.exportId = query.exportId;
+    }
+    if (query.chatId !== undefined) {
+      conditions.push("chat_id = @chatId");
+      params.chatId = query.chatId;
+    }
+    if (query.outputPath !== undefined) {
+      conditions.push("output_path = @outputPath");
+      params.outputPath = query.outputPath;
+    }
+    if (query.settingsHash !== undefined) {
+      conditions.push("settings_hash = @settingsHash");
+      params.settingsHash = query.settingsHash;
+    }
+    return { conditions, params };
+  }
+
+  private requireExport(changes: number, exportId: string): void {
+    if (changes === 0) throw new Error(`Unknown export: ${exportId}`);
+  }
+
+  private mapRow(row: ExportRow): ExportStateRecord {
+    return {
+      id: row.id,
+      exportId: row.export_id,
+      chatId: row.chat_id,
+      chatTitle: row.chat_title,
+      topicId: row.topic_id,
+      outputPath: row.output_path,
+      format: row.format as ExportFormat,
+      threading: row.threading as ThreadingMode,
+      compression: row.compression as Compression,
+      chunkingEnabled: row.chunking_enabled === 1,
+      fieldSetHash: row.field_set_hash,
+      settingsHash: row.settings_hash,
+      schemaVersion: row.schema_version,
+      status: row.status as StateExportStatus,
+      startedAt: row.started_at,
+      updatedAt: row.updated_at,
+      finishedAt: row.finished_at,
+      lastMessageId: row.last_message_id,
+      lastMessageDate: row.last_message_date,
+      messageCount: row.message_count,
+      bytes: row.bytes,
+      tokens: row.tokens,
+      chunkManifestPath: row.chunk_manifest_path,
+      error: row.error,
+    };
+  }
+}

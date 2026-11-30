@@ -168,6 +168,8 @@ export const GOLDEN_CASES = [
 export async function runGoldenCase(testCase) {
   const dir = await mkdtemp(join(tmpdir(), "telegram-export-golden-"));
   const output = join(dir, testCase.name);
+  // Never touch the developer's real state database from tests.
+  process.env.TELEGRAM_EXPORT_STATE_DB = join(dir, "state.sqlite");
   const outcome = await runExport(
     makeService(buildConversation()),
     settingsFor(output, testCase.settings),
@@ -199,6 +201,7 @@ export function normalizeText(format, content) {
 export function normalizeManifest(manifest) {
   const copy = structuredClone(manifest);
   copy.export.exported_at = "<TIMESTAMP>";
+  if (Object.hasOwn(copy, "export_id")) copy.export_id = "<EXPORT_ID>";
   for (const chunk of copy.chunks) chunk.sha256 = "<SHA256>";
   return copy;
 }
@@ -212,7 +215,11 @@ export function snapshotSqlite(path) {
         .all()
         .map(({ key, value }) => [
           key,
-          key === "exported_at" ? "<TIMESTAMP>" : value,
+          key === "exported_at"
+            ? "<TIMESTAMP>"
+            : key === "export_id"
+              ? "<EXPORT_ID>"
+              : value,
         ]),
     );
     const messages = db

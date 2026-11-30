@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import {
   copyFile,
@@ -7,8 +8,9 @@ import {
   rm,
   stat,
   unlink,
+  writeFile,
 } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Api } from "teleproto";
 import { ChunkedWriter } from "./chunk-writer.js";
 import { pathExists } from "./config.js";
@@ -18,16 +20,30 @@ import {
   type Formatter,
   type FormatterContext,
 } from "./formatters.js";
+import { OUTPUT_SCHEMA_VERSION } from "./schema.js";
+import {
+  contentHashForMessage,
+  hashFieldSet,
+  hashSettings,
+  StateStore,
+  type ExportedMessage,
+  type ExportProgressUpdate,
+  type ExportStateRecord,
+} from "./state.js";
 import type { TelegramService } from "./telegram.js";
 import { ThreadIndex } from "./threading.js";
-import { createTokenCounter } from "./tokenizer.js";
+import { createTokenCounter, type TokenCounter } from "./tokenizer.js";
 import {
   DEFAULT_THREADING,
+  type Compression,
   type ExportEvent,
+  type ExportFormat,
   type ExportOutcome,
   type ExportProgress,
   type ExportSettings,
+  type Field,
   type PartialKind,
+  type ThreadingMode,
 } from "./types.js";
 
 export class ExportFailure extends Error {
@@ -39,6 +55,56 @@ export class ExportFailure extends Error {
   ) {
     super(message);
     this.name = "ExportFailure";
+  }
+}
+
+// State is updated in batches: at every N messages and at terminal transitions.
+// This keeps the database durable across a kill without a write per message.
+const STATE_CHECKPOINT_INTERVAL = 100;
+
+interface ExportSidecar {
+  schema_version: number;
+  export_id: string;
+  chat_id: string;
+  chat_title: string;
+  topic_id: number | null;
+  format: ExportFormat;
+  threading: ThreadingMode;
+  compression: Compression;
+  fields: Field[];
+  field_set_hash: string;
+  settings_hash: string;
+  created_at: string;
+  finished_at: string;
+  status: "complete" | "cancelled" | "failed";
+  message_count: number;
+  last_message_id: number | null;
+  last_message_date: string | null;
+  chunk_manifest_path: null;
+  bytes: number;
+  tokens: number;
+  tokenizer: {
+    profile: string;
+    name: string;
+    accuracy: string;
+  } | null;
+  error?: string;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function writeJsonAtomically(path: string, value: unknown): Promise<void> {
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, {
+      mode: 0o600,
+    });
+    await rename(temporary, path);
+  } catch (error) {
+    await unlink(temporary).catch(() => undefined);
+    throw error;
   }
 }
 
@@ -55,13 +121,20 @@ export async function runExport(
     threading === settings.threading ? settings : { ...settings, threading };
   const partial = `${output}.partial`;
   const partialKind: PartialKind = chunked ? "directory" : "file";
+  const exportId = randomUUID();
   let writer: Formatter | undefined;
+  let stateStore: StateStore | undefined;
+  let stateRecord: ExportStateRecord | undefined;
+  let stateTerminal = false;
+  let pendingMessages: ExportedMessage[] = [];
+  let counter: TokenCounter | undefined;
   let written = 0;
   let bytes = 0;
   let tokens = 0;
   let chunks = 0;
   let firstDate: string | undefined;
   let lastDate: string | undefined;
+  let lastMessageId: number | undefined;
   let lastText: string | undefined;
   let lastSender: string | undefined;
   let lastEmit = 0;
@@ -94,6 +167,135 @@ export async function runExport(
     progress: progress(),
   });
 
+  const progressUpdate = (): ExportProgressUpdate => ({
+    lastMessageId: lastMessageId ?? null,
+    lastMessageDate: lastDate ?? null,
+    messageCount: written,
+    bytes,
+    tokens,
+  });
+
+  const persistMessages = (): void => {
+    if (!stateStore || !stateRecord || pendingMessages.length === 0) return;
+    stateStore.recordMessages(
+      settings.group.id,
+      pendingMessages,
+      new Date().toISOString(),
+    );
+    pendingMessages = [];
+  };
+
+  const checkpoint = async (): Promise<void> => {
+    if (writer?.checkpoint) await writer.checkpoint();
+    if (!stateStore || !stateRecord) return;
+    persistMessages();
+    stateStore.recordProgress(stateRecord.exportId, progressUpdate());
+  };
+
+  const sidecarMeta = (
+    status: ExportSidecar["status"],
+    finishedAt: string,
+    error?: string,
+  ): ExportSidecar => {
+    if (!stateRecord) throw new Error("The export state record is not available.");
+    return {
+      schema_version: OUTPUT_SCHEMA_VERSION,
+      export_id: stateRecord.exportId,
+      chat_id: stateRecord.chatId,
+      chat_title: stateRecord.chatTitle,
+      topic_id: stateRecord.topicId,
+      format: stateRecord.format,
+      threading: stateRecord.threading,
+      compression: stateRecord.compression,
+      fields: [...effectiveSettings.fields],
+      field_set_hash: stateRecord.fieldSetHash,
+      settings_hash: stateRecord.settingsHash,
+      created_at: stateRecord.startedAt,
+      finished_at: finishedAt,
+      status,
+      message_count: written,
+      last_message_id: lastMessageId ?? null,
+      last_message_date: lastDate ?? null,
+      chunk_manifest_path: null,
+      bytes,
+      tokens,
+      tokenizer: counter
+        ? {
+            profile: counter.profile,
+            name: counter.tokenizer,
+            accuracy: counter.accuracy,
+          }
+        : null,
+      ...(error === undefined ? {} : { error }),
+    };
+  };
+
+  const writeOutputSidecar = async (
+    status: ExportSidecar["status"],
+    finishedAt: string,
+    error?: string,
+  ): Promise<void> => {
+    if (chunked || settings.format === "sqlite" || !stateRecord) return;
+    await writeJsonAtomically(
+      `${output}.meta.json`,
+      sidecarMeta(status, finishedAt, error),
+    );
+  };
+
+  const writeTerminalSidecar = async (
+    status: "cancelled" | "failed",
+    error?: string,
+  ): Promise<void> => {
+    try {
+      await writeOutputSidecar(status, new Date().toISOString(), error);
+    } catch {
+      // The central state database is the source of truth. A failed sidecar
+      // write must not hide the partial output or turn a cancel into an error.
+    }
+  };
+
+  const finishCancelled = async (): Promise<ExportOutcome> => {
+    if (writer) {
+      try {
+        await writer.abort();
+        bytes = writer.bytes;
+        tokens = writer.tokens;
+        chunks = writer.chunks ?? 0;
+      } catch {
+        // Keep the partial output as-is.
+      }
+      writer = undefined;
+    }
+    emitProgress(true);
+
+    if (!stateTerminal) {
+      stateTerminal = true;
+      if (stateStore && stateRecord) {
+        try {
+          persistMessages();
+          stateStore.cancelExport(stateRecord.exportId, progressUpdate());
+        } catch {
+          // Leave the row running so listIncompleteExports() still finds it.
+        }
+      }
+      await writeTerminalSidecar("cancelled");
+    }
+
+    return cancelled();
+  };
+
+  const failState = (message: string): void => {
+    if (stateTerminal) return;
+    stateTerminal = true;
+    if (!stateStore || !stateRecord) return;
+    try {
+      persistMessages();
+      stateStore.failExport(stateRecord.exportId, message, progressUpdate());
+    } catch {
+      // Leave the row running so listIncompleteExports() still finds it.
+    }
+  };
+
   try {
     onEvent({ type: "phase", phase: "preparing" });
     await mkdir(dirname(output), { recursive: true });
@@ -102,12 +304,7 @@ export async function runExport(
       throw new ExportFailure(`Output already exists: ${output}`);
     }
 
-    const counter = await createTokenCounter(settings.chunking.tokenProfile);
-    const context: FormatterContext = {
-      settings: effectiveSettings,
-      outputPath: partial,
-      counter,
-    };
+    counter = await createTokenCounter(settings.chunking.tokenProfile);
 
     if (chunked) {
       if (await pathExists(partial)) {
@@ -128,6 +325,38 @@ export async function runExport(
       writer = createFormatter(effectiveSettings, partial, counter);
     }
 
+    try {
+      stateStore = new StateStore();
+      stateRecord = stateStore.createExport({
+        exportId,
+        chatId: settings.group.id,
+        chatTitle: settings.group.title,
+        topicId: settings.topicId,
+        outputPath: output,
+        format: settings.format,
+        threading,
+        compression: settings.compression,
+        chunkingEnabled: chunked,
+        fieldSetHash: hashFieldSet(effectiveSettings.fields),
+        settingsHash: hashSettings(effectiveSettings),
+        schemaVersion: OUTPUT_SCHEMA_VERSION,
+      });
+    } catch (error) {
+      stateStore?.close();
+      stateStore = undefined;
+      stateRecord = undefined;
+      throw new Error(
+        `Could not initialize the export state database: ${errorMessage(error)}`,
+      );
+    }
+
+    const context: FormatterContext = {
+      settings: effectiveSettings,
+      outputPath: partial,
+      counter,
+      exportId,
+    };
+
     await writer.init(context);
     onEvent({ type: "phase", phase: "exporting" });
 
@@ -145,13 +374,7 @@ export async function runExport(
       replyTo,
     })) {
       if (signal.aborted) {
-        await writer.abort();
-        bytes = writer.bytes;
-        tokens = writer.tokens;
-        chunks = writer.chunks ?? 0;
-        writer = undefined;
-        emitProgress(true);
-        return cancelled();
+        return await finishCancelled();
       }
       if (!(raw instanceof Api.Message)) continue;
       const text = raw.message;
@@ -172,23 +395,29 @@ export async function runExport(
       const iso = formatIsoDate(raw.date);
       if (!firstDate || iso < firstDate) firstDate = iso;
       if (!lastDate || iso > lastDate) lastDate = iso;
+      lastMessageId = raw.id;
       lastText = text;
       lastSender = typeof record.sender_name === "string" ? record.sender_name : undefined;
-      emitProgress(written % 100 === 0);
+      pendingMessages.push({
+        id: raw.id,
+        contentHash: contentHashForMessage(raw),
+      });
+
+      if (written % STATE_CHECKPOINT_INTERVAL === 0) {
+        await checkpoint();
+        emitProgress(true);
+      } else {
+        emitProgress();
+      }
     }
 
     if (signal.aborted) {
-      await writer.abort();
-      bytes = writer.bytes;
-      tokens = writer.tokens;
-      chunks = writer.chunks ?? 0;
-      writer = undefined;
-      emitProgress(true);
-      return cancelled();
+      return await finishCancelled();
     }
 
     onEvent({ type: "phase", phase: "finalizing" });
     emitProgress(true);
+    await checkpoint();
     await writer.finalize();
     bytes = writer.bytes;
     tokens = writer.tokens;
@@ -214,6 +443,37 @@ export async function runExport(
       }
       const finalStat = await stat(output);
       bytes = finalStat.size;
+    }
+
+    if (stateStore && stateRecord) {
+      persistMessages();
+      try {
+        stateStore.completeExport(stateRecord.exportId, {
+          chunkManifestPath: chunked ? join(output, "manifest.json") : null,
+          messageCount: written,
+          bytes,
+          tokens,
+          lastMessageId: lastMessageId ?? null,
+          lastMessageDate: lastDate ?? null,
+        });
+      } catch (error) {
+        throw new Error(
+          `Could not record export completion in the state database: ${errorMessage(error)}`,
+        );
+      }
+      stateTerminal = true;
+    }
+
+    // A sidecar that cannot be written after the central state is complete is
+    // reported as an error, but the output file and its state row stay intact.
+    try {
+      await writeOutputSidecar("complete", new Date().toISOString());
+    } catch (error) {
+      throw new ExportFailure(
+        `The export finished, but its metadata file could not be written: ${errorMessage(error)}`,
+        undefined,
+        progress(),
+      );
     }
 
     return {
@@ -242,14 +502,27 @@ export async function runExport(
       writer = undefined;
     }
     if (signal.aborted) {
-      return cancelled();
+      return await finishCancelled();
     }
+
+    const message = errorMessage(error);
+    if (!stateTerminal) {
+      failState(message);
+      await writeTerminalSidecar("failed", message);
+    }
+
     if (error instanceof ExportFailure) throw error;
     throw new ExportFailure(
-      error instanceof Error ? error.message : String(error),
+      message,
       (await pathExists(partial)) ? partial : undefined,
       progress(),
       (await pathExists(partial)) ? partialKind : undefined,
     );
+  } finally {
+    try {
+      stateStore?.close();
+    } catch {
+      // A close failure must not invalidate a completed output.
+    }
   }
 }

@@ -9,6 +9,13 @@ import { runExport } from "../dist/core/export.js";
 import { createTokenCounter } from "../dist/core/tokenizer.js";
 import { ALL_FIELDS } from "../dist/core/types.js";
 
+// Keep the central state database out of the developer's home directory.
+const STATE_DIR = await mkdtemp(join(tmpdir(), "telegram-export-state-"));
+process.env.TELEGRAM_EXPORT_STATE_DB = join(STATE_DIR, "state.sqlite");
+test.after(async () => {
+  await rm(STATE_DIR, { recursive: true, force: true });
+});
+
 test("token profiles report the expected tokenizer and accuracy", async () => {
   const o200k = await createTokenCounter("o200k");
   const cl100k = await createTokenCounter("cl100k");

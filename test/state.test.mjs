@@ -1,0 +1,473 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import {
+  DEFAULT_STATE_DB_PATH,
+  OUTPUT_SCHEMA_VERSION,
+  STATE_SCHEMA_VERSION,
+  StateStore,
+  hashFieldSet,
+  hashSettings,
+  messageContentHash,
+  resolveStateDbPath,
+} from "../dist/core/state.js";
+import { ALL_FIELDS } from "../dist/core/types.js";
+
+const BASE_HASH_SETTINGS = {
+  fields: [...ALL_FIELDS],
+  format: "jsonl",
+  threading: "flat",
+  compression: "none",
+  chunking: {
+    enabled: false,
+    budget: 8192,
+    tokenProfile: "generic",
+    safetyMargin: 0,
+    overlapMessages: 0,
+  },
+};
+
+function exportInput(overrides = {}) {
+  return {
+    chatId: "-1001",
+    chatTitle: "Test Group",
+    topicId: null,
+    outputPath: "/tmp/export.jsonl",
+    format: "jsonl",
+    threading: "flat",
+    compression: "none",
+    chunkingEnabled: false,
+    fieldSetHash: hashFieldSet(BASE_HASH_SETTINGS.fields),
+    settingsHash: hashSettings(BASE_HASH_SETTINGS),
+    ...overrides,
+  };
+}
+
+async function withTempDir(prefix, run) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  try {
+    return await run(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test("state store creates, updates and reopens an export", async () => {
+  await withTempDir("telegram-export-state-", async (dir) => {
+    const path = join(dir, "state.sqlite");
+    const store = new StateStore(path);
+    let exportId;
+    let firstHash;
+    let secondHash;
+    try {
+      assert.equal(store.path, path);
+
+      const record = store.createExport(exportInput());
+      exportId = record.exportId;
+      assert.match(
+        record.exportId,
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+      );
+      assert.equal(record.status, "running");
+      assert.equal(record.schemaVersion, OUTPUT_SCHEMA_VERSION);
+      assert.equal(record.messageCount, 0);
+      assert.equal(record.bytes, 0);
+      assert.equal(record.tokens, 0);
+      assert.equal(record.chunkingEnabled, false);
+      assert.equal(record.chunkManifestPath, null);
+      assert.equal(record.finishedAt, null);
+      assert.equal(record.error, null);
+
+      const incomplete = store.getIncompleteExport({
+        chatId: record.chatId,
+        outputPath: record.outputPath,
+      });
+      assert.equal(incomplete?.exportId, record.exportId);
+      assert.equal(
+        store.getIncompleteExport({ settingsHash: record.settingsHash })?.exportId,
+        record.exportId,
+      );
+      assert.equal(
+        store.getIncompleteExport({ outputPath: "/tmp/other.jsonl" }),
+        null,
+      );
+      assert.equal(store.listIncompleteExports().length, 1);
+
+      store.recordProgress(record.exportId, {
+        lastMessageId: 5,
+        lastMessageDate: "2026-01-15T10:04:00.000Z",
+        messageCount: 5,
+        bytes: 512,
+        tokens: 64,
+      });
+      const inProgress = store.getExport(record.exportId);
+      assert.equal(inProgress?.messageCount, 5);
+      assert.equal(inProgress?.lastMessageId, 5);
+      assert.equal(inProgress?.bytes, 512);
+      assert.equal(inProgress?.tokens, 64);
+      assert.equal(inProgress?.status, "running");
+
+      firstHash = messageContentHash({
+        id: 1,
+        date: 1768471200,
+        text: "hello",
+        senderId: 1001,
+      });
+      secondHash = messageContentHash({
+        id: 2,
+        date: 1768471260,
+        text: "second",
+        senderId: 1002,
+      });
+      store.recordMessages(
+        record.chatId,
+        [
+          { id: 1, contentHash: firstHash },
+          { id: 2, contentHash: secondHash },
+        ],
+        "2026-01-15T10:05:00.000Z",
+      );
+
+      store.completeExport(record.exportId, {
+        chunkManifestPath: "/tmp/chunks/manifest.json",
+        messageCount: 5,
+        bytes: 1024,
+        tokens: 128,
+        lastMessageId: 5,
+        lastMessageDate: "2026-01-15T10:04:00.000Z",
+      });
+      const complete = store.getExport(record.exportId);
+      assert.equal(complete?.status, "complete");
+      assert.ok(complete?.finishedAt);
+      assert.equal(complete?.chunkManifestPath, "/tmp/chunks/manifest.json");
+      assert.equal(complete?.messageCount, 5);
+      assert.equal(complete?.bytes, 1024);
+      assert.equal(complete?.tokens, 128);
+      assert.equal(store.getIncompleteExport({ chatId: record.chatId }), null);
+      assert.equal(store.listIncompleteExports().length, 0);
+
+      assert.throws(
+        () => store.recordProgress("missing-export", { messageCount: 1 }),
+        /Unknown export/,
+      );
+    } finally {
+      store.close();
+    }
+
+    const reopened = new StateStore(path);
+    try {
+      assert.deepEqual(reopened.listIncompleteExports(), []);
+      const completed = reopened.getExport(exportId);
+      assert.equal(completed?.status, "complete");
+    } finally {
+      reopened.close();
+    }
+
+    const db = new Database(path, { readonly: true });
+    try {
+      assert.equal(db.pragma("user_version", { simple: true }), STATE_SCHEMA_VERSION);
+      const tables = db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+        )
+        .all()
+        .map((row) => row.name);
+      assert.ok(tables.includes("exports"));
+      assert.ok(tables.includes("messages_exported"));
+
+      const messageRows = db
+        .prepare(
+          `SELECT chat_id, message_id, exported_at, content_hash
+           FROM messages_exported ORDER BY message_id`,
+        )
+        .all();
+      assert.deepEqual(messageRows, [
+        {
+          chat_id: "-1001",
+          message_id: 1,
+          exported_at: "2026-01-15T10:05:00.000Z",
+          content_hash: firstHash,
+        },
+        {
+          chat_id: "-1001",
+          message_id: 2,
+          exported_at: "2026-01-15T10:05:00.000Z",
+          content_hash: secondHash,
+        },
+      ]);
+    } finally {
+      db.close();
+    }
+
+    const fileStat = await stat(path);
+    assert.equal(fileStat.mode & 0o777, 0o600);
+  });
+});
+
+test("exports table contains the roadmap fields and lookup indexes", async () => {
+  await withTempDir("telegram-export-state-schema-", async (dir) => {
+    const path = join(dir, "state.sqlite");
+    const store = new StateStore(path);
+    store.close();
+
+    const db = new Database(path, { readonly: true });
+    try {
+      const columns = db
+        .prepare("PRAGMA table_info(exports)")
+        .all()
+        .map((column) => column.name);
+      for (const name of [
+        "id",
+        "export_id",
+        "chat_id",
+        "chat_title",
+        "topic_id",
+        "output_path",
+        "format",
+        "threading",
+        "compression",
+        "chunking_enabled",
+        "field_set_hash",
+        "settings_hash",
+        "schema_version",
+        "status",
+        "started_at",
+        "updated_at",
+        "finished_at",
+        "last_message_id",
+        "last_message_date",
+        "message_count",
+        "bytes",
+        "tokens",
+        "chunk_manifest_path",
+        "error",
+      ]) {
+        assert.ok(columns.includes(name), `missing exports.${name}`);
+      }
+
+      const messageColumns = db
+        .prepare("PRAGMA table_info(messages_exported)")
+        .all()
+        .map((column) => column.name);
+      assert.deepEqual(messageColumns, [
+        "chat_id",
+        "message_id",
+        "exported_at",
+        "content_hash",
+      ]);
+
+      const indexes = db
+        .prepare("PRAGMA index_list(exports)")
+        .all()
+        .map((index) => index.name);
+      assert.ok(indexes.includes("exports_lookup_idx"));
+      assert.ok(indexes.includes("exports_settings_hash_idx"));
+    } finally {
+      db.close();
+    }
+  });
+});
+
+test("cancel, fail and abandon keep distinct terminal statuses", async () => {
+  await withTempDir("telegram-export-state-status-", async (dir) => {
+    const store = new StateStore(join(dir, "state.sqlite"));
+    try {
+      const cancelled = store.createExport(
+        exportInput({ outputPath: join(dir, "cancelled.jsonl") }),
+      );
+      const failed = store.createExport(
+        exportInput({ outputPath: join(dir, "failed.jsonl") }),
+      );
+      const abandoned = store.createExport(
+        exportInput({ outputPath: join(dir, "abandoned.jsonl") }),
+      );
+
+      store.cancelExport(cancelled.exportId, {
+        messageCount: 2,
+        lastMessageId: 2,
+        bytes: 100,
+        tokens: 10,
+      });
+      store.failExport(failed.exportId, "network exploded", {
+        messageCount: 3,
+        lastMessageId: 3,
+        bytes: 200,
+        tokens: 20,
+      });
+      store.abandonExport(abandoned.exportId);
+
+      const cancelledRow = store.getExport(cancelled.exportId);
+      assert.equal(cancelledRow?.status, "cancelled");
+      assert.equal(cancelledRow?.messageCount, 2);
+      assert.equal(cancelledRow?.lastMessageId, 2);
+      assert.ok(cancelledRow?.finishedAt);
+      assert.equal(cancelledRow?.error, null);
+
+      const failedRow = store.getExport(failed.exportId);
+      assert.equal(failedRow?.status, "failed");
+      assert.equal(failedRow?.error, "network exploded");
+      assert.equal(failedRow?.messageCount, 3);
+      assert.ok(failedRow?.finishedAt);
+
+      const abandonedRow = store.getExport(abandoned.exportId);
+      assert.equal(abandonedRow?.status, "abandoned");
+      assert.ok(abandonedRow?.finishedAt);
+
+      assert.deepEqual(store.listIncompleteExports(), []);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+test("recordMessages updates content hashes instead of duplicating rows", async () => {
+  await withTempDir("telegram-export-state-messages-", async (dir) => {
+    const path = join(dir, "state.sqlite");
+    const store = new StateStore(path);
+    try {
+      store.recordMessages(
+        "-1001",
+        [{ id: 10, contentHash: "hash-a" }],
+        "2026-01-01T00:00:00.000Z",
+      );
+      store.recordMessages(
+        "-1001",
+        [{ id: 10, contentHash: "hash-b" }],
+        "2026-01-02T00:00:00.000Z",
+      );
+      store.recordMessages("-1002", [{ id: 10, contentHash: "hash-c" }]);
+    } finally {
+      store.close();
+    }
+
+    const db = new Database(path, { readonly: true });
+    try {
+      const rows = db
+        .prepare(
+          `SELECT chat_id, message_id, exported_at, content_hash
+           FROM messages_exported ORDER BY chat_id, message_id`,
+        )
+        .all();
+      assert.deepEqual(
+        rows.map(({ chat_id, message_id, content_hash }) => ({
+          chat_id,
+          message_id,
+          content_hash,
+        })),
+        [
+          { chat_id: "-1001", message_id: 10, content_hash: "hash-b" },
+          { chat_id: "-1002", message_id: 10, content_hash: "hash-c" },
+        ],
+      );
+      assert.equal(rows[0].exported_at, "2026-01-02T00:00:00.000Z");
+      assert.match(rows[1].exported_at, /^\d{4}-\d{2}-\d{2}T/);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+test("a newer state database schema version is rejected", async () => {
+  await withTempDir("telegram-export-state-version-", async (dir) => {
+    const path = join(dir, "state.sqlite");
+    const db = new Database(path);
+    db.pragma("user_version = 2");
+    db.close();
+
+    assert.throws(
+      () => new StateStore(path),
+      /newer than supported version/,
+    );
+  });
+});
+
+test("settings and field set hashes are canonical and stable", () => {
+  const base = { ...BASE_HASH_SETTINGS, fields: [...ALL_FIELDS] };
+  const reordered = { ...base, fields: [...ALL_FIELDS].reverse() };
+
+  assert.equal(hashSettings(base), hashSettings(reordered));
+  assert.equal(hashFieldSet(base.fields), hashFieldSet(reordered.fields));
+  assert.match(hashSettings(base), /^[0-9a-f]{64}$/);
+  assert.match(hashFieldSet(base.fields), /^[0-9a-f]{64}$/);
+
+  assert.notEqual(
+    hashSettings({ ...base, threading: "nested" }),
+    hashSettings(base),
+  );
+  assert.notEqual(
+    hashSettings({ ...base, since: "2026-01-01" }),
+    hashSettings(base),
+  );
+  assert.notEqual(
+    hashSettings({
+      ...base,
+      chunking: { ...base.chunking, overlapMessages: 2 },
+    }),
+    hashSettings(base),
+  );
+  assert.notEqual(
+    hashSettings({
+      ...base,
+      chunking: { ...base.chunking, tokenProfile: "o200k" },
+    }),
+    hashSettings(base),
+  );
+});
+
+test("content hashes cover normalized message identity", () => {
+  const base = {
+    id: 7,
+    date: 1768471200,
+    text: "Hello\r\nworld",
+    replyToId: 3,
+    editedAt: null,
+    senderId: 1001,
+  };
+  const hash = messageContentHash(base);
+
+  assert.match(hash, /^[0-9a-f]{64}$/);
+  assert.equal(
+    messageContentHash({
+      senderId: "1001",
+      editedAt: null,
+      replyToId: 3,
+      text: "Hello\nworld",
+      date: 1768471200,
+      id: 7,
+    }),
+    hash,
+  );
+  assert.notEqual(messageContentHash({ ...base, text: "Hello world" }), hash);
+  assert.notEqual(messageContentHash({ ...base, id: 8 }), hash);
+  assert.notEqual(messageContentHash({ ...base, date: 1768471260 }), hash);
+  assert.notEqual(messageContentHash({ ...base, senderId: 1002 }), hash);
+  assert.notEqual(
+    messageContentHash({ ...base, editedAt: 1768471300 }),
+    hash,
+  );
+});
+
+test("TELEGRAM_EXPORT_STATE_DB overrides the default state path", async () => {
+  await withTempDir("telegram-export-state-env-", async (dir) => {
+    const previous = process.env.TELEGRAM_EXPORT_STATE_DB;
+    const path = join(dir, "custom-state.sqlite");
+    process.env.TELEGRAM_EXPORT_STATE_DB = path;
+    try {
+      assert.equal(resolveStateDbPath(), path);
+      const store = new StateStore();
+      try {
+        assert.equal(store.path, path);
+      } finally {
+        store.close();
+      }
+    } finally {
+      if (previous === undefined) delete process.env.TELEGRAM_EXPORT_STATE_DB;
+      else process.env.TELEGRAM_EXPORT_STATE_DB = previous;
+    }
+  });
+
+  assert.equal(DEFAULT_STATE_DB_PATH.endsWith(".config/telegram-export/state.sqlite"), true);
+});

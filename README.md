@@ -41,8 +41,9 @@ All files live in `~/.config/telegram-export/`:
 | `credentials.json` | API ID and API hash |
 | `session` | Telegram session string |
 | `config.json` | Last output directory, selected metadata fields, format and threading mode |
+| `state.sqlite` | Central export history and exported-message state (schema version 1) |
 
-The directory is created with mode `0700`, and the files with mode `0600`.
+The directory is created with mode `0700`, and the files with mode `0600`. Set `TELEGRAM_EXPORT_STATE_DB` to use a different path for the state database.
 
 ## Exporting
 
@@ -87,6 +88,8 @@ The Format screen explains what each format is best for:
 | **JSONL** | Pipelines and compatibility | One JSON object per line. Streamable and easy to re-process. |
 | **Markdown** | Reading and sharing | Readable transcript with bold senders, dates, message blocks and optional parent quotes. |
 | **SQLite** | Search, RAG and analysis | Single database with `messages`, a `messages_fts` full-text index and a `threads` view. |
+
+Single-file JSONL, TOON and Markdown exports also write `<output>.meta.json` next to the output with `schema_version` and export metadata. Chunked exports record the schema version and export ID in `manifest.json`; SQLite stores them in `export_meta`.
 
 Text formats can be compressed with **Zstandard**. Compression is not applied to SQLite. Unpack with:
 

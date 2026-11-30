@@ -1,5 +1,6 @@
 {
   "meta": {
+    "export_id": "<EXPORT_ID>",
     "exported_at": "<TIMESTAMP>",
     "fields": "[\"id\",\"date\",\"sender_id\",\"sender_name\",\"reply_to_id\",\"edited_at\"]",
     "format_version": "1",
@@ -7,6 +8,7 @@
     "group_id": "-1001",
     "message_count": "5",
     "safety_margin": "0",
+    "schema_version": "1",
     "scope": "Entire group",
     "threading": "flat",
     "token_estimation": "approximate",

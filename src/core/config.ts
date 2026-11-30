@@ -22,7 +22,7 @@ import {
   type TokenProfile,
 } from "./types.js";
 
-const CONFIG_DIR = join(homedir(), ".config", "telegram-export");
+export const CONFIG_DIR = join(homedir(), ".config", "telegram-export");
 
 export const configPath = join(CONFIG_DIR, "config.json");
 export const credentialsPath = join(CONFIG_DIR, "credentials.json");
