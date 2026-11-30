@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
@@ -11,6 +11,7 @@ import { incrementalUnsupportedReason } from "../dist/tui/mode.js";
 import { Layout } from "../dist/tui/components/Layout.js";
 import { FieldsScreen } from "../dist/tui/screens/FieldsScreen.js";
 import { ModeScreen } from "../dist/tui/screens/ModeScreen.js";
+import { PrivacyScreen } from "../dist/tui/screens/PrivacyScreen.js";
 import { ProfilesScreen } from "../dist/tui/screens/ProfilesScreen.js";
 import { ResultScreen } from "../dist/tui/screens/ResultScreen.js";
 import { ReviewScreen } from "../dist/tui/screens/ReviewScreen.js";
@@ -176,6 +177,16 @@ function reviewScreen(overrides = {}) {
     onSaveProfile: async () => ({ updated: false }),
     profilesPathLabel: "/tmp/profiles.json",
     ...overrides,
+  });
+}
+
+function privacyScreen(mapPath, { initial = {}, onNext = noop, onBack = noop } = {}) {
+  return createElement(PrivacyScreen, {
+    account: ACCOUNT,
+    initial: { mode: "none", ids: "none", mapPath, ...initial },
+    mapPath,
+    onNext,
+    onBack,
   });
 }
 
@@ -580,6 +591,183 @@ test("FieldsScreen stays usable at 24 rows and toggles a field", async () => {
   } finally {
     screen.unmount();
   }
+});
+
+test("PrivacyScreen shows both settings, the map path and no warning by default", async () => {
+  await withTempDir("telegram-export-tui-privacy-none-", async (dir) => {
+    const mapPath = join(dir, "redactions.json");
+    const screen = await mount(privacyScreen(mapPath), {
+      columns: 80,
+      rows: 24,
+    });
+
+    try {
+      assert.match(screen.text, /Privacy/);
+      assert.match(screen.text, /Text redaction: None/);
+      assert.match(screen.text, /None · Basic · Strict/);
+      assert.match(screen.text, /Sender IDs: None/);
+      assert.match(screen.text, /None · Hash · Placeholder/);
+      assert.match(screen.text, /Continue/);
+      assert.match(screen.text, /Map:/);
+      assert.match(screen.text, /redactions\.json/);
+      assert.match(screen.text, /mode 0600/);
+      assert.match(screen.text, /Keep it private/);
+      assert.doesNotMatch(screen.text, /may miss PII/);
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("PrivacyScreen creates the map and returns strict text redaction", async () => {
+  await withTempDir("telegram-export-tui-privacy-strict-", async (dir) => {
+    const mapPath = join(dir, "redactions.json");
+    const picked = [];
+    const screen = await mount(
+      privacyScreen(mapPath, { onNext: (settings) => picked.push(settings) }),
+      { columns: 80, rows: 24 },
+    );
+
+    try {
+      // None -> Basic -> Strict on the text row.
+      await screen.press("\r");
+      await screen.press("\r");
+      assert.match(screen.text, /Text redaction: Strict/);
+      assert.match(screen.text, /may miss PII/);
+      assert.match(screen.text, /Review the output before sharing it/);
+
+      // Down to Sender IDs, then down to Continue.
+      await screen.press("\u001B[B");
+      await screen.press("\u001B[B");
+      await screen.press("\r");
+      await delay(250);
+
+      assert.equal(picked.length, 1);
+      assert.equal(picked[0].mode, "strict");
+      assert.equal(picked[0].ids, "none");
+
+      const info = await stat(mapPath);
+      assert.equal(info.mode & 0o777, 0o600);
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("PrivacyScreen returns the hash sender ID mode and writes an id salt", async () => {
+  await withTempDir("telegram-export-tui-privacy-hash-", async (dir) => {
+    const mapPath = join(dir, "redactions.json");
+    const picked = [];
+    const screen = await mount(
+      privacyScreen(mapPath, { onNext: (settings) => picked.push(settings) }),
+      { columns: 80, rows: 24 },
+    );
+
+    try {
+      // Down to Sender IDs and cycle None -> Hash.
+      await screen.press("\u001B[B");
+      await screen.press("\r");
+      assert.match(screen.text, /Sender IDs: Hash/);
+      assert.match(screen.text, /stable salted hash/);
+
+      // Down to Continue.
+      await screen.press("\u001B[B");
+      await screen.press("\r");
+      await delay(250);
+
+      assert.equal(picked.length, 1);
+      assert.equal(picked[0].mode, "none");
+      assert.equal(picked[0].ids, "hash");
+
+      const document = JSON.parse(await readFile(mapPath, "utf8"));
+      assert.equal(document.schema_version, 1);
+      assert.match(document.id_salt, /^[0-9a-f]{32}$/);
+      assert.deepEqual(document.replacements, {});
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("PrivacyScreen leaves the map alone when both modes stay off", async () => {
+  await withTempDir("telegram-export-tui-privacy-off-", async (dir) => {
+    const mapPath = join(dir, "redactions.json");
+    const picked = [];
+    const screen = await mount(
+      privacyScreen(mapPath, { onNext: (settings) => picked.push(settings) }),
+      { columns: 80, rows: 24 },
+    );
+
+    try {
+      // Down to Continue without changing either mode.
+      await screen.press("\u001B[B");
+      await screen.press("\u001B[B");
+      await screen.press("\r");
+      await delay(100);
+
+      assert.equal(picked.length, 1);
+      assert.equal(picked[0].mode, "none");
+      assert.equal(picked[0].ids, "none");
+      await assert.rejects(stat(mapPath), { code: "ENOENT" });
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("PrivacyScreen keeps the screen open when the map path is unusable", async () => {
+  await withTempDir("telegram-export-tui-privacy-bad-", async (dir) => {
+    await writeFile(join(dir, "blocker"), "not a directory\n");
+    const mapPath = join(dir, "blocker", "redactions.json");
+    const picked = [];
+    const screen = await mount(
+      privacyScreen(mapPath, { onNext: (settings) => picked.push(settings) }),
+      { columns: 80, rows: 24 },
+    );
+
+    try {
+      // Enable basic redaction, then move to Continue.
+      await screen.press("\r");
+      await screen.press("\u001B[B");
+      await screen.press("\u001B[B");
+      await screen.press("\r");
+      await delay(250);
+
+      assert.equal(picked.length, 0);
+      assert.match(screen.text, /Could not read the redaction map/);
+      assert.match(screen.text, /Text redaction: Basic/);
+      assert.match(screen.text, /Continue/);
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
+test("PrivacyScreen fits the rows, warning and map path at 24 rows", async () => {
+  await withTempDir("telegram-export-tui-privacy-fit-", async (dir) => {
+    const mapPath = join(dir, "redactions.json");
+    const screen = await mount(
+      privacyScreen(mapPath, {
+        initial: { mode: "strict", ids: "hash" },
+      }),
+      { columns: 80, rows: 24 },
+    );
+
+    try {
+      assert.match(screen.text, /Text redaction: Strict/);
+      assert.match(screen.text, /Sender IDs: Hash/);
+      assert.match(screen.text, /Continue/);
+      assert.match(
+        screen.text,
+        /Redaction is best-effort and may miss PII\. Review the output before sharing it\./,
+      );
+      assert.match(screen.text, /Map:/);
+      assert.match(screen.text, /redactions\.json/);
+      assert.match(screen.text, /mode 0600/);
+    } finally {
+      screen.unmount();
+    }
+  });
 });
 
 test("TopicsScreen preselects the topic stored in a loaded profile", async () => {

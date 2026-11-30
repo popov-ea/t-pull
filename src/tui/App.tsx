@@ -41,7 +41,10 @@ import {
   type ResumeLookup,
   type ResumePlan,
 } from "../core/resume.js";
-import type { RedactionSettings } from "../core/redaction.js";
+import {
+  resolveRedactionsPath,
+  type RedactionSettings,
+} from "../core/redaction.js";
 import { TelegramService } from "../core/telegram.js";
 import type {
   Account,
@@ -78,6 +81,7 @@ import { HomeScreen } from "./screens/HomeScreen.js";
 import { LoginScreen } from "./screens/LoginScreen.js";
 import { ModeScreen } from "./screens/ModeScreen.js";
 import { OutputScreen } from "./screens/OutputScreen.js";
+import { PrivacyScreen } from "./screens/PrivacyScreen.js";
 import { ProfilesScreen } from "./screens/ProfilesScreen.js";
 import { RangeScreen } from "./screens/RangeScreen.js";
 import { ResultScreen } from "./screens/ResultScreen.js";
@@ -100,6 +104,7 @@ type Stage =
   | "format"
   | "threading"
   | "chunking"
+  | "privacy"
   | "output"
   | "mode"
   | "review"
@@ -117,6 +122,7 @@ const EXPORT_STAGES = new Set<Stage>([
   "format",
   "threading",
   "chunking",
+  "privacy",
   "output",
   "mode",
   "review",
@@ -634,10 +640,15 @@ export function App() {
         setConfig(nextConfig);
         void saveConfig(nextConfig).catch(() => undefined);
       }
-      setStage("output");
+      setStage("privacy");
     },
     [config, fields, format, compression, threading, chunking.enabled],
   );
+
+  const handlePrivacy = useCallback((next: RedactionSettings) => {
+    setRedaction(next);
+    setStage("output");
+  }, []);
 
   const handleOutput = useCallback(
     (next: { output: string; overwrite: boolean }) => {
@@ -980,6 +991,16 @@ export function App() {
             onBack={() => setStage("threading")}
           />
         );
+      case "privacy":
+        return (
+          <PrivacyScreen
+            account={account}
+            initial={redaction}
+            mapPath={resolveRedactionsPath(redaction.mapPath)}
+            onNext={handlePrivacy}
+            onBack={() => setStage("chunking")}
+          />
+        );
       case "output":
         return (
           <OutputScreen
@@ -991,7 +1012,7 @@ export function App() {
             chunking={chunking}
             chunked={chunked}
             onNext={handleOutput}
-            onBack={() => setStage("chunking")}
+            onBack={() => setStage("privacy")}
           />
         );
       case "mode": {

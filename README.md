@@ -55,7 +55,7 @@ The directory is created with mode `0700`, and the files with mode `0600`. Set `
 The flow is:
 
 ```
-Home → Group → Topic (forums only) → Fields → Range → Format → Threading → Chunking → Output → Mode → Review → Running → Result
+Home → Group → Topic (forums only) → Fields → Range → Format → Threading → Chunking → Privacy → Output → Mode → Review → Running → Result
 ```
 
 - **Group** lists groups and supergroups, including archived ones. Type to filter by title, username, or ID.
@@ -65,12 +65,13 @@ Home → Group → Topic (forums only) → Fields → Range → Format → Threa
 - **Format** chooses TOON (default), JSONL, Markdown or SQLite. Each option shows what it is best for. Use Space on the Compression row to enable Zstandard.
 - **Threading** chooses Flat (current behavior), Nested or Both. Nested/Both add automatic thread fields to structured formats and quote immediate parents in Markdown.
 - **Chunking** optionally splits text exports under a token budget, repeats the last N messages for context, and writes a manifest for RAG.
+- **Privacy** optionally redacts message text and sender IDs. Text modes are None, Basic (best-effort email, phone, IBAN, card numbers and token-bearing URLs) and Strict (also display names and usernames of senders seen in the export, and @mentions). Sender ID modes are None, Hash (a stable salted hash) and Placeholder (`<USER_n>`). The screen shows the effective map path and creates or updates the map with mode `0600` before you continue, because the map contains the original values. It also warns that redaction is best-effort. The path is not edited here; a profile can preset it along with both modes.
 - **Output** sets the file or folder path; the extension follows the selected format. `~` expands to your home directory, and missing folders are created. If the path already exists, the app asks before replacing it.
 - **Mode** chooses Full export or Incremental append. Incremental append requires an uncompressed single-file output with chunking off and a completed export with the same chat, settings and path. Edited messages are skipped until edit history exists.
 - **Review** shows the full configuration, including the mode. Nothing is written until you press Enter. Press `s` to save the current settings as a named profile.
 - **Running** shows progress and can be cancelled with Esc or Ctrl+C.
 
-**Home → Profiles** loads saved settings. Applying a profile fills fields, format, compression, threading, chunking, range, overwrite and mode, then starts the export flow at **Group**. The profile chat is used as the initial group search, and the output path plus forum topic are applied only when you choose the group that matches that chat. Otherwise the normal suggested output is used and the topic is not preselected. Profiles are stored in `~/.config/telegram-export/profiles.json` by default (or `TELEGRAM_EXPORT_PROFILES`), and the CLI can use the same file with `--profile`.
+**Home → Profiles** loads saved settings. Applying a profile fills fields, format, compression, threading, chunking, redaction (text mode, sender ID mode and map path), range, overwrite and mode, then starts the export flow at **Group**. The profile chat is used as the initial group search, and the output path plus forum topic are applied only when you choose the group that matches that chat. Otherwise the normal suggested output is used and the topic is not preselected. Profiles are stored in `~/.config/telegram-export/profiles.json` by default (or `TELEGRAM_EXPORT_PROFILES`), and the CLI can use the same file with `--profile`.
 
 Saving from Review writes or replaces the named profile. Saving an existing name updates it in place and the Review screen says `Updated profile <name>.`; a new name says `Saved profile <name>.` The TUI never deletes profiles; edit the JSON file to remove one.
 
@@ -209,6 +210,8 @@ Redaction is best-effort and always prints a warning: `Redaction is best-effort 
 
 `--redact-ids hash --redact none` redacts ids only. A redaction map is still created because it stores the id salt.
 
+In the TUI, the **Privacy** screen sets both modes and shows the effective map path. Continuing creates or validates the map while still on that screen, so an unwritable or invalid path is reported before **Output** or the run starts. Profiles can preset the modes and the map path.
+
 `basic` recognises:
 
 - Email addresses (`<EMAIL_n>`).
@@ -289,9 +292,10 @@ The sidecar `<output>.meta.json` is updated only when a run actually adds messag
 | Key | Action |
 |---|---|
 | `↑` `↓` | Move between items or fields |
+| `←` `→` | Cycle the text or sender ID setting on the Privacy screen |
 | `Enter` | Select, continue, start, or cycle a setting |
 | `Esc` | Go back; while exporting, cancel |
-| `Space` | Toggle a metadata field; toggle compression on the Format screen |
+| `Space` | Toggle a metadata field; toggle compression on the Format screen; cycle a Privacy setting |
 | `a` / `n` | Select all / no metadata fields |
 | `q` | Quit from the home screen or result screen |
 | `?` | Open help from the home screen |

@@ -98,6 +98,11 @@ export function HelpScreen({ account, onBack }: HelpScreenProps) {
       <Box flexDirection="column" marginTop={1}>
         <Text bold>Privacy</Text>
         <Text dimColor>
+          The Privacy screen redacts text (None, Basic or Strict) and sender IDs (None, Hash or
+          Placeholder). Its map is created or updated with mode 0600 because it stores the original
+          values. Redaction is best-effort: review the output before sharing it.
+        </Text>
+        <Text dimColor>
           Everything runs locally. The app talks only to Telegram and stores credentials, session
           and settings in your home directory with user-only permissions.
         </Text>
