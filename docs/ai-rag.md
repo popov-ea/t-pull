@@ -1,13 +1,13 @@
 # AI, LLM and RAG workflows
 
-> Part of [telegram-export](../README.md). Related: [Chunking](chunking.md), [Presets](presets.md), [Vector push](vector-push.md), [Formats](formats.md), [Privacy](privacy.md).
+> Part of [t-pull](../README.md). Related: [Chunking](chunking.md), [Presets](presets.md), [Vector push](vector-push.md), [Formats](formats.md), [Privacy](privacy.md).
 
 The exporter prepares data; it does not call a chat model, summarize conversations or create embeddings during export. Token counting is local, and `push` is a separate command that calls only the embedding provider you choose.
 
 ## Path 1: chunk files for direct LLM context
 
 ```bash
-telegram-export-cli export \
+t-pull-cli export \
   --chat "Product community" \
   --output ./exports/product-community \
   --format toon \
@@ -23,14 +23,14 @@ This writes a folder with `manifest.json` and `chunk-001.toon`, `chunk-002.toon`
 
 ```bash
 # Structured source for retrieval and analysis
-telegram-export-cli export \
+t-pull-cli export \
   --chat "Product community" \
   --output ./exports/product-community.sqlite \
   --format sqlite \
   --threading nested
 
 # One Qdrant point per message; reruns embed only new/changed messages
-telegram-export-cli push \
+t-pull-cli push \
   --input ./exports/product-community.sqlite \
   --collection product-community \
   --embeddings openai
@@ -41,12 +41,12 @@ telegram-export-cli push \
 ## Path 3: deterministic extraction presets
 
 ```bash
-telegram-export-cli export \
+t-pull-cli export \
   --chat "Product community" \
   --output ./exports/qa.jsonl \
   --preset qa
 
-telegram-export-cli export \
+t-pull-cli export \
   --chat "Product community" \
   --output ./exports/decisions.jsonl \
   --preset decisions \

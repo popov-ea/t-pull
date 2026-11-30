@@ -1,6 +1,6 @@
 # Interactive TUI
 
-> Part of [telegram-export](../README.md). Related: [Profiles](profiles.md), [Headless CLI](cli.md), [Formats](formats.md), [Privacy](privacy.md).
+> Part of [t-pull](../README.md). Related: [Profiles](profiles.md), [Headless CLI](cli.md), [Formats](formats.md), [Privacy](privacy.md).
 
 ## Screens and flow
 
@@ -27,7 +27,7 @@ Choosing a preset on the **Preset** screen skips Fields, Format, Threading, Chun
 - **Review** shows the full configuration, including the mode. Nothing is written until you press Enter. Press `s` to save the current settings as a named profile.
 - **Running** shows progress and can be cancelled with Esc or Ctrl+C.
 
-**Home → Profiles** loads saved settings. Applying a profile fills fields, format, compression, threading, chunking, a structured preset and its rules path, redaction (text mode, sender ID mode and map path), media downloads, range, overwrite and mode, then starts the export flow at **Group**. The profile chat is used as the initial group search, and the output path plus forum topic are applied only when you choose the group that matches that chat. Otherwise the normal suggested output is used and the topic is not preselected. Profiles are stored in `~/.config/telegram-export/profiles.json` by default (or `TELEGRAM_EXPORT_PROFILES`), and the CLI can use the same file with `--profile`.
+**Home → Profiles** loads saved settings. Applying a profile fills fields, format, compression, threading, chunking, a structured preset and its rules path, redaction (text mode, sender ID mode and map path), media downloads, range, overwrite and mode, then starts the export flow at **Group**. The profile chat is used as the initial group search, and the output path plus forum topic are applied only when you choose the group that matches that chat. Otherwise the normal suggested output is used and the topic is not preselected. Profiles are stored in `~/.config/t-pull/profiles.json` by default (or `T_PULL_PROFILES`), and the CLI can use the same file with `--profile`.
 
 Saving from Review writes or replaces the named profile. Saving an existing name updates it in place and the Review screen says `Updated profile <name>.`; a new name says `Saved profile <name>.` The TUI never deletes profiles; edit the JSON file to remove one. A profile can select a structured extraction preset: the Profiles screen shows its name, applying it opens the Preset screen with that selection, and saving from Review writes `preset` plus a custom `preset_rules` path when one is set.
 

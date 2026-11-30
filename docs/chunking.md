@@ -1,6 +1,6 @@
 # Token-aware chunking
 
-> Part of [telegram-export](../README.md). Related: [Formats](formats.md), [AI and RAG workflows](ai-rag.md), [Presets](presets.md), [Headless CLI](cli.md).
+> Part of [t-pull](../README.md). Related: [Formats](formats.md), [AI and RAG workflows](ai-rag.md), [Presets](presets.md), [Headless CLI](cli.md).
 
 Token chunking is optional and off by default. When enabled, the output becomes a folder:
 

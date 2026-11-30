@@ -1,6 +1,6 @@
 # Conversation threading
 
-> Part of [telegram-export](../README.md). Related: [Formats](formats.md), [Incremental and resume](incremental-resume.md), [Headless CLI](cli.md).
+> Part of [t-pull](../README.md). Related: [Formats](formats.md), [Incremental and resume](incremental-resume.md), [Headless CLI](cli.md).
 
 The **Threading** screen chooses how replies are represented. Threading is computed while messages stream oldest-first, so no second pass or persistent thread index is needed.
 

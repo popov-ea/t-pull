@@ -45,17 +45,18 @@ jobs:
           load: true
           # The docker exporter used by load:true cannot carry attestations.
           provenance: false
-          tags: telegram-export:ci
+          tags: t-pull:ci
 
       - name: Smoke-test the image
         run: |
-          docker run --rm telegram-export:ci --version
-          docker run --rm telegram-export:ci --help > /dev/null
-          test "$(docker run --rm --entrypoint id telegram-export:ci -u)" = "10001"
+          docker run --rm t-pull:ci --version
+          docker run --rm t-pull:ci --help > /dev/null
+          docker run --rm --entrypoint t-pull-mcp t-pull:ci --help > /dev/null
+          test "$(docker run --rm --entrypoint id t-pull:ci -u)" = "10001"
 
       - name: Enforce the image size budget
         run: |
-          size="$(docker image inspect telegram-export:ci --format '{{.Size}}')"
+          size="$(docker image inspect t-pull:ci --format '{{.Size}}')"
           echo "Image size: ${size} bytes ($((size / 1000 / 1000)) MB)"
           if [ "$size" -ge 300000000 ]; then
             echo "::error::Image is ${size} bytes, which is at or above the 300 MB budget."

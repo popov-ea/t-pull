@@ -1,6 +1,6 @@
 # FAQ
 
-> Part of [telegram-export](../README.md). Related: [CLI](cli.md), [Formats](formats.md), [AI and RAG](ai-rag.md), [Privacy](privacy.md).
+> Part of [t-pull](../README.md). Related: [CLI](cli.md), [Formats](formats.md), [AI and RAG](ai-rag.md), [Privacy](privacy.md).
 
 ## How do I export a Telegram group chat?
 
@@ -46,11 +46,11 @@ Yes for preparing data. TOON/JSONL/Markdown chunks can be pasted or loaded into 
 
 ## Can I use Telegram messages in a RAG pipeline?
 
-Yes. Export chunked TOON/JSONL with a manifest for direct context, or export SQLite/JSONL and use `telegram-export-cli push` to Qdrant with OpenAI, Ollama or BYO embeddings. Presets can extract QA pairs, decisions or action items. See [AI, LLM and RAG workflows](ai-rag.md).
+Yes. Export chunked TOON/JSONL with a manifest for direct context, or export SQLite/JSONL and use `t-pull-cli push` to Qdrant with OpenAI, Ollama or BYO embeddings. Presets can extract QA pairs, decisions or action items. See [AI, LLM and RAG workflows](ai-rag.md).
 
 ## Can I automate Telegram exports?
 
-Yes. Use `telegram-export-cli` with named profiles, `--json-logs`, stable exit codes and `--quiet`; run it from cron, systemd, CI or Docker. Sign in once interactively, then mount or reuse the config/session. See [Profiles and automation](profiles.md) and [Docker](docker.md).
+Yes. Use `t-pull-cli` with named profiles, `--json-logs`, stable exit codes and `--quiet`; run it from cron, systemd, CI or Docker. Sign in once interactively, then mount or reuse the config/session. See [Profiles and automation](profiles.md) and [Docker](docker.md).
 
 ## Does it upload my chat data to a server?
 
@@ -58,7 +58,7 @@ Exports are written locally, and the core exporter has no telemetry or hosted se
 
 ## Where are my Telegram credentials and session stored?
 
-In `~/.config/telegram-export/` with directory mode `0700` and file mode `0600`. `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` override `credentials.json`. The session file grants account access; treat it like a password and sign out when you no longer need it. See [Privacy and data security](privacy.md).
+In `~/.config/t-pull/` with directory mode `0700` and file mode `0600`. `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` override `credentials.json`. The session file grants account access; treat it like a password and sign out when you no longer need it. See [Privacy and data security](privacy.md).
 
 ## Can I redact or anonymize sensitive data?
 

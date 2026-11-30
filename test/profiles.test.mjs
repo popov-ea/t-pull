@@ -136,7 +136,7 @@ test("a valid profiles file maps every setting and exposes the schema version", 
 });
 
 test("a missing profiles file is a distinct, clear error", async () => {
-  await withTempDir("telegram-export-profiles-missing-", async (dir) => {
+  await withTempDir("t-pull-profiles-missing-", async (dir) => {
     const path = join(dir, "does-not-exist.json");
     await assert.rejects(
       loadProfilesFile(path),
@@ -153,7 +153,7 @@ test("a missing profiles file is a distinct, clear error", async () => {
 });
 
 test("malformed JSON fails with the file path and the parse error", async () => {
-  await withTempDir("telegram-export-profiles-json-", async (dir) => {
+  await withTempDir("t-pull-profiles-json-", async (dir) => {
     const path = join(dir, "profiles.json");
     await writeFile(path, '{ "schema_version": 1, "profiles": {');
     await assert.rejects(
@@ -170,7 +170,7 @@ test("malformed JSON fails with the file path and the parse error", async () => 
 });
 
 test("loadProfilesFile reads a valid file and resolveProfile lists alternatives", async () => {
-  await withTempDir("telegram-export-profiles-load-", async (dir) => {
+  await withTempDir("t-pull-profiles-load-", async (dir) => {
     const path = join(dir, "profiles.json");
     await writeFile(
       path,
@@ -423,7 +423,7 @@ test("profile hashes are canonical across object key order and sensitive to cont
 });
 
 test("$schema and the file path do not affect the profile hash", async () => {
-  await withTempDir("telegram-export-profiles-hash-", async (dir) => {
+  await withTempDir("t-pull-profiles-hash-", async (dir) => {
     const content = {
       schema_version: 1,
       profiles: { weekly: { chat: "-1001", format: "jsonl" } },
@@ -447,7 +447,7 @@ test("$schema and the file path do not affect the profile hash", async () => {
 });
 
 test("profiles persist redaction settings through save and load", async () => {
-  await withTempDir("telegram-export-profiles-redaction-", async (dir) => {
+  await withTempDir("t-pull-profiles-redaction-", async (dir) => {
     const path = join(dir, "profiles.json");
     const file = parseProfilesFile(profilesFile({ format: "jsonl" }), path);
     const next = upsertProfile(file, "private", {
@@ -480,13 +480,13 @@ test("profiles persist redaction settings through save and load", async () => {
 });
 
 test("resolveProfilesPath honors the flag, then the environment, then the default", async () => {
-  const previous = process.env.TELEGRAM_EXPORT_PROFILES;
+  const previous = process.env.T_PULL_PROFILES;
   try {
-    delete process.env.TELEGRAM_EXPORT_PROFILES;
+    delete process.env.T_PULL_PROFILES;
     assert.equal(resolveProfilesPath(undefined, "/work"), DEFAULT_PROFILES_PATH);
-    assert.equal(DEFAULT_PROFILES_PATH.endsWith(".config/telegram-export/profiles.json"), true);
+    assert.equal(DEFAULT_PROFILES_PATH.endsWith(".config/t-pull/profiles.json"), true);
 
-    process.env.TELEGRAM_EXPORT_PROFILES = "~/custom-profiles.json";
+    process.env.T_PULL_PROFILES = "~/custom-profiles.json";
     const fromEnv = resolveProfilesPath(undefined, "/work");
     assert.ok(fromEnv.startsWith("/"));
     assert.ok(fromEnv.endsWith("/custom-profiles.json"));
@@ -496,8 +496,8 @@ test("resolveProfilesPath honors the flag, then the environment, then the defaul
       "/work/flag-profiles.json",
     );
   } finally {
-    if (previous === undefined) delete process.env.TELEGRAM_EXPORT_PROFILES;
-    else process.env.TELEGRAM_EXPORT_PROFILES = previous;
+    if (previous === undefined) delete process.env.T_PULL_PROFILES;
+    else process.env.T_PULL_PROFILES = previous;
   }
 });
 
@@ -605,7 +605,7 @@ test("upsertProfile applies the loader validation and names the exact field", ()
 });
 
 test("saveProfilesFile writes canonical JSON and loadProfilesFile round-trips it", async () => {
-  await withTempDir("telegram-export-profiles-save-", async (dir) => {
+  await withTempDir("t-pull-profiles-save-", async (dir) => {
     const path = join(dir, "nested", "profiles.json");
     const file = parseProfilesFile(
       profilesFile({
@@ -656,7 +656,7 @@ test("saveProfilesFile writes canonical JSON and loadProfilesFile round-trips it
 });
 
 test("saveProfilesFile replaces an existing file atomically and leaves no temp files", async () => {
-  await withTempDir("telegram-export-profiles-replace-", async (dir) => {
+  await withTempDir("t-pull-profiles-replace-", async (dir) => {
     const path = join(dir, "profiles.json");
     await writeFile(
       path,
@@ -679,7 +679,7 @@ test("saveProfilesFile replaces an existing file atomically and leaves no temp f
 });
 
 test("a failed save leaves the previous valid file and no temp files", async () => {
-  await withTempDir("telegram-export-profiles-failed-save-", async (dir) => {
+  await withTempDir("t-pull-profiles-failed-save-", async (dir) => {
     const path = join(dir, "profiles.json");
     const valid = parseProfilesFile(
       profilesFile({ format: "jsonl" }),
@@ -725,7 +725,7 @@ test("a failed save leaves the previous valid file and no temp files", async () 
 });
 
 test("a rename failure removes the temporary file", async () => {
-  await withTempDir("telegram-export-profiles-rename-failure-", async (dir) => {
+  await withTempDir("t-pull-profiles-rename-failure-", async (dir) => {
     const target = join(dir, "profiles.json");
     await mkdir(target);
     const file = parseProfilesFile(
@@ -920,7 +920,7 @@ test("formatter profiles map the module and options and reject incompatible sett
 });
 
 test("formatter profiles hash options canonically and never store them elsewhere", async () => {
-  await withTempDir("telegram-export-profiles-formatter-", async (dir) => {
+  await withTempDir("t-pull-profiles-formatter-", async (dir) => {
     const path = join(dir, "profiles.json");
     const first = parseProfilesFile(
       profilesFile({

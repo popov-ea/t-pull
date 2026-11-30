@@ -9,7 +9,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { Api } from "teleproto";
-import { CONFIG_DIR, expandPath } from "./config.js";
+import { CONFIG_DIR, envValue, expandPath } from "./config.js";
 import { senderDisplayName } from "./format.js";
 import type { OutputRecord, ThreadInfo } from "./types.js";
 
@@ -94,12 +94,12 @@ export function isRedactionEnabled(
   );
 }
 
-/** Explicit path > TELEGRAM_EXPORT_REDACTIONS > the default config location. */
+/** Explicit path > T_PULL_REDACTIONS > the default config location. */
 export function resolveRedactionsPath(
   explicit?: string,
   cwd: string = process.cwd(),
 ): string {
-  const fromEnv = process.env.TELEGRAM_EXPORT_REDACTIONS?.trim();
+  const fromEnv = envValue("T_PULL_REDACTIONS")?.trim();
   const requested = explicit?.trim() || fromEnv;
   return requested ? expandPath(requested, cwd) : DEFAULT_REDACTIONS_PATH;
 }

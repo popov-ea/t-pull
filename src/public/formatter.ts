@@ -2,7 +2,7 @@
  * Public formatter plugin API, version 1.
  *
  * This module is the documented contract for third-party formatters. It is
- * published as the `telegram-export/formatter` subpath and deliberately has no
+ * published as the `t-pull/formatter` subpath and deliberately has no
  * runtime dependency on the exporter internals, teleproto or mutable state:
  * everything here is data, a type, or the identity helper below.
  *

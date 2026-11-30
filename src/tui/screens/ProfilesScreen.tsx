@@ -32,13 +32,13 @@ type LoadState =
 /** Shown by ProfilesScreen and thrown by App.applyProfile as a backstop. */
 export const PLUGIN_PROFILE_TUI_NOTICE =
   "Plugin formatter profiles run local code and are CLI-only. The TUI cannot " +
-  "apply them: run telegram-export-cli export --profile <name> instead.";
+  "apply them: run t-pull-cli export --profile <name> instead.";
 
 /** Fast mode is advanced, risky and has no TUI toggle in v1. */
 export const FAST_PROFILE_TUI_NOTICE =
   "Fast mode is CLI-only: it uses an MTProto takeout session and parallel " +
   "requests, may hit account limits, and has no TUI toggle. The TUI cannot " +
-  "apply this profile: run telegram-export-cli export --profile <name> " +
+  "apply this profile: run t-pull-cli export --profile <name> " +
   "instead.";
 
 function profileMode(profile: ResolvedProfile): string {
@@ -161,7 +161,7 @@ export function ProfilesScreen({
         Export profiles
       </Text>
       <Text dimColor wrap="wrap">
-        Saved settings shared with telegram-export-cli. Applying a profile starts a
+        Saved settings shared with t-pull-cli. Applying a profile starts a
         new export with its settings.
       </Text>
 
@@ -282,7 +282,7 @@ export function ProfilesScreen({
               {current.fast ? (
                 <Text dimColor wrap="wrap">
                   Uses a takeout session and parallel requests; apply it with
-                  telegram-export-cli export --profile {current.name}.
+                  t-pull-cli export --profile {current.name}.
                 </Text>
               ) : null}
               {current.formatter ? (

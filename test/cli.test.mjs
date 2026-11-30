@@ -26,18 +26,18 @@ import { buildConversation } from "./golden-fixture.mjs";
 for (const key of [
   "TELEGRAM_API_ID",
   "TELEGRAM_API_HASH",
-  "TELEGRAM_EXPORT_PROFILES",
-  "TELEGRAM_EXPORT_FORMAT",
-  "TELEGRAM_EXPORT_THREADING",
-  "TELEGRAM_EXPORT_COMPRESSION",
-  "TELEGRAM_EXPORT_FIELDS",
-  "TELEGRAM_EXPORT_TOKENIZER",
-  "TELEGRAM_EXPORT_OUTPUT_DIR",
-  "TELEGRAM_EXPORT_REDACT",
-  "TELEGRAM_EXPORT_REDACT_IDS",
-  "TELEGRAM_EXPORT_REDACTIONS",
-  "TELEGRAM_EXPORT_FORMATTER",
-  "TELEGRAM_EXPORT_FORMATTER_OPTIONS",
+  "T_PULL_PROFILES",
+  "T_PULL_FORMAT",
+  "T_PULL_THREADING",
+  "T_PULL_COMPRESSION",
+  "T_PULL_FIELDS",
+  "T_PULL_TOKENIZER",
+  "T_PULL_OUTPUT_DIR",
+  "T_PULL_REDACT",
+  "T_PULL_REDACT_IDS",
+  "T_PULL_REDACTIONS",
+  "T_PULL_FORMATTER",
+  "T_PULL_FORMATTER_OPTIONS",
 ]) {
   delete process.env[key];
 }
@@ -165,13 +165,13 @@ async function invoke(argv, options) {
 
 async function withTempState(prefix, run) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  const previous = process.env.TELEGRAM_EXPORT_STATE_DB;
-  process.env.TELEGRAM_EXPORT_STATE_DB = join(dir, "state.sqlite");
+  const previous = process.env.T_PULL_STATE_DB;
+  process.env.T_PULL_STATE_DB = join(dir, "state.sqlite");
   try {
-    return await run({ dir, statePath: process.env.TELEGRAM_EXPORT_STATE_DB });
+    return await run({ dir, statePath: process.env.T_PULL_STATE_DB });
   } finally {
-    if (previous === undefined) delete process.env.TELEGRAM_EXPORT_STATE_DB;
-    else process.env.TELEGRAM_EXPORT_STATE_DB = previous;
+    if (previous === undefined) delete process.env.T_PULL_STATE_DB;
+    else process.env.T_PULL_STATE_DB = previous;
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -257,7 +257,7 @@ test("--help and --version exit 0 and document the CLI", async () => {
 });
 
 test("usage errors exit 2 before a service connection", async () => {
-  await withTempState("telegram-export-cli-usage-", async ({ dir }) => {
+  await withTempState("t-pull-cli-usage-", async ({ dir }) => {
     const output = join(dir, "out.jsonl");
     let created = 0;
     const service = makeService();
@@ -363,7 +363,7 @@ test("usage errors exit 2 before a service connection", async () => {
 });
 
 test("missing credentials exit 2 and an unauthenticated service exits 3", async () => {
-  await withTempState("telegram-export-cli-auth-", async ({ dir }) => {
+  await withTempState("t-pull-cli-auth-", async ({ dir }) => {
     const output = join(dir, "auth.jsonl");
     let created = 0;
 
@@ -381,7 +381,7 @@ test("missing credentials exit 2 and an unauthenticated service exits 3", async 
     assert.equal(missing.code, 2);
     assert.equal(created, 0);
     assert.match(missing.stderr, /TELEGRAM_API_ID/);
-    assert.match(missing.stderr, /telegram-export/);
+    assert.match(missing.stderr, /t-pull/);
 
     const service = makeService({ authorized: false });
     const denied = await invoke(
@@ -389,13 +389,13 @@ test("missing credentials exit 2 and an unauthenticated service exits 3", async 
       { dir, service },
     );
     assert.equal(denied.code, 3);
-    assert.match(denied.stderr, /telegram-export/);
+    assert.match(denied.stderr, /t-pull/);
     assert.equal(service.closed, true);
   });
 });
 
 test("a full JSONL export writes the golden file and reports only on stderr", async () => {
-  await withTempState("telegram-export-cli-export-", async ({ dir }) => {
+  await withTempState("t-pull-cli-export-", async ({ dir }) => {
     const output = join(dir, "chat.jsonl");
     const result = await invoke(
       [
@@ -431,7 +431,7 @@ test("a full JSONL export writes the golden file and reports only on stderr", as
 });
 
 test("unknown and ambiguous chat queries exit 2 with candidates", async () => {
-  await withTempState("telegram-export-cli-chat-", async ({ dir }) => {
+  await withTempState("t-pull-cli-chat-", async ({ dir }) => {
     const groups = [
       group({ id: "-1001", title: "Alpha", username: "alpha" }),
       group({ id: "-1002", title: "alpha", username: "beta" }),
@@ -454,7 +454,7 @@ test("unknown and ambiguous chat queries exit 2 with candidates", async () => {
 });
 
 test("an existing output requires --overwrite and is checked before connecting", async () => {
-  await withTempState("telegram-export-cli-overwrite-", async ({ dir }) => {
+  await withTempState("t-pull-cli-overwrite-", async ({ dir }) => {
     const output = join(dir, "existing.jsonl");
     await writeFile(output, "keep me\n");
 
@@ -497,7 +497,7 @@ test("an existing output requires --overwrite and is checked before connecting",
 });
 
 test("an interrupted export resumes without duplicates and completes state", async () => {
-  await withTempState("telegram-export-cli-resume-", async ({ dir }) => {
+  await withTempState("t-pull-cli-resume-", async ({ dir }) => {
     const messages = buildConversation();
     const output = join(dir, "resume.jsonl");
     const controllerRef = { current: null };
@@ -601,7 +601,7 @@ test("an interrupted export resumes without duplicates and completes state", asy
 });
 
 test("--resume with no unfinished export exits 0", async () => {
-  await withTempState("telegram-export-cli-nothing-", async ({ dir }) => {
+  await withTempState("t-pull-cli-nothing-", async ({ dir }) => {
     const output = join(dir, "nothing.jsonl");
     const result = await invoke(
       [
@@ -642,7 +642,7 @@ test("--resume with no unfinished export exits 0", async () => {
 });
 
 test("a chunked partial is not resumable and asks to delete or move it", async () => {
-  await withTempState("telegram-export-cli-chunk-partial-", async ({ dir }) => {
+  await withTempState("t-pull-cli-chunk-partial-", async ({ dir }) => {
     const output = join(dir, "chunks");
     await mkdir(`${output}.partial`, { recursive: true });
 
@@ -669,7 +669,7 @@ test("a chunked partial is not resumable and asks to delete or move it", async (
 });
 
 test("flood wait, fatal auth and generic failures have stable exit codes", async () => {
-  await withTempState("telegram-export-cli-errors-", async ({ dir }) => {
+  await withTempState("t-pull-cli-errors-", async ({ dir }) => {
     const flood = new Error("FLOOD_WAIT_17");
     flood.errorMessage = "FLOOD_WAIT_17";
     const floodOut = join(dir, "flood.jsonl");
@@ -715,7 +715,7 @@ test("flood wait, fatal auth and generic failures have stable exit codes", async
 });
 
 test("--json-logs keeps stderr machine-readable and prints one stdout summary", async () => {
-  await withTempState("telegram-export-cli-json-", async ({ dir }) => {
+  await withTempState("t-pull-cli-json-", async ({ dir }) => {
     const output = join(dir, "json-logs.jsonl");
     const result = await invoke(
       [
@@ -786,7 +786,7 @@ test("--json-logs keeps stderr machine-readable and prints one stdout summary", 
 });
 
 test("list-chats --json prints plain group objects and exits 0", async () => {
-  await withTempState("telegram-export-cli-list-", async ({ dir }) => {
+  await withTempState("t-pull-cli-list-", async ({ dir }) => {
     const groups = [
       group({ archived: true }),
       group({
@@ -842,9 +842,9 @@ test("list-chats --json prints plain group objects and exits 0", async () => {
 });
 
 test("environment defaults are applied and invalid values name the variable", async () => {
-  await withTempState("telegram-export-cli-env-", async ({ dir }) => {
+  await withTempState("t-pull-cli-env-", async ({ dir }) => {
     const output = join(dir, "env.jsonl");
-    process.env.TELEGRAM_EXPORT_FORMAT = "jsonl";
+    process.env.T_PULL_FORMAT = "jsonl";
     try {
       const result = await invoke(
         ["export", "--chat", "-1001", "--output", output],
@@ -855,10 +855,10 @@ test("environment defaults are applied and invalid values name the variable", as
       assert.ok(content.startsWith("{"));
       assert.doesNotThrow(() => JSON.parse(content.split("\n")[0]));
     } finally {
-      delete process.env.TELEGRAM_EXPORT_FORMAT;
+      delete process.env.T_PULL_FORMAT;
     }
 
-    process.env.TELEGRAM_EXPORT_FORMAT = "xml";
+    process.env.T_PULL_FORMAT = "xml";
     let created = 0;
     try {
       const result = await invoke(
@@ -873,15 +873,51 @@ test("environment defaults are applied and invalid values name the variable", as
       );
       assert.equal(result.code, 2);
       assert.equal(created, 0);
-      assert.match(result.stderr, /TELEGRAM_EXPORT_FORMAT/);
+      assert.match(result.stderr, /T_PULL_FORMAT/);
+    } finally {
+      delete process.env.T_PULL_FORMAT;
+    }
+  });
+});
+
+test("legacy TELEGRAM_EXPORT_* defaults are accepted and T_PULL_* wins", async () => {
+  await withTempState("t-pull-cli-legacy-env-", async ({ dir }) => {
+    const legacyOutput = join(dir, "legacy.jsonl");
+    process.env.TELEGRAM_EXPORT_FORMAT = "jsonl";
+    try {
+      const result = await invoke(
+        ["export", "--chat", "-1001", "--output", legacyOutput],
+        { dir, service: makeService() },
+      );
+      assert.equal(result.code, 0);
+      const content = await readFile(legacyOutput, "utf8");
+      assert.ok(content.startsWith("{"));
+      assert.doesNotThrow(() => JSON.parse(content.split("\n")[0]));
     } finally {
       delete process.env.TELEGRAM_EXPORT_FORMAT;
+    }
+
+    const currentOutput = join(dir, "current.toon");
+    process.env.TELEGRAM_EXPORT_FORMAT = "jsonl";
+    process.env.T_PULL_FORMAT = "toon";
+    try {
+      const result = await invoke(
+        ["export", "--chat", "-1001", "--output", currentOutput],
+        { dir, service: makeService() },
+      );
+      assert.equal(result.code, 0);
+      const content = await readFile(currentOutput, "utf8");
+      assert.ok(!content.startsWith("{"));
+      assert.match(content, /^meta:/m);
+    } finally {
+      delete process.env.TELEGRAM_EXPORT_FORMAT;
+      delete process.env.T_PULL_FORMAT;
     }
   });
 });
 
 test("--profile supplies chat/output and records provenance without touching data", async () => {
-  await withTempState("telegram-export-cli-profile-", async ({ dir, statePath }) => {
+  await withTempState("t-pull-cli-profile-", async ({ dir, statePath }) => {
     const profilePath = await writeProfilesFile(dir, {
       weekly: {
         chat: "-1001",
@@ -931,7 +967,7 @@ test("--profile supplies chat/output and records provenance without touching dat
 });
 
 test("flags override profile values and environment overrides the profile", async () => {
-  await withTempState("telegram-export-cli-profile-precedence-", async ({ dir }) => {
+  await withTempState("t-pull-cli-profile-precedence-", async ({ dir }) => {
     const profilePath = await writeProfilesFile(dir, {
       weekly: {
         chat: "missing-chat",
@@ -964,7 +1000,7 @@ test("flags override profile values and environment overrides the profile", asyn
     await assert.rejects(readFile(join(dir, "profile.jsonl")));
 
     const envOutput = join(dir, "env-over-profile.jsonl");
-    process.env.TELEGRAM_EXPORT_FORMAT = "jsonl";
+    process.env.T_PULL_FORMAT = "jsonl";
     try {
       const fromEnv = await invoke(
         [
@@ -983,13 +1019,13 @@ test("flags override profile values and environment overrides the profile", asyn
       assert.equal(fromEnv.code, 0);
       assert.ok((await readFile(envOutput, "utf8")).startsWith("{"));
     } finally {
-      delete process.env.TELEGRAM_EXPORT_FORMAT;
+      delete process.env.T_PULL_FORMAT;
     }
   });
 });
 
 test("profile overwrite, quiet, json_logs and --no-chunk defaults work", async () => {
-  await withTempState("telegram-export-cli-profile-defaults-", async ({ dir }) => {
+  await withTempState("t-pull-cli-profile-defaults-", async ({ dir }) => {
     const overwriteOutput = join(dir, "overwrite.jsonl");
     await writeFile(overwriteOutput, "keep me\n");
     const overwritePath = await writeProfilesFile(dir, {
@@ -1066,7 +1102,7 @@ test("profile overwrite, quiet, json_logs and --no-chunk defaults work", async (
 });
 
 test("profile errors exit 2 before connecting to Telegram", async () => {
-  await withTempState("telegram-export-cli-profile-errors-", async ({ dir }) => {
+  await withTempState("t-pull-cli-profile-errors-", async ({ dir }) => {
     const validPath = await writeProfilesFile(dir, {
       known: { chat: "-1001", format: "jsonl" },
       "settings-only": { format: "jsonl" },
@@ -1128,7 +1164,7 @@ test("profile errors exit 2 before connecting to Telegram", async () => {
 });
 
 test("list-profiles prints JSON or a human table and tolerates a missing file", async () => {
-  await withTempState("telegram-export-cli-profiles-list-", async ({ dir }) => {
+  await withTempState("t-pull-cli-profiles-list-", async ({ dir }) => {
     const profilePath = await writeProfilesFile(dir, {
       beta: { chat: "@beta", format: "markdown", resume: true },
       alpha: {
@@ -1171,13 +1207,13 @@ test("list-profiles prints JSON or a human table and tolerates a missing file", 
     assert.match(human.stderr, /incremental/);
     assert.match(human.stderr, /resume/);
 
-    process.env.TELEGRAM_EXPORT_PROFILES = profilePath;
+    process.env.T_PULL_PROFILES = profilePath;
     try {
       const fromEnv = await invoke(["list-profiles", "--json"], { dir });
       assert.equal(fromEnv.code, 0);
       assert.equal(JSON.parse(fromEnv.stdout).length, 2);
     } finally {
-      delete process.env.TELEGRAM_EXPORT_PROFILES;
+      delete process.env.T_PULL_PROFILES;
     }
 
     const missing = await invoke(
@@ -1212,7 +1248,7 @@ test("list-profiles prints JSON or a human table and tolerates a missing file", 
 });
 
 test("profile.incremental drives an incremental run", async () => {
-  await withTempState("telegram-export-cli-profile-incremental-", async ({ dir }) => {
+  await withTempState("t-pull-cli-profile-incremental-", async ({ dir }) => {
     const messages = buildConversation();
     const output = join(dir, "incremental.jsonl");
     const first = await invoke(
@@ -1270,7 +1306,7 @@ test("profile.incremental drives an incremental run", async () => {
 });
 
 test("profile.resume continues an interrupted export", async () => {
-  await withTempState("telegram-export-cli-profile-resume-", async ({ dir }) => {
+  await withTempState("t-pull-cli-profile-resume-", async ({ dir }) => {
     const messages = buildConversation();
     const output = join(dir, "resume-profile.jsonl");
     const controllerRef = { current: null };

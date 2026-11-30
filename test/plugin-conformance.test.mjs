@@ -1,6 +1,6 @@
 // Conformance and documentation suite for the public formatter plugin API.
 //
-// These tests exercise the documented `telegram-export/formatter` contract end
+// These tests exercise the documented `t-pull/formatter` contract end
 // to end: the loader, the adapter, the CLI/profile flow, state/sidecar
 // provenance, redaction/media fields and the failure paths. They also pin the
 // non-plugin formats: a run without a plugin must stay byte-identical.
@@ -45,22 +45,22 @@ import {
 for (const key of [
   "TELEGRAM_API_ID",
   "TELEGRAM_API_HASH",
-  "TELEGRAM_EXPORT_PROFILES",
-  "TELEGRAM_EXPORT_FORMAT",
-  "TELEGRAM_EXPORT_THREADING",
-  "TELEGRAM_EXPORT_COMPRESSION",
-  "TELEGRAM_EXPORT_FIELDS",
-  "TELEGRAM_EXPORT_TOKENIZER",
-  "TELEGRAM_EXPORT_OUTPUT_DIR",
-  "TELEGRAM_EXPORT_REDACT",
-  "TELEGRAM_EXPORT_REDACT_IDS",
-  "TELEGRAM_EXPORT_REDACTIONS",
-  "TELEGRAM_EXPORT_MEDIA",
-  "TELEGRAM_EXPORT_MEDIA_TYPES",
-  "TELEGRAM_EXPORT_MEDIA_MAX_SIZE",
-  "TELEGRAM_EXPORT_MEDIA_DIR",
-  "TELEGRAM_EXPORT_FORMATTER",
-  "TELEGRAM_EXPORT_FORMATTER_OPTIONS",
+  "T_PULL_PROFILES",
+  "T_PULL_FORMAT",
+  "T_PULL_THREADING",
+  "T_PULL_COMPRESSION",
+  "T_PULL_FIELDS",
+  "T_PULL_TOKENIZER",
+  "T_PULL_OUTPUT_DIR",
+  "T_PULL_REDACT",
+  "T_PULL_REDACT_IDS",
+  "T_PULL_REDACTIONS",
+  "T_PULL_MEDIA",
+  "T_PULL_MEDIA_TYPES",
+  "T_PULL_MEDIA_MAX_SIZE",
+  "T_PULL_MEDIA_DIR",
+  "T_PULL_FORMATTER",
+  "T_PULL_FORMATTER_OPTIONS",
 ]) {
   delete process.env[key];
 }
@@ -154,19 +154,19 @@ async function invoke(argv, { dir, service, stdout, stderr }) {
 
 async function withTempDir(prefix, run) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  const previous = process.env.TELEGRAM_EXPORT_STATE_DB;
-  process.env.TELEGRAM_EXPORT_STATE_DB = join(dir, "state.sqlite");
+  const previous = process.env.T_PULL_STATE_DB;
+  process.env.T_PULL_STATE_DB = join(dir, "state.sqlite");
   try {
     return await run(dir);
   } finally {
-    if (previous === undefined) delete process.env.TELEGRAM_EXPORT_STATE_DB;
-    else process.env.TELEGRAM_EXPORT_STATE_DB = previous;
+    if (previous === undefined) delete process.env.T_PULL_STATE_DB;
+    else process.env.T_PULL_STATE_DB = previous;
     await rm(dir, { recursive: true, force: true });
   }
 }
 
 async function readStateRow() {
-  const db = new Database(process.env.TELEGRAM_EXPORT_STATE_DB, {
+  const db = new Database(process.env.T_PULL_STATE_DB, {
     readonly: true,
   });
   try {
@@ -216,7 +216,7 @@ test("the public formatter module is independent and the synthetic format is CLI
   assert.match(moduleText, /FORMATTER_API_VERSION = 1/);
 
   // The package exports map exposes the documented subpath.
-  const subpath = await import("telegram-export/formatter");
+  const subpath = await import("t-pull/formatter");
   assert.equal(subpath.FORMATTER_API_VERSION, 1);
   assert.equal(typeof subpath.defineFormatter, "function");
 
@@ -232,7 +232,7 @@ test("the public formatter module is independent and the synthetic format is CLI
 });
 
 test("the CSV example loads through loadFormatterPlugin and writes header, rows and escaping", async () => {
-  await withTempDir("telegram-export-plugin-csv-", async (dir) => {
+  await withTempDir("t-pull-plugin-csv-", async (dir) => {
     const { outcome, output } = await runCsvExport(dir, {
       options: {
         columns: [
@@ -271,7 +271,7 @@ test("the CSV example loads through loadFormatterPlugin and writes header, rows 
 });
 
 test("the CLI runs the CSV example and the human summary mentions the plugin", async () => {
-  await withTempDir("telegram-export-plugin-cli-csv-", async (dir) => {
+  await withTempDir("t-pull-plugin-cli-csv-", async (dir) => {
     const service = makeCliService();
     const output = join(dir, "cli.csv");
     const result = await invoke(
@@ -314,7 +314,7 @@ test("the CLI runs the CSV example and the human summary mentions the plugin", a
 // ---------------------------------------------------------------------------
 
 test("profile formatter runs store only hashes and never log the options", async () => {
-  await withTempDir("telegram-export-plugin-profile-", async (dir) => {
+  await withTempDir("t-pull-plugin-profile-", async (dir) => {
     const secret = "SUPER-SECRET-OPTION-VALUE";
     const options = { separator: "\t", secret };
     const output = join(dir, "profile.csv");
@@ -391,7 +391,7 @@ test("profile formatter runs store only hashes and never log the options", async
 
     // Options may contain API keys: neither the summary, logs, sidecar nor the
     // state database may contain the raw value.
-    const stateBytes = await readFile(process.env.TELEGRAM_EXPORT_STATE_DB);
+    const stateBytes = await readFile(process.env.T_PULL_STATE_DB);
     for (const text of [
       result.stdout,
       result.stderr,
@@ -407,7 +407,7 @@ test("profile formatter runs store only hashes and never log the options", async
 });
 
 test("list-profiles shows the formatter module but never its options", async () => {
-  await withTempDir("telegram-export-plugin-list-", async (dir) => {
+  await withTempDir("t-pull-plugin-list-", async (dir) => {
     await writeFile(
       join(dir, "profiles.json"),
       `${JSON.stringify({
@@ -472,7 +472,7 @@ function mediaMessage(id, text) {
 }
 
 test("plugins receive redacted text, redacted sender ids and media fields", async () => {
-  await withTempDir("telegram-export-plugin-redaction-media-", async (dir) => {
+  await withTempDir("t-pull-plugin-redaction-media-", async (dir) => {
     const loaded = await loadFormatterPlugin({
       module: CSV_MODULE,
       options: {
@@ -564,13 +564,13 @@ test("plugins receive redacted text, redacted sender ids and media fields", asyn
 });
 
 test("formatter environment variables are used and --restart discards a partial", async () => {
-  await withTempDir("telegram-export-plugin-env-", async (dir) => {
+  await withTempDir("t-pull-plugin-env-", async (dir) => {
     const output = join(dir, "env.csv");
     await writeFile(`${output}.partial`, "stale partial");
-    const previousModule = process.env.TELEGRAM_EXPORT_FORMATTER;
-    const previousOptions = process.env.TELEGRAM_EXPORT_FORMATTER_OPTIONS;
-    process.env.TELEGRAM_EXPORT_FORMATTER = CSV_MODULE;
-    process.env.TELEGRAM_EXPORT_FORMATTER_OPTIONS =
+    const previousModule = process.env.T_PULL_FORMATTER;
+    const previousOptions = process.env.T_PULL_FORMATTER_OPTIONS;
+    process.env.T_PULL_FORMATTER = CSV_MODULE;
+    process.env.T_PULL_FORMATTER_OPTIONS =
       '{"columns":["id","text"]}';
     try {
       const result = await invoke(
@@ -589,12 +589,12 @@ test("formatter environment variables are used and --restart discards a partial"
       assert.match(content, /^id,text\n/);
       assert.doesNotMatch(content, /stale partial/);
     } finally {
-      if (previousModule === undefined) delete process.env.TELEGRAM_EXPORT_FORMATTER;
-      else process.env.TELEGRAM_EXPORT_FORMATTER = previousModule;
+      if (previousModule === undefined) delete process.env.T_PULL_FORMATTER;
+      else process.env.T_PULL_FORMATTER = previousModule;
       if (previousOptions === undefined) {
-        delete process.env.TELEGRAM_EXPORT_FORMATTER_OPTIONS;
+        delete process.env.T_PULL_FORMATTER_OPTIONS;
       } else {
-        process.env.TELEGRAM_EXPORT_FORMATTER_OPTIONS = previousOptions;
+        process.env.T_PULL_FORMATTER_OPTIONS = previousOptions;
       }
     }
   });
@@ -605,7 +605,7 @@ test("formatter environment variables are used and --restart discards a partial"
 // ---------------------------------------------------------------------------
 
 test("apiVersion mismatch, missing name and missing create fail clearly", async () => {
-  await withTempDir("telegram-export-plugin-shape-", async (dir) => {
+  await withTempDir("t-pull-plugin-shape-", async (dir) => {
     await writeFile(
       join(dir, "v2.mjs"),
       "export const apiVersion = 2;\nexport const name = 'future';\nexport function create() { return {}; }\n",
@@ -660,7 +660,7 @@ test("apiVersion mismatch, missing name and missing create fail clearly", async 
 });
 
 test("invalid formatter options JSON and invalid plugin shapes exit 2 before connecting", async () => {
-  await withTempDir("telegram-export-plugin-cli-errors-", async (dir) => {
+  await withTempDir("t-pull-plugin-cli-errors-", async (dir) => {
     const service = makeCliService();
     const badJson = await invoke(
       [
@@ -705,7 +705,7 @@ test("invalid formatter options JSON and invalid plugin shapes exit 2 before con
 });
 
 test("plugin guards reject presets, formats, zstd, chunking, resume and incremental before connecting", async () => {
-  await withTempDir("telegram-export-plugin-guards-", async (dir) => {
+  await withTempDir("t-pull-plugin-guards-", async (dir) => {
     const base = [
       "export",
       "--chat",
@@ -749,7 +749,7 @@ test("plugin guards reject presets, formats, zstd, chunking, resume and incremen
 });
 
 test("a plugin failure is generic, keeps the partial and does not echo options or text", async () => {
-  await withTempDir("telegram-export-plugin-runtime-", async (dir) => {
+  await withTempDir("t-pull-plugin-runtime-", async (dir) => {
     const secret = "PLUGIN-OPTION-SECRET";
     await writeFile(
       join(dir, "boom.mjs"),
@@ -800,7 +800,7 @@ test("a plugin failure is generic, keeps the partial and does not echo options o
 });
 
 test("a plugin create() failure also fails after start and keeps the partial", async () => {
-  await withTempDir("telegram-export-plugin-create-failure-", async (dir) => {
+  await withTempDir("t-pull-plugin-create-failure-", async (dir) => {
     await writeFile(
       join(dir, "init-boom.mjs"),
       [
@@ -840,7 +840,7 @@ test("a plugin create() failure also fails after start and keeps the partial", a
 });
 
 test("runExport rejects a loaded plugin that does not match the settings", async () => {
-  await withTempDir("telegram-export-plugin-mismatch-", async (dir) => {
+  await withTempDir("t-pull-plugin-mismatch-", async (dir) => {
     const loaded = await loadFormatterPlugin({ module: CSV_MODULE });
     const output = join(dir, "out.csv");
     await assert.rejects(
@@ -874,7 +874,7 @@ test("non-plugin golden output is unchanged", async () => {
   const goldenCase = GOLDEN_CASES.find((item) => item.name === "jsonl-flat");
   assert.ok(goldenCase);
 
-  const previous = process.env.TELEGRAM_EXPORT_STATE_DB;
+  const previous = process.env.T_PULL_STATE_DB;
   try {
     const { output } = await runGoldenCase(goldenCase);
     const actual = await readFile(output, "utf8");
@@ -884,7 +884,7 @@ test("non-plugin golden output is unchanged", async () => {
     );
     assert.equal(actual, golden);
   } finally {
-    if (previous === undefined) delete process.env.TELEGRAM_EXPORT_STATE_DB;
-    else process.env.TELEGRAM_EXPORT_STATE_DB = previous;
+    if (previous === undefined) delete process.env.T_PULL_STATE_DB;
+    else process.env.T_PULL_STATE_DB = previous;
   }
 });

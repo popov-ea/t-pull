@@ -10,8 +10,8 @@ import { createTokenCounter } from "../dist/core/tokenizer.js";
 import { ALL_FIELDS } from "../dist/core/types.js";
 
 // Keep the central state database out of the developer's home directory.
-const STATE_DIR = await mkdtemp(join(tmpdir(), "telegram-export-state-"));
-process.env.TELEGRAM_EXPORT_STATE_DB = join(STATE_DIR, "state.sqlite");
+const STATE_DIR = await mkdtemp(join(tmpdir(), "t-pull-state-"));
+process.env.T_PULL_STATE_DB = join(STATE_DIR, "state.sqlite");
 test.after(async () => {
   await rm(STATE_DIR, { recursive: true, force: true });
 });
@@ -36,7 +36,7 @@ test("token profiles report the expected tokenizer and accuracy", async () => {
 });
 
 test("chunked TOON export writes a manifest with overlap and valid chunks", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "telegram-export-test-"));
+  const dir = await mkdtemp(join(tmpdir(), "t-pull-test-"));
   const user = new Api.User({ id: 1001, firstName: "Alex" });
   const messages = Array.from({ length: 6 }, (_, index) => {
     const message = new Api.Message({

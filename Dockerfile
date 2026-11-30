@@ -24,6 +24,7 @@ COPY src ./src
 RUN npm ci \
  && test -f dist/headless.js \
  && test -f dist/cli.js \
+ && test -f dist/mcp.js \
  && npm prune --omit=dev \
  && find node_modules -type f -name '*.map' -delete \
  && find node_modules -type f -name '*.md' \
@@ -36,9 +37,9 @@ RUN npm ci \
 # Runtime stage.
 FROM node:20-bookworm-slim AS runtime
 
-LABEL org.opencontainers.image.title="telegram-export" \
+LABEL org.opencontainers.image.title="t-pull" \
       org.opencontainers.image.description="Telegram group exporter with a headless CLI" \
-      org.opencontainers.image.source="https://github.com/popov-ea/telegram-export"
+      org.opencontainers.image.source="https://github.com/popov-ea/t-pull"
 
 # Non-root account. The fixed UID/GID makes bind-mount ownership predictable
 # and lets named volumes inherit writable ownership from the image.
@@ -46,7 +47,7 @@ RUN groupadd --gid 10001 telegram \
  && useradd --uid 10001 --gid 10001 --home-dir /home/telegram \
       --shell /usr/sbin/nologin --create-home telegram \
  && install -d -o 10001 -g 10001 -m 0755 /data \
- && install -d -o 10001 -g 10001 -m 0700 /home/telegram/.config/telegram-export
+ && install -d -o 10001 -g 10001 -m 0700 /home/telegram/.config/t-pull
 
 WORKDIR /app
 
@@ -57,16 +58,17 @@ COPY --chown=10001:10001 LICENSE ./LICENSE
 COPY --from=builder --chown=10001:10001 /app/node_modules ./node_modules
 COPY --from=builder --chown=10001:10001 /app/dist ./dist
 
-RUN chmod 0755 /app/dist/headless.js \
- && ln -s /app/dist/headless.js /usr/local/bin/telegram-export-cli
+RUN chmod 0755 /app/dist/headless.js /app/dist/mcp.js \
+ && ln -s /app/dist/headless.js /usr/local/bin/t-pull-cli \
+ && ln -s /app/dist/mcp.js /usr/local/bin/t-pull-mcp
 
 ENV NODE_ENV=production \
     HOME=/home/telegram \
-    TELEGRAM_EXPORT_STATE_DB=/home/telegram/.config/telegram-export/state.sqlite
+    T_PULL_STATE_DB=/home/telegram/.config/t-pull/state.sqlite
 
 WORKDIR /data
 USER 10001:10001
-VOLUME ["/data", "/home/telegram/.config/telegram-export"]
+VOLUME ["/data", "/home/telegram/.config/t-pull"]
 
 # Offline check only: --version reads package.json and makes no network calls.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \

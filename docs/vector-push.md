@@ -1,13 +1,13 @@
 # Vector push to Qdrant
 
-> Part of [telegram-export](../README.md). Related: [AI and RAG workflows](ai-rag.md), [Formats](formats.md), [Privacy](privacy.md), [Headless CLI](cli.md).
+> Part of [t-pull](../README.md). Related: [AI and RAG workflows](ai-rag.md), [Formats](formats.md), [Privacy](privacy.md), [Headless CLI](cli.md).
 
 `push` turns an existing export into Qdrant points. It never reads Telegram, never opens the Telegram session or the state database, and is never part of the TUI export flow. No Telegram credentials are required.
 
 ```bash
-telegram-export-cli push --input ./release.jsonl --collection release --embeddings openai
-telegram-export-cli push --input ./release.sqlite --collection release --embeddings ollama
-telegram-export-cli push --input ./release.jsonl --collection release \
+t-pull-cli push --input ./release.jsonl --collection release --embeddings openai
+t-pull-cli push --input ./release.sqlite --collection release --embeddings ollama
+t-pull-cli push --input ./release.jsonl --collection release \
   --embeddings none --embeddings-file ./vectors.jsonl --chat-id -1001234567890
 ```
 

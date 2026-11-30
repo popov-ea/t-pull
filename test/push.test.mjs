@@ -18,8 +18,8 @@ import { QdrantClient } from "../dist/push/qdrant.js";
 for (const key of [
   "TELEGRAM_API_ID",
   "TELEGRAM_API_HASH",
-  "TELEGRAM_EXPORT_STATE_DB",
-  "TELEGRAM_EXPORT_PROFILES",
+  "T_PULL_STATE_DB",
+  "T_PULL_PROFILES",
   "QDRANT_URL",
   "QDRANT_API_KEY",
   "OPENAI_API_KEY",
@@ -342,7 +342,7 @@ test("push JSONL with a sidecar is idempotent and uses deterministic points", as
   const qdrant = await startQdrant();
   const openai = await startEmbeddingServer();
   try {
-    await withTempDir("telegram-export-push-", async (dir) => {
+    await withTempDir("t-pull-push-", async (dir) => {
       const input = join(dir, "chat.jsonl");
       await writeJsonl(input, baseMessages);
       await writeSidecar(input, {
@@ -473,7 +473,7 @@ test("JSONL without a sidecar needs --chat-id; overrides work", async () => {
   const qdrant = await startQdrant();
   const openai = await startEmbeddingServer();
   try {
-    await withTempDir("telegram-export-push-", async (dir) => {
+    await withTempDir("t-pull-push-", async (dir) => {
       const input = join(dir, "raw.jsonl");
       await writeJsonl(input, baseMessages.slice(0, 2));
       const argv = [
@@ -519,7 +519,7 @@ test("SQLite input reads messages and export_meta; empty text is skipped", async
   const qdrant = await startQdrant();
   const ollama = await startEmbeddingServer({ provider: "ollama", dimensions: 3 });
   try {
-    await withTempDir("telegram-export-push-", async (dir) => {
+    await withTempDir("t-pull-push-", async (dir) => {
       const input = join(dir, "chat.sqlite");
       const db = new Database(input);
       db.exec(`
@@ -625,7 +625,7 @@ test("SQLite input reads messages and export_meta; empty text is skipped", async
 });
 
 test("SQLite without populated message ids fails with a re-export hint", async () => {
-  await withTempDir("telegram-export-push-", async (dir) => {
+  await withTempDir("t-pull-push-", async (dir) => {
     const input = join(dir, "no-ids.sqlite");
     const db = new Database(input);
     db.exec(`
@@ -655,7 +655,7 @@ test("SQLite without populated message ids fails with a re-export hint", async (
     assert.match(result.stderr, /Message ID/i);
   });
 
-  await withTempDir("telegram-export-push-", async (dir) => {
+  await withTempDir("t-pull-push-", async (dir) => {
     const input = join(dir, "missing-column.sqlite");
     const db = new Database(input);
     db.exec(`
@@ -685,7 +685,7 @@ test("SQLite without populated message ids fails with a re-export hint", async (
 test("preset datasets, chunk folders, TOON and zstd inputs are rejected", async () => {
   const qdrant = await startQdrant();
   try {
-    await withTempDir("telegram-export-push-", async (dir) => {
+    await withTempDir("t-pull-push-", async (dir) => {
       const env = { OPENAI_API_KEY: "sk-test" };
       const base = [
         "--collection",
@@ -742,7 +742,7 @@ test("JSONL ids, empty text and --limit are handled before any request", async (
   const qdrant = await startQdrant();
   const openai = await startEmbeddingServer();
   try {
-    await withTempDir("telegram-export-push-", async (dir) => {
+    await withTempDir("t-pull-push-", async (dir) => {
       const input = join(dir, "limited.jsonl");
       await writeJsonl(input, [
         { id: 1, text: " " },
@@ -808,7 +808,7 @@ test("media metadata is copied into the payload and files are not opened", async
   const qdrant = await startQdrant();
   const openai = await startEmbeddingServer();
   try {
-    await withTempDir("telegram-export-push-", async (dir) => {
+    await withTempDir("t-pull-push-", async (dir) => {
       const input = join(dir, "media.jsonl");
       await writeJsonl(input, [
         {
@@ -874,7 +874,7 @@ test("collection size mismatch exits 2; --recreate rebuilds the collection", asy
   const qdrant = await startQdrant();
   const openai = await startEmbeddingServer({ dimensions: 4 });
   try {
-    await withTempDir("telegram-export-push-", async (dir) => {
+    await withTempDir("t-pull-push-", async (dir) => {
       const input = join(dir, "chat.jsonl");
       await writeJsonl(input, baseMessages.slice(0, 2));
       await writeSidecar(input, { chat_id: "-1001" });
@@ -935,7 +935,7 @@ test("an existing collection with a different provider dimension exits 2", async
   const qdrant = await startQdrant();
   const openai = await startEmbeddingServer({ dimensions: 4 });
   try {
-    await withTempDir("telegram-export-push-", async (dir) => {
+    await withTempDir("t-pull-push-", async (dir) => {
       const input = join(dir, "chat.jsonl");
       await writeJsonl(input, [{ id: 1, text: "one" }]);
       await writeSidecar(input, { chat_id: "-1" });
@@ -968,7 +968,7 @@ test("an existing collection with a different provider dimension exits 2", async
 test("BYO embeddings are keyed by message id and validated", async () => {
   const qdrant = await startQdrant();
   try {
-    await withTempDir("telegram-export-push-", async (dir) => {
+    await withTempDir("t-pull-push-", async (dir) => {
       const input = join(dir, "chat.jsonl");
       await writeJsonl(input, [
         { id: 1, text: "same text" },
@@ -1020,7 +1020,7 @@ test("BYO embeddings are keyed by message id and validated", async () => {
 test("BYO missing vectors fail as embedding errors after processing starts", async () => {
   const qdrant = await startQdrant();
   try {
-    await withTempDir("telegram-export-push-", async (dir) => {
+    await withTempDir("t-pull-push-", async (dir) => {
       const input = join(dir, "chat.jsonl");
       await writeJsonl(input, [
         { id: 1, text: "one" },
@@ -1054,7 +1054,7 @@ test("BYO missing vectors fail as embedding errors after processing starts", asy
       assert.equal(qdrant.stats.upserted, 0);
     });
 
-    await withTempDir("telegram-export-push-", async (dir) => {
+    await withTempDir("t-pull-push-", async (dir) => {
       const input = join(dir, "chat.jsonl");
       await writeJsonl(input, [{ id: 1, text: "one" }]);
       await writeSidecar(input, { chat_id: "-1" });
@@ -1162,7 +1162,7 @@ test("Ollama request shape and optional API key", async () => {
 });
 
 test("missing OpenAI key exits 2 before reading the input", async () => {
-  await withTempDir("telegram-export-push-", async (dir) => {
+  await withTempDir("t-pull-push-", async (dir) => {
     const result = await invokePush(
       [
         "--input",
@@ -1186,7 +1186,7 @@ test("provider and Qdrant failures never leak keys or message text", async () =>
   const openai = await startEmbeddingServer({ failures: [401] });
   const providerQdrant = await startQdrant();
   try {
-    await withTempDir("telegram-export-push-", async (dir) => {
+    await withTempDir("t-pull-push-", async (dir) => {
       const input = join(dir, "chat.jsonl");
       await writeJsonl(input, [
         { id: 1, text: "TOP_SECRET_MESSAGE_TEXT" },
@@ -1220,7 +1220,7 @@ test("provider and Qdrant failures never leak keys or message text", async () =>
 
   const qdrant = await startQdrant({ failStatus: 401 });
   try {
-    await withTempDir("telegram-export-push-", async (dir) => {
+    await withTempDir("t-pull-push-", async (dir) => {
       const input = join(dir, "chat.jsonl");
       await writeJsonl(input, [{ id: 1, text: "SECRET_TEXT" }]);
       await writeSidecar(input, { chat_id: "-1" });
@@ -1361,7 +1361,7 @@ test("push does not create a Telegram service or require credentials", async () 
   const qdrant = await startQdrant();
   const openai = await startEmbeddingServer({ failures: [401] });
   try {
-    await withTempDir("telegram-export-push-", async (dir) => {
+    await withTempDir("t-pull-push-", async (dir) => {
       const input = join(dir, "chat.jsonl");
       await writeJsonl(input, [{ id: 1, text: "one" }]);
       await writeSidecar(input, { chat_id: "-1" });
@@ -1407,7 +1407,7 @@ test("nothing to push exits 0 without touching Qdrant or the provider", async ()
   const qdrant = await startQdrant();
   const openai = await startEmbeddingServer();
   try {
-    await withTempDir("telegram-export-push-", async (dir) => {
+    await withTempDir("t-pull-push-", async (dir) => {
       const input = join(dir, "empty.jsonl");
       await writeJsonl(input, [{ id: 1, text: "   " }]);
       await writeSidecar(input, { chat_id: "-1" });
@@ -1444,7 +1444,7 @@ test("nothing to push exits 0 without touching Qdrant or the provider", async ()
 });
 
 test("BYO loader rejects malformed and duplicate entries before reading input", async () => {
-  await withTempDir("telegram-export-push-", async (dir) => {
+  await withTempDir("t-pull-push-", async (dir) => {
     const file = join(dir, "vectors.jsonl");
     await writeFile(file, `${JSON.stringify({ message_id: 1, vector: [1, 2] })}\n`);
     const loaded = await loadByoEmbeddings(file);

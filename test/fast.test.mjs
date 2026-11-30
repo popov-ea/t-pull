@@ -22,26 +22,26 @@ import { ProfilesScreen } from "../dist/tui/screens/ProfilesScreen.js";
 for (const key of [
   "TELEGRAM_API_ID",
   "TELEGRAM_API_HASH",
-  "TELEGRAM_EXPORT_STATE_DB",
-  "TELEGRAM_EXPORT_PROFILES",
-  "TELEGRAM_EXPORT_FORMAT",
-  "TELEGRAM_EXPORT_THREADING",
-  "TELEGRAM_EXPORT_COMPRESSION",
-  "TELEGRAM_EXPORT_FIELDS",
-  "TELEGRAM_EXPORT_TOKENIZER",
-  "TELEGRAM_EXPORT_OUTPUT_DIR",
-  "TELEGRAM_EXPORT_REDACT",
-  "TELEGRAM_EXPORT_REDACT_IDS",
-  "TELEGRAM_EXPORT_REDACTIONS",
-  "TELEGRAM_EXPORT_MEDIA",
-  "TELEGRAM_EXPORT_MEDIA_TYPES",
-  "TELEGRAM_EXPORT_MEDIA_MAX_SIZE",
-  "TELEGRAM_EXPORT_MEDIA_DIR",
-  "TELEGRAM_EXPORT_PRESET",
-  "TELEGRAM_EXPORT_PRESET_RULES",
-  "TELEGRAM_EXPORT_FORMATTER",
-  "TELEGRAM_EXPORT_FORMATTER_OPTIONS",
-  "TELEGRAM_EXPORT_FAST",
+  "T_PULL_STATE_DB",
+  "T_PULL_PROFILES",
+  "T_PULL_FORMAT",
+  "T_PULL_THREADING",
+  "T_PULL_COMPRESSION",
+  "T_PULL_FIELDS",
+  "T_PULL_TOKENIZER",
+  "T_PULL_OUTPUT_DIR",
+  "T_PULL_REDACT",
+  "T_PULL_REDACT_IDS",
+  "T_PULL_REDACTIONS",
+  "T_PULL_MEDIA",
+  "T_PULL_MEDIA_TYPES",
+  "T_PULL_MEDIA_MAX_SIZE",
+  "T_PULL_MEDIA_DIR",
+  "T_PULL_PRESET",
+  "T_PULL_PRESET_RULES",
+  "T_PULL_FORMATTER",
+  "T_PULL_FORMATTER_OPTIONS",
+  "T_PULL_FAST",
 ]) {
   delete process.env[key];
 }
@@ -270,13 +270,13 @@ async function withTempDir(prefix, run) {
 
 async function withTempState(prefix, run) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  const previous = process.env.TELEGRAM_EXPORT_STATE_DB;
-  process.env.TELEGRAM_EXPORT_STATE_DB = join(dir, "state.sqlite");
+  const previous = process.env.T_PULL_STATE_DB;
+  process.env.T_PULL_STATE_DB = join(dir, "state.sqlite");
   try {
-    return await run({ dir, statePath: process.env.TELEGRAM_EXPORT_STATE_DB });
+    return await run({ dir, statePath: process.env.T_PULL_STATE_DB });
   } finally {
-    if (previous === undefined) delete process.env.TELEGRAM_EXPORT_STATE_DB;
-    else process.env.TELEGRAM_EXPORT_STATE_DB = previous;
+    if (previous === undefined) delete process.env.T_PULL_STATE_DB;
+    else process.env.T_PULL_STATE_DB = previous;
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -578,7 +578,7 @@ test("a forum topic uses messages.getReplies and fetches only that topic", async
 });
 
 test("runExport fast and normal produce byte-identical JSONL and state counts", async () => {
-  await withTempState("telegram-export-fast-equivalence-", async ({ dir }) => {
+  await withTempState("t-pull-fast-equivalence-", async ({ dir }) => {
     const messages = makeConversation(9);
     const normalPath = join(dir, "normal.jsonl");
     const fastPath = join(dir, "fast.jsonl");
@@ -653,7 +653,7 @@ test("runExport fast and normal produce byte-identical JSONL and state counts", 
 });
 
 test("runExport rejects fast with media, resume or incremental before writing", async () => {
-  await withTempState("telegram-export-fast-reject-", async ({ dir }) => {
+  await withTempState("t-pull-fast-reject-", async ({ dir }) => {
     const out = join(dir, "out.jsonl");
     const client = createClient(makeConversation(3));
 
@@ -703,7 +703,7 @@ test("runExport rejects fast with media, resume or incremental before writing", 
 });
 
 test("runExport allows fast with chunking and still writes every message", async () => {
-  await withTempState("telegram-export-fast-chunking-", async ({ dir }) => {
+  await withTempState("t-pull-fast-chunking-", async ({ dir }) => {
     const messages = makeConversation(12);
     const output = join(dir, "chunks");
     const outcome = await runExport(
@@ -812,7 +812,7 @@ async function invokeCli(argv, dir, service, overrides = {}) {
 }
 
 test("CLI --fast exports, warns once and uses takeout", async () => {
-  await withTempState("telegram-export-fast-cli-", async ({ dir }) => {
+  await withTempState("t-pull-fast-cli-", async ({ dir }) => {
     const out = join(dir, "fast.jsonl");
     const client = createClient(makeConversation(6));
     const result = await invokeCli(
@@ -846,7 +846,7 @@ test("CLI --fast exports, warns once and uses takeout", async () => {
 });
 
 test("CLI --fast with --json-logs emits warning, fetching phase and fast summary", async () => {
-  await withTempState("telegram-export-fast-json-", async ({ dir }) => {
+  await withTempState("t-pull-fast-json-", async ({ dir }) => {
     const out = join(dir, "fast.jsonl");
     const client = createClient(makeConversation(4));
     const result = await invokeCli(
@@ -890,7 +890,7 @@ test("CLI --fast with --json-logs emits warning, fetching phase and fast summary
 });
 
 test("CLI maps exhausted fast flood waits to exit 4 and writes nothing", async () => {
-  await withTempState("telegram-export-fast-flood-", async ({ dir }) => {
+  await withTempState("t-pull-fast-flood-", async ({ dir }) => {
     const out = join(dir, "fast.jsonl");
     const client = createClient(makeConversation(4), {
       floodAll: true,
@@ -925,7 +925,7 @@ test("CLI maps exhausted fast flood waits to exit 4 and writes nothing", async (
 });
 
 test("CLI rejects fast with media before connecting to Telegram", async () => {
-  await withTempState("telegram-export-fast-media-", async ({ dir }) => {
+  await withTempState("t-pull-fast-media-", async ({ dir }) => {
     const out = join(dir, "fast.jsonl");
     let connected = false;
     const result = await invokeCli(
@@ -958,7 +958,7 @@ test("CLI rejects fast with media before connecting to Telegram", async () => {
 });
 
 test("CLI rejects fast with resume or incremental before connecting", async () => {
-  await withTempState("telegram-export-fast-mode-", async ({ dir }) => {
+  await withTempState("t-pull-fast-mode-", async ({ dir }) => {
     let connected = false;
     const createService = async () => {
       connected = true;
@@ -988,11 +988,11 @@ test("CLI rejects fast with resume or incremental before connecting", async () =
   });
 });
 
-test("CLI TELEGRAM_EXPORT_FAST enables fast mode; false overrides a fast profile", async () => {
-  await withTempState("telegram-export-fast-env-", async ({ dir }) => {
+test("CLI T_PULL_FAST enables fast mode; false overrides a fast profile", async () => {
+  await withTempState("t-pull-fast-env-", async ({ dir }) => {
     const envOut = join(dir, "env.jsonl");
     const envClient = createClient(makeConversation(3));
-    process.env.TELEGRAM_EXPORT_FAST = "1";
+    process.env.T_PULL_FAST = "1";
     try {
       const result = await invokeCli(
         [
@@ -1011,7 +1011,7 @@ test("CLI TELEGRAM_EXPORT_FAST enables fast mode; false overrides a fast profile
       assert.equal(envClient.initAttempts, 1);
       assert.match(result.stderr, /MTProto takeout session/);
     } finally {
-      delete process.env.TELEGRAM_EXPORT_FAST;
+      delete process.env.T_PULL_FAST;
     }
 
     const profilePath = join(dir, "profiles.json");
@@ -1046,7 +1046,7 @@ test("CLI TELEGRAM_EXPORT_FAST enables fast mode; false overrides a fast profile
     assert.match(profileResult.stderr, /MTProto takeout session/);
 
     const slowClient = createClient(makeConversation(3));
-    process.env.TELEGRAM_EXPORT_FAST = "false";
+    process.env.T_PULL_FAST = "false";
     try {
       const slow = await invokeCli(
         [
@@ -1064,7 +1064,7 @@ test("CLI TELEGRAM_EXPORT_FAST enables fast mode; false overrides a fast profile
       assert.equal(slowClient.initAttempts, 0);
       assert.doesNotMatch(slow.stderr, /MTProto takeout session/);
     } finally {
-      delete process.env.TELEGRAM_EXPORT_FAST;
+      delete process.env.T_PULL_FAST;
     }
 
     const list = await invokeCli(
@@ -1077,7 +1077,7 @@ test("CLI TELEGRAM_EXPORT_FAST enables fast mode; false overrides a fast profile
 });
 
 test("CLI rejects a fast profile that also asks for resume", async () => {
-  await withTempState("telegram-export-fast-profile-resume-", async ({ dir }) => {
+  await withTempState("t-pull-fast-profile-resume-", async ({ dir }) => {
     const profilePath = join(dir, "profiles.json");
     await writeFile(
       profilePath,
@@ -1111,7 +1111,7 @@ test("CLI rejects a fast profile that also asks for resume", async () => {
 });
 
 test("CLI maps a takeout failure after the fast fetch started to exit 5", async () => {
-  await withTempState("telegram-export-fast-takeout-", async ({ dir }) => {
+  await withTempState("t-pull-fast-takeout-", async ({ dir }) => {
     const out = join(dir, "fast.jsonl");
     const client = createClient(makeConversation(3), { init: "invalid" });
     const result = await invokeCli(
@@ -1143,7 +1143,7 @@ test("CLI maps a takeout failure after the fast fetch started to exit 5", async 
 });
 
 test("CLI maps a fast-fetch authentication failure to exit 3", async () => {
-  await withTempState("telegram-export-fast-auth-", async ({ dir }) => {
+  await withTempState("t-pull-fast-auth-", async ({ dir }) => {
     const out = join(dir, "fast.jsonl");
     const client = createClient(makeConversation(3), { init: "auth" });
     const result = await invokeCli(
@@ -1251,7 +1251,7 @@ async function mount(element) {
 }
 
 test("TUI ProfilesScreen shows fast profiles but blocks applying them", async () => {
-  await withTempDir("telegram-export-fast-tui-", async (dir) => {
+  await withTempDir("t-pull-fast-tui-", async (dir) => {
     const path = join(dir, "profiles.json");
     await writeFile(
       path,

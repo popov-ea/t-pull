@@ -294,7 +294,7 @@ export function ReviewScreen({
           </Text>
           <Text dimColor wrap="wrap">
             The current settings are saved as a named profile and shared with
-            telegram-export-cli.
+            t-pull-cli.
           </Text>
           <Box marginTop={1}>
             <Text dimColor>Name: </Text>

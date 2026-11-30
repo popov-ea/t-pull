@@ -11,6 +11,7 @@ import { basename, dirname, join } from "node:path";
 import {
   CONFIG_DIR,
   ensureConfigDir,
+  envValue,
   expandPath,
   isValidDateString,
 } from "./config.js";
@@ -145,14 +146,14 @@ export function emptyProfilesFile(
 
 /**
  * Resolves the profiles file path. Explicit paths (the CLI flag) win over
- * TELEGRAM_EXPORT_PROFILES, which wins over the default config location.
+ * T_PULL_PROFILES, which wins over the default config location.
  * Relative paths are resolved against cwd and `~` expands to the home dir.
  */
 export function resolveProfilesPath(
   explicit?: string,
   cwd: string = process.cwd(),
 ): string {
-  const fromEnv = process.env.TELEGRAM_EXPORT_PROFILES?.trim();
+  const fromEnv = envValue("T_PULL_PROFILES")?.trim();
   const requested = explicit?.trim() || fromEnv;
   return requested ? expandPath(requested, cwd) : DEFAULT_PROFILES_PATH;
 }

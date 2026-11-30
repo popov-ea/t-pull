@@ -502,7 +502,7 @@ test("PresetScreen shows options, the rules path and the forced single-file note
 });
 
 test("PresetScreen cycles to QA and continues with the loaded rules", async () => {
-  await withTempDir("telegram-export-tui-preset-qa-", async (dir) => {
+  await withTempDir("t-pull-tui-preset-qa-", async (dir) => {
     const calls = [];
     const screen = await mount(
       presetScreen({
@@ -537,7 +537,7 @@ test("PresetScreen cycles to QA and continues with the loaded rules", async () =
 });
 
 test("PresetScreen keeps the current compression and toggles Zstandard", async () => {
-  await withTempDir("telegram-export-tui-preset-zstd-", async (dir) => {
+  await withTempDir("t-pull-tui-preset-zstd-", async (dir) => {
     const calls = [];
     const screen = await mount(
       presetScreen({
@@ -568,7 +568,7 @@ test("PresetScreen keeps the current compression and toggles Zstandard", async (
 });
 
 test("PresetScreen shows a bad rules file and keeps the screen open", async () => {
-  await withTempDir("telegram-export-tui-preset-bad-", async (dir) => {
+  await withTempDir("t-pull-tui-preset-bad-", async (dir) => {
     const path = join(dir, "presets.json");
     await writeFile(path, "{ not json\n");
     const calls = [];
@@ -597,7 +597,7 @@ test("PresetScreen shows a bad rules file and keeps the screen open", async () =
 });
 
 test("PresetScreen continues with None without reading the rules file", async () => {
-  await withTempDir("telegram-export-tui-preset-none-", async (dir) => {
+  await withTempDir("t-pull-tui-preset-none-", async (dir) => {
     const path = join(dir, "presets.json");
     await writeFile(path, "{ not json\n");
     const calls = [];
@@ -653,10 +653,10 @@ test("OutputScreen rejects a preset path without the JSONL suffix", async () => 
 });
 
 test("ProfilesScreen treats a missing file as an empty list", async () => {
-  await withTempDir("telegram-export-tui-profiles-empty-", async (dir) => {
+  await withTempDir("t-pull-tui-profiles-empty-", async (dir) => {
     const path = join(dir, "profiles.json");
-    const previous = process.env.TELEGRAM_EXPORT_PROFILES;
-    process.env.TELEGRAM_EXPORT_PROFILES = path;
+    const previous = process.env.T_PULL_PROFILES;
+    process.env.T_PULL_PROFILES = path;
     const screen = await mount(
       createElement(ProfilesScreen, {
         account: ACCOUNT,
@@ -669,19 +669,19 @@ test("ProfilesScreen treats a missing file as an empty list", async () => {
       assert.match(screen.text, /No profiles found\./);
       assert.match(screen.text, /Save one from the Review screen with s/);
       // The path is wrapped in the empty-state box at 80 columns.
-      assert.match(screen.text, /telegram-export-tui-profi/);
+      assert.match(screen.text, /t-pull-tui-profi/);
       assert.match(screen.text, /profiles\.json/);
       assert.ok(screen.text.includes("File:"), screen.text);
     } finally {
       screen.unmount();
-      if (previous === undefined) delete process.env.TELEGRAM_EXPORT_PROFILES;
-      else process.env.TELEGRAM_EXPORT_PROFILES = previous;
+      if (previous === undefined) delete process.env.T_PULL_PROFILES;
+      else process.env.T_PULL_PROFILES = previous;
     }
   });
 });
 
 test("ProfilesScreen lists sorted profiles and Enter applies the selected one", async () => {
-  await withTempDir("telegram-export-tui-profiles-list-", async (dir) => {
+  await withTempDir("t-pull-tui-profiles-list-", async (dir) => {
     const path = join(dir, "profiles.json");
     await writeFile(
       path,
@@ -748,7 +748,7 @@ test("ProfilesScreen lists sorted profiles and Enter applies the selected one", 
 });
 
 test("ProfilesScreen applies preset profiles and shows the preset name", async () => {
-  await withTempDir("telegram-export-tui-profiles-preset-", async (dir) => {
+  await withTempDir("t-pull-tui-profiles-preset-", async (dir) => {
     const path = join(dir, "profiles.json");
     await writeFile(
       path,
@@ -794,7 +794,7 @@ test("ProfilesScreen applies preset profiles and shows the preset name", async (
 });
 
 test("ProfilesScreen shows plugin profiles but blocks applying them", async () => {
-  await withTempDir("telegram-export-tui-profiles-plugin-", async (dir) => {
+  await withTempDir("t-pull-tui-profiles-plugin-", async (dir) => {
     const path = join(dir, "profiles.json");
     await writeFile(
       path,
@@ -1039,7 +1039,7 @@ test("Layout keeps a single safe header line with a wide account name", async ()
   );
 
   try {
-    assert.match(screen.text, /telegram-export · @az09az1234/);
+    assert.match(screen.text, /t-pull · @az09az1234/);
     assert.match(screen.text, /body/);
     assert.doesNotMatch(screen.text, /🧞/);
     assert.doesNotMatch(screen.text, /╭|╰|╯|╮/);
@@ -1083,7 +1083,7 @@ test("FieldsScreen stays usable at 24 rows and toggles a field", async () => {
 });
 
 test("PrivacyScreen shows both settings, the map path and no warning by default", async () => {
-  await withTempDir("telegram-export-tui-privacy-none-", async (dir) => {
+  await withTempDir("t-pull-tui-privacy-none-", async (dir) => {
     const mapPath = join(dir, "redactions.json");
     const screen = await mount(privacyScreen(mapPath), {
       columns: 80,
@@ -1109,7 +1109,7 @@ test("PrivacyScreen shows both settings, the map path and no warning by default"
 });
 
 test("PrivacyScreen creates the map and returns strict text redaction", async () => {
-  await withTempDir("telegram-export-tui-privacy-strict-", async (dir) => {
+  await withTempDir("t-pull-tui-privacy-strict-", async (dir) => {
     const mapPath = join(dir, "redactions.json");
     const picked = [];
     const screen = await mount(
@@ -1144,7 +1144,7 @@ test("PrivacyScreen creates the map and returns strict text redaction", async ()
 });
 
 test("PrivacyScreen returns the hash sender ID mode and writes an id salt", async () => {
-  await withTempDir("telegram-export-tui-privacy-hash-", async (dir) => {
+  await withTempDir("t-pull-tui-privacy-hash-", async (dir) => {
     const mapPath = join(dir, "redactions.json");
     const picked = [];
     const screen = await mount(
@@ -1179,7 +1179,7 @@ test("PrivacyScreen returns the hash sender ID mode and writes an id salt", asyn
 });
 
 test("PrivacyScreen leaves the map alone when both modes stay off", async () => {
-  await withTempDir("telegram-export-tui-privacy-off-", async (dir) => {
+  await withTempDir("t-pull-tui-privacy-off-", async (dir) => {
     const mapPath = join(dir, "redactions.json");
     const picked = [];
     const screen = await mount(
@@ -1205,7 +1205,7 @@ test("PrivacyScreen leaves the map alone when both modes stay off", async () => 
 });
 
 test("PrivacyScreen keeps the screen open when the map path is unusable", async () => {
-  await withTempDir("telegram-export-tui-privacy-bad-", async (dir) => {
+  await withTempDir("t-pull-tui-privacy-bad-", async (dir) => {
     await writeFile(join(dir, "blocker"), "not a directory\n");
     const mapPath = join(dir, "blocker", "redactions.json");
     const picked = [];
@@ -1233,7 +1233,7 @@ test("PrivacyScreen keeps the screen open when the map path is unusable", async 
 });
 
 test("PrivacyScreen fits the rows, warning and map path at 24 rows", async () => {
-  await withTempDir("telegram-export-tui-privacy-fit-", async (dir) => {
+  await withTempDir("t-pull-tui-privacy-fit-", async (dir) => {
     const mapPath = join(dir, "redactions.json");
     const screen = await mount(
       privacyScreen(mapPath, {
@@ -1260,7 +1260,7 @@ test("PrivacyScreen fits the rows, warning and map path at 24 rows", async () =>
 });
 
 test("MediaScreen shows None and the default directory without type or size rows", async () => {
-  await withTempDir("telegram-export-tui-media-none-", async (dir) => {
+  await withTempDir("t-pull-tui-media-none-", async (dir) => {
     const output = join(dir, "chat.jsonl");
     const mediaDir = join(dir, "chat.jsonl.media");
     const picked = [];
@@ -1300,7 +1300,7 @@ test("MediaScreen shows None and the default directory without type or size rows
 });
 
 test("MediaScreen creates the media directory after Photos is selected", async () => {
-  await withTempDir("telegram-export-tui-media-photos-", async (dir) => {
+  await withTempDir("t-pull-tui-media-photos-", async (dir) => {
     const output = join(dir, "chat.jsonl");
     const mediaDir = join(dir, "chat.jsonl.media");
     const picked = [];
@@ -1337,7 +1337,7 @@ test("MediaScreen creates the media directory after Photos is selected", async (
 });
 
 test("MediaScreen keeps a profile media directory and creates it on Continue", async () => {
-  await withTempDir("telegram-export-tui-media-custom-", async (dir) => {
+  await withTempDir("t-pull-tui-media-custom-", async (dir) => {
     const output = join(dir, "chat.jsonl");
     const mediaDir = join(dir, "custom-media");
     const picked = [];
@@ -1375,7 +1375,7 @@ test("MediaScreen keeps a profile media directory and creates it on Continue", a
 });
 
 test("MediaScreen toggles a media type and continues with the remaining types", async () => {
-  await withTempDir("telegram-export-tui-media-all-", async (dir) => {
+  await withTempDir("t-pull-tui-media-all-", async (dir) => {
     const output = join(dir, "chat.jsonl");
     const mediaDir = join(dir, "chat.jsonl.media");
     const picked = [];
@@ -1420,7 +1420,7 @@ test("MediaScreen toggles a media type and continues with the remaining types", 
 });
 
 test("MediaScreen keeps the last media type selected", async () => {
-  await withTempDir("telegram-export-tui-media-last-type-", async (dir) => {
+  await withTempDir("t-pull-tui-media-last-type-", async (dir) => {
     const output = join(dir, "chat.jsonl");
     const picked = [];
     const screen = await mount(
@@ -1457,7 +1457,7 @@ test("MediaScreen keeps the last media type selected", async () => {
 });
 
 test("MediaScreen cycles the maximum size preset", async () => {
-  await withTempDir("telegram-export-tui-media-size-", async (dir) => {
+  await withTempDir("t-pull-tui-media-size-", async (dir) => {
     const output = join(dir, "chat.jsonl");
     const picked = [];
     const screen = await mount(
@@ -1489,7 +1489,7 @@ test("MediaScreen cycles the maximum size preset", async () => {
 });
 
 test("MediaScreen keeps the screen open when the media directory is unusable", async () => {
-  await withTempDir("telegram-export-tui-media-bad-", async (dir) => {
+  await withTempDir("t-pull-tui-media-bad-", async (dir) => {
     await writeFile(join(dir, "blocker"), "not a directory\n");
     const output = join(dir, "blocker", "chat.jsonl");
     const picked = [];
@@ -1523,7 +1523,7 @@ test("MediaScreen keeps the screen open when the media directory is unusable", a
 });
 
 test("MediaScreen fits every row at 24 rows", async () => {
-  await withTempDir("telegram-export-tui-media-fit-", async (dir) => {
+  await withTempDir("t-pull-tui-media-fit-", async (dir) => {
     const output = join(dir, "chat.jsonl");
     const screen = await mount(
       mediaScreen(output, {

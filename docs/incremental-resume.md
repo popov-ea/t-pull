@@ -1,6 +1,6 @@
 # Incremental exports and resume
 
-> Part of [telegram-export](../README.md). Related: [Formats](formats.md), [Headless CLI](cli.md), [Profiles](profiles.md).
+> Part of [t-pull](../README.md). Related: [Formats](formats.md), [Headless CLI](cli.md), [Profiles](profiles.md).
 
 ## Incremental exports
 

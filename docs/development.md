@@ -1,6 +1,6 @@
 # Development, tests and security
 
-> Part of [telegram-export](../README.md). Related: [Installation](install.md), [Headless CLI](cli.md), [Plugins](plugins.md).
+> Part of [t-pull](../README.md). Related: [Installation](install.md), [Headless CLI](cli.md), [Plugins](plugins.md).
 
 ## Tests and CI
 
@@ -10,7 +10,7 @@ npm run build
 npm test
 ```
 
-`npm test` builds the TypeScript project and runs the Node test suite (308 tests at the time of writing). Tests use mock Telegram clients, temporary state databases and in-process fake HTTP servers for Qdrant, OpenAI and Ollama; they do not make external network connections. The Docker image build is covered by CI.
+`npm test` builds the TypeScript project and runs the Node test suite (332 tests at the time of writing). Tests use mock Telegram clients, temporary state databases and in-process fake HTTP servers for Qdrant, OpenAI and Ollama; they do not make external network connections. The suite also covers the legacy config-directory migration and old `TELEGRAM_EXPORT_*` aliases. The Docker image build is covered by CI.
 
 - `.github/workflows/ci.yml` runs tests, builds the image, checks non-root execution and enforces the 300 MB image budget.
 - `.github/workflows/release.yml` publishes a multi-arch GHCR image on `v*` tags. It does not publish to npm.

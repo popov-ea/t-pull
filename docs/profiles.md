@@ -1,8 +1,8 @@
 # Profiles and automation
 
-> Part of [telegram-export](../README.md). Related: [Headless CLI](cli.md), [Interactive TUI](tui.md), [Presets](presets.md), [Plugins](plugins.md).
+> Part of [t-pull](../README.md). Related: [Headless CLI](cli.md), [Interactive TUI](tui.md), [Presets](presets.md), [Plugins](plugins.md).
 
-Profiles are reusable JSON defaults, useful for cron jobs and RAG pipelines. The default file is `~/.config/telegram-export/profiles.json`; override it with `TELEGRAM_EXPORT_PROFILES` or `--profiles <path>`. Profiles are JSON only. The repository ships `schema/profiles.schema.json` (Draft 2020-12) for editors; runtime validation is built in and does not need a schema library.
+Profiles are reusable JSON defaults, useful for cron jobs and RAG pipelines. The default file is `~/.config/t-pull/profiles.json`; override it with `T_PULL_PROFILES` or `--profiles <path>`. Profiles are JSON only. The repository ships `schema/profiles.schema.json` (Draft 2020-12) for editors; runtime validation is built in and does not need a schema library.
 
 ```json
 {
@@ -24,7 +24,7 @@ Profiles are reusable JSON defaults, useful for cron jobs and RAG pipelines. The
       "json_logs": false,
       "redact": "strict",
       "redact_ids": "hash",
-      "redactions": "~/.config/telegram-export/redactions.json",
+      "redactions": "~/.config/t-pull/redactions.json",
       "media": "photos",
       "media_types": ["photo"],
       "media_max_size": 52428800,
@@ -35,9 +35,9 @@ Profiles are reusable JSON defaults, useful for cron jobs and RAG pipelines. The
 ```
 
 ```bash
-telegram-export-cli export --profile weekly-rag
-telegram-export-cli export --profile weekly-rag --format markdown --overwrite
-telegram-export-cli list-profiles --json
+t-pull-cli export --profile weekly-rag
+t-pull-cli export --profile weekly-rag --format markdown --overwrite
+t-pull-cli list-profiles --json
 ```
 
 Profiles saved from Review use the same JSON format. They include the selected group id as `chat`, the resolved output path, format, fields, compression, threading, the forum `topic` when one is selected, range values, chunking and tokenizer settings, `incremental` when the run mode is Incremental append, `preset` (and a custom `preset_rules`) when a preset is selected, and `redact`/`redact_ids`/`redactions` when redaction is enabled. `overwrite` is written only for full exports. A preset profile is saved with JSONL, all six fields, nested threading and chunking off, matching the forced settings. The TUI applies the settings and uses the profile chat as the initial group filter; the profile output and forum topic are used only after you select a group that matches the chat by id, `@username` (case-insensitive, leading `@` optional) or title (case-insensitive).
@@ -60,7 +60,7 @@ Profiles saved from Review use the same JSON format. They include the selected g
 
 ```cron
 # Every Monday at 03:00, using the session/config in the account's home directory.
-0 3 * * 1 cd /opt/telegram-export && /usr/bin/node dist/headless.js export --profile weekly-rag --quiet
+0 3 * * 1 cd /opt/t-pull && /usr/bin/node dist/headless.js export --profile weekly-rag --quiet
 ```
 
-Cron runs with a minimal environment. Ensure `HOME` points to the account that owns `~/.config/telegram-export/`, or pass explicit `TELEGRAM_EXPORT_PROFILES` and `TELEGRAM_EXPORT_STATE_DB` paths. Sign in once interactively before scheduling the job.
+Cron runs with a minimal environment. Ensure `HOME` points to the account that owns `~/.config/t-pull/`, or pass explicit `T_PULL_PROFILES` and `T_PULL_STATE_DB` paths. Sign in once interactively before scheduling the job.

@@ -1,6 +1,6 @@
 # Media downloads
 
-> Part of [telegram-export](../README.md). Related: [Formats](formats.md), [Privacy](privacy.md), [Headless CLI](cli.md).
+> Part of [t-pull](../README.md). Related: [Formats](formats.md), [Privacy](privacy.md), [Headless CLI](cli.md).
 
 Media downloading is optional and off by default. A text-only export started without `--media` is byte-identical to earlier versions, including the data rows and the chunk manifest. Media files are never downloaded when the mode is `none`.
 

@@ -1,8 +1,8 @@
 # Privacy and data security
 
-> Part of [telegram-export](../README.md). Related: [Installation and authentication](install.md), [Media](media.md), [Vector push](vector-push.md), [Security](development.md#security).
+> Part of [t-pull](../README.md). Related: [Installation and authentication](install.md), [Media](media.md), [Vector push](vector-push.md), [Security](development.md#security).
 
-`telegram-export` is designed for local exports. It has no telemetry, no hosted service and no account system. The built-in code uses only these network destinations:
+`t-pull` is designed for local exports. It has no telemetry, no hosted service and no account system. The built-in code uses only these network destinations:
 
 1. Telegram's API, to fetch messages you can already access.
 2. When you run `push`: the embedding endpoint you choose (OpenAI, a local or remote Ollama, or a BYO vector file) and the Qdrant endpoint you choose.
@@ -12,7 +12,7 @@ Formatter plugins are arbitrary local code and can make their own network calls.
 
 ## Credentials and session
 
-The first run asks for an API ID and API hash from [my.telegram.org](https://my.telegram.org). They are stored in `~/.config/telegram-export/credentials.json`; `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` override them. The Telegram session is stored in `~/.config/telegram-export/session`.
+The first run asks for an API ID and API hash from [my.telegram.org](https://my.telegram.org). They are stored in `~/.config/t-pull/credentials.json`; `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` override them. The Telegram session is stored in `~/.config/t-pull/session`.
 
 The config directory is created with mode `0700`, and files with mode `0600`. **The session grants access to your Telegram account**; treat it like a password. Sign out from the TUI Account screen to delete the local session. Never commit credentials, session strings, profiles containing secrets, exported chats or redaction maps.
 
@@ -20,7 +20,7 @@ The exporter is read-only toward Telegram: it does not send, edit or delete mess
 
 ## What the state database stores
 
-`~/.config/telegram-export/state.sqlite` records export metadata, progress, statuses, settings hashes, profile/redaction/media/preset provenance and per-message content hashes. It does not store message text. The `.meta.json` sidecar, chunk manifest and SQLite `export_meta` contain metadata, counts and checksums, not message text.
+`~/.config/t-pull/state.sqlite` records export metadata, progress, statuses, settings hashes, profile/redaction/media/preset provenance and per-message content hashes. It does not store message text. The `.meta.json` sidecar, chunk manifest and SQLite `export_meta` contain metadata, counts and checksums, not message text.
 
 The redaction map is the exception: it intentionally contains the original values and is written with mode `0600`. Protect or delete it like the export itself.
 

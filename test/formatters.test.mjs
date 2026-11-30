@@ -12,8 +12,8 @@ import {
 } from "./golden-fixture.mjs";
 
 // Keep the central state database out of the developer's home directory.
-const STATE_DIR = await mkdtemp(join(tmpdir(), "telegram-export-state-"));
-process.env.TELEGRAM_EXPORT_STATE_DB = join(STATE_DIR, "state.sqlite");
+const STATE_DIR = await mkdtemp(join(tmpdir(), "t-pull-state-"));
+process.env.T_PULL_STATE_DB = join(STATE_DIR, "state.sqlite");
 test.after(async () => {
   await rm(STATE_DIR, { recursive: true, force: true });
 });
@@ -46,7 +46,7 @@ function cancellingService(messages, controller, abortBeforeIndex) {
 }
 
 test("cancel keeps the single-file partial and reports cancelled", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "telegram-export-cancel-"));
+  const dir = await mkdtemp(join(tmpdir(), "t-pull-cancel-"));
   try {
     const output = join(dir, "cancelled.jsonl");
     const controller = new AbortController();
@@ -71,7 +71,7 @@ test("cancel keeps the single-file partial and reports cancelled", async () => {
 });
 
 test("cancel keeps a chunked partial directory and a partial manifest", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "telegram-export-cancel-"));
+  const dir = await mkdtemp(join(tmpdir(), "t-pull-cancel-"));
   try {
     const output = join(dir, "cancelled-chunks");
     const controller = new AbortController();

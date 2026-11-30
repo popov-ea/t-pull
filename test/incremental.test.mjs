@@ -32,12 +32,12 @@ import { makeService, settingsFor } from "./golden-fixture.mjs";
 for (const key of [
   "TELEGRAM_API_ID",
   "TELEGRAM_API_HASH",
-  "TELEGRAM_EXPORT_FORMAT",
-  "TELEGRAM_EXPORT_THREADING",
-  "TELEGRAM_EXPORT_COMPRESSION",
-  "TELEGRAM_EXPORT_FIELDS",
-  "TELEGRAM_EXPORT_TOKENIZER",
-  "TELEGRAM_EXPORT_OUTPUT_DIR",
+  "T_PULL_FORMAT",
+  "T_PULL_THREADING",
+  "T_PULL_COMPRESSION",
+  "T_PULL_FIELDS",
+  "T_PULL_TOKENIZER",
+  "T_PULL_OUTPUT_DIR",
 ]) {
   delete process.env[key];
 }
@@ -71,14 +71,14 @@ function makeMessages(count, startId = 1) {
 
 async function withTempDir(prefix, run) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  const previous = process.env.TELEGRAM_EXPORT_STATE_DB;
+  const previous = process.env.T_PULL_STATE_DB;
   const statePath = join(dir, "state.sqlite");
-  process.env.TELEGRAM_EXPORT_STATE_DB = statePath;
+  process.env.T_PULL_STATE_DB = statePath;
   try {
     return await run({ dir, statePath });
   } finally {
-    if (previous === undefined) delete process.env.TELEGRAM_EXPORT_STATE_DB;
-    else process.env.TELEGRAM_EXPORT_STATE_DB = previous;
+    if (previous === undefined) delete process.env.T_PULL_STATE_DB;
+    else process.env.T_PULL_STATE_DB = previous;
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -130,7 +130,7 @@ function latestExportRow(statePath) {
 }
 
 test("incremental plans require a completed export, output and matching settings", async () => {
-  await withTempDir("telegram-export-incremental-plan-", async ({ dir }) => {
+  await withTempDir("t-pull-incremental-plan-", async ({ dir }) => {
     const output = join(dir, "plan.jsonl");
     const settings = settingsFor(output);
 
@@ -164,7 +164,7 @@ test("incremental plans require a completed export, output and matching settings
 });
 
 test("incremental is rejected for chunked and compressed exports", async () => {
-  await withTempDir("telegram-export-incremental-unsupported-", async ({ dir }) => {
+  await withTempDir("t-pull-incremental-unsupported-", async ({ dir }) => {
     const chunked = settingsFor(join(dir, "chunked"), {
       chunking: {
         enabled: true,
@@ -190,7 +190,7 @@ test("incremental is rejected for chunked and compressed exports", async () => {
 });
 
 test("JSONL incremental appends one line, updates totals and makes the next run a no-op", async () => {
-  await withTempDir("telegram-export-incremental-jsonl-", async ({ dir, statePath }) => {
+  await withTempDir("t-pull-incremental-jsonl-", async ({ dir, statePath }) => {
     const output = join(dir, "incremental.jsonl");
     const settings = settingsFor(output);
     const base = makeMessages(3);
@@ -252,7 +252,7 @@ test("JSONL incremental appends one line, updates totals and makes the next run 
 });
 
 test("JSONL uses the file when it is behind the state checkpoint", async () => {
-  await withTempDir("telegram-export-incremental-jsonl-behind-", async ({ dir }) => {
+  await withTempDir("t-pull-incremental-jsonl-behind-", async ({ dir }) => {
     const output = join(dir, "behind.jsonl");
     const settings = settingsFor(output);
     const messages = makeMessages(3);
@@ -276,7 +276,7 @@ test("JSONL uses the file when it is behind the state checkpoint", async () => {
 });
 
 test("a killed incremental JSONL run is abandoned before the next run", async () => {
-  await withTempDir("telegram-export-incremental-killed-", async ({ dir, statePath }) => {
+  await withTempDir("t-pull-incremental-killed-", async ({ dir, statePath }) => {
     const output = join(dir, "killed.jsonl");
     const settings = settingsFor(output);
     const base = makeMessages(3);
@@ -365,7 +365,7 @@ test("a killed incremental JSONL run is abandoned before the next run", async ()
 });
 
 test("incremental limit caps new messages and the next run continues", async () => {
-  await withTempDir("telegram-export-incremental-limit-", async ({ dir, statePath }) => {
+  await withTempDir("t-pull-incremental-limit-", async ({ dir, statePath }) => {
     const output = join(dir, "limit.jsonl");
     const settings = settingsFor(output);
     const base = makeMessages(5);
@@ -411,7 +411,7 @@ test("incremental limit caps new messages and the next run continues", async () 
 });
 
 test("JSONL without Message ID requires the file count to match the checkpoint", async () => {
-  await withTempDir("telegram-export-incremental-jsonl-no-id-", async ({ dir }) => {
+  await withTempDir("t-pull-incremental-jsonl-no-id-", async ({ dir }) => {
     const fields = ["date", "sender_name"];
     const output = join(dir, "no-id.jsonl");
     const settings = settingsFor(output, { fields });
@@ -447,7 +447,7 @@ test("JSONL without Message ID requires the file count to match the checkpoint",
 });
 
 test("SQLite incremental inserts one row, keeps FTS in sync and preserves the export schema", async () => {
-  await withTempDir("telegram-export-incremental-sqlite-", async ({ dir, statePath }) => {
+  await withTempDir("t-pull-incremental-sqlite-", async ({ dir, statePath }) => {
     const output = join(dir, "incremental.sqlite");
     const settings = settingsFor(output, { format: "sqlite" });
     const base = makeMessages(3);
@@ -540,7 +540,7 @@ async function readMetaBytes(path) {
 }
 
 test("SQLite ahead of the state checkpoint is accepted with a warning", async () => {
-  await withTempDir("telegram-export-incremental-sqlite-ahead-", async ({ dir }) => {
+  await withTempDir("t-pull-incremental-sqlite-ahead-", async ({ dir }) => {
     const output = join(dir, "ahead.sqlite");
     const settings = settingsFor(output, { format: "sqlite" });
     await fullExport(settings, makeMessages(3));
@@ -568,7 +568,7 @@ test("SQLite ahead of the state checkpoint is accepted with a warning", async ()
 });
 
 test("TOON incremental preserves the meta timestamp and header fields", async () => {
-  await withTempDir("telegram-export-incremental-toon-", async ({ dir, statePath }) => {
+  await withTempDir("t-pull-incremental-toon-", async ({ dir, statePath }) => {
     const output = join(dir, "incremental.toon");
     const settings = settingsFor(output, { format: "toon" });
     const base = makeMessages(3);
@@ -625,7 +625,7 @@ test("TOON incremental preserves the meta timestamp and header fields", async ()
 });
 
 test("Markdown incremental keeps the original bytes as a prefix and adds one run separator", async () => {
-  await withTempDir("telegram-export-incremental-markdown-", async ({ dir, statePath }) => {
+  await withTempDir("t-pull-incremental-markdown-", async ({ dir, statePath }) => {
     const output = join(dir, "incremental.md");
     const settings = settingsFor(output, { format: "markdown" });
     const base = makeMessages(3);
@@ -666,7 +666,7 @@ test("Markdown incremental keeps the original bytes as a prefix and adds one run
 });
 
 test("JSONL and TOON incremental thread roots match a clean full export", async () => {
-  await withTempDir("telegram-export-incremental-threads-", async ({ dir }) => {
+  await withTempDir("t-pull-incremental-threads-", async ({ dir }) => {
     const messages = [
       makeMessage(1, "Root one", START),
       makeReplyMessage(2, 1, "Reply to root", START + 60),
@@ -732,7 +732,7 @@ test("JSONL and TOON incremental thread roots match a clean full export", async 
 });
 
 test("an edited message with a different content hash is skipped and reported", async () => {
-  await withTempDir("telegram-export-incremental-edited-", async ({ dir, statePath }) => {
+  await withTempDir("t-pull-incremental-edited-", async ({ dir, statePath }) => {
     const output = join(dir, "edited.jsonl");
     const settings = settingsFor(output);
     const base = makeMessages(3);
@@ -877,7 +877,7 @@ async function invokeCli(argv, { dir, messages }) {
 }
 
 test("CLI --incremental extends JSONL, reports new messages and logs nothing-new", async () => {
-  await withTempDir("telegram-export-incremental-cli-", async ({ dir, statePath }) => {
+  await withTempDir("t-pull-incremental-cli-", async ({ dir, statePath }) => {
     const output = join(dir, "cli.jsonl");
     const settings = settingsFor(output);
     const base = makeMessages(3);
@@ -956,7 +956,7 @@ test("CLI --incremental extends JSONL, reports new messages and logs nothing-new
 });
 
 test("CLI --incremental without a base exits 2 and names the full export", async () => {
-  await withTempDir("telegram-export-incremental-cli-no-base-", async ({ dir }) => {
+  await withTempDir("t-pull-incremental-cli-no-base-", async ({ dir }) => {
     const output = join(dir, "missing.jsonl");
     const result = await invokeCli(
       [
@@ -979,7 +979,7 @@ test("CLI --incremental without a base exits 2 and names the full export", async
 });
 
 test("CLI rejects incremental combinations before connecting", async () => {
-  await withTempDir("telegram-export-incremental-cli-usage-", async ({ dir }) => {
+  await withTempDir("t-pull-incremental-cli-usage-", async ({ dir }) => {
     const output = join(dir, "usage.jsonl");
     const cases = [
       ["--incremental", "--overwrite"],
@@ -1010,7 +1010,7 @@ test("CLI rejects incremental combinations before connecting", async () => {
 });
 
 test("initial incremental state rows use the current schema", async () => {
-  await withTempDir("telegram-export-incremental-schema-", async ({ dir, statePath }) => {
+  await withTempDir("t-pull-incremental-schema-", async ({ dir, statePath }) => {
     const output = join(dir, "schema.jsonl");
     const settings = settingsFor(output);
     await fullExport(settings, makeMessages(2));

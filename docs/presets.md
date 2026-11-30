@@ -1,13 +1,13 @@
 # Structured extraction presets
 
-> Part of [telegram-export](../README.md). Related: [AI and RAG workflows](ai-rag.md), [Formats](formats.md), [Privacy](privacy.md), [Headless CLI](cli.md).
+> Part of [t-pull](../README.md). Related: [AI and RAG workflows](ai-rag.md), [Formats](formats.md), [Privacy](privacy.md), [Headless CLI](cli.md).
 
 `--preset qa|decisions|action-items` replaces the regular transcript with a small, deterministic JSONL dataset meant for LLM prompts and RAG pipelines. Extraction is heuristic and offline: there are no LLM or network calls. The first line is a header object, every following line is one extracted item with its source message IDs.
 
 ```bash
-telegram-export-cli export --chat -1001234567890 --output ./qa.jsonl --preset qa
-telegram-export-cli export --chat "Release planning" --output ./decisions.jsonl --preset decisions --redact strict
-telegram-export-cli export --preset action-items --chat -1001234567890 --compression zstd
+t-pull-cli export --chat -1001234567890 --output ./qa.jsonl --preset qa
+t-pull-cli export --chat "Release planning" --output ./decisions.jsonl --preset decisions --redact strict
+t-pull-cli export --preset action-items --chat -1001234567890 --compression zstd
 ```
 
 ```json
@@ -55,4 +55,4 @@ Preset rules can be overridden with a JSON file. Missing files use the defaults;
 }
 ```
 
-The resolved path is `--preset-rules`, then `TELEGRAM_EXPORT_PRESET_RULES`, then `~/.config/telegram-export/presets.json`. The effective rules are written into the header and covered by `rules_hash`; `hashSettings()` includes the preset name and rules hash only when a preset is selected, so historical hashes and non-preset outputs are unchanged. State rows store `preset` and `preset_rules_hash`, and the sidecar adds `preset: {name, rules_hash}` and `preset_schema_version: 1` only for preset runs.
+The resolved path is `--preset-rules`, then `T_PULL_PRESET_RULES`, then `~/.config/t-pull/presets.json`. The effective rules are written into the header and covered by `rules_hash`; `hashSettings()` includes the preset name and rules hash only when a preset is selected, so historical hashes and non-preset outputs are unchanged. State rows store `preset` and `preset_rules_hash`, and the sidecar adds `preset: {name, rules_hash}` and `preset_schema_version: 1` only for preset runs.

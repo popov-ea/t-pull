@@ -1,4 +1,4 @@
-import { constants } from "node:fs";
+import { constants, cpSync, existsSync, renameSync } from "node:fs";
 import { access, chmod, mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -22,11 +22,65 @@ import {
   type TokenProfile,
 } from "./types.js";
 
-export const CONFIG_DIR = join(homedir(), ".config", "telegram-export");
+const LEGACY_CONFIG_DIR = join(homedir(), ".config", "telegram-export");
+
+export const CONFIG_DIR = join(homedir(), ".config", "t-pull");
 
 export const configPath = join(CONFIG_DIR, "config.json");
 export const credentialsPath = join(CONFIG_DIR, "credentials.json");
 export const sessionPath = join(CONFIG_DIR, "session");
+
+/**
+ * Reads a T_PULL_* variable, falling back to the pre-rename
+ * TELEGRAM_EXPORT_* name. New names always win when both are set.
+ */
+export function envValue(
+  name: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const current = env[name];
+  if (current !== undefined) return current;
+  if (!name.startsWith("T_PULL_")) return undefined;
+  return env[`TELEGRAM_EXPORT_${name.slice("T_PULL_".length)}`];
+}
+
+/**
+ * Moves the pre-rename config directory to its new location once, preserving
+ * credentials, the Telegram session, profiles and the export state database.
+ * An existing t-pull directory always wins; the legacy directory is left
+ * untouched in that case.
+ *
+ * This runs at import time so every path below resolves after the move. Tests
+ * are skipped to avoid touching a developer's real home directory; the
+ * T_PULL_SKIP_CONFIG_MIGRATION escape hatch is available for other tooling.
+ */
+function migrateLegacyConfigDir(): void {
+  if (
+    process.env.NODE_TEST_CONTEXT !== undefined ||
+    process.env.T_PULL_SKIP_CONFIG_MIGRATION === "1"
+  ) {
+    return;
+  }
+  if (existsSync(CONFIG_DIR) || !existsSync(LEGACY_CONFIG_DIR)) return;
+  try {
+    renameSync(LEGACY_CONFIG_DIR, CONFIG_DIR);
+    return;
+  } catch {
+    // Fall through to a copy when the directories are on different devices.
+  }
+  try {
+    cpSync(LEGACY_CONFIG_DIR, CONFIG_DIR, {
+      recursive: true,
+      force: true,
+      preserveTimestamps: true,
+    });
+  } catch {
+    // Best effort. A fresh config directory is still usable, but the user
+    // may need to sign in again if the copy was incomplete.
+  }
+}
+
+migrateLegacyConfigDir();
 
 export async function ensureConfigDir(): Promise<void> {
   await mkdir(CONFIG_DIR, { recursive: true, mode: 0o700 });

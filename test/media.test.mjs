@@ -39,11 +39,11 @@ import { settingsFor } from "./golden-fixture.mjs";
 for (const key of [
   "TELEGRAM_API_ID",
   "TELEGRAM_API_HASH",
-  "TELEGRAM_EXPORT_PROFILES",
-  "TELEGRAM_EXPORT_MEDIA",
-  "TELEGRAM_EXPORT_MEDIA_TYPES",
-  "TELEGRAM_EXPORT_MEDIA_MAX_SIZE",
-  "TELEGRAM_EXPORT_MEDIA_DIR",
+  "T_PULL_PROFILES",
+  "T_PULL_MEDIA",
+  "T_PULL_MEDIA_TYPES",
+  "T_PULL_MEDIA_MAX_SIZE",
+  "T_PULL_MEDIA_DIR",
 ]) {
   delete process.env[key];
 }
@@ -170,13 +170,13 @@ function makeDownloader(dir, client, settings = mediaSettings(), output) {
 
 async function withTempDir(prefix, run) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  const previous = process.env.TELEGRAM_EXPORT_STATE_DB;
-  process.env.TELEGRAM_EXPORT_STATE_DB = join(dir, "state.sqlite");
+  const previous = process.env.T_PULL_STATE_DB;
+  process.env.T_PULL_STATE_DB = join(dir, "state.sqlite");
   try {
     return await run(dir);
   } finally {
-    if (previous === undefined) delete process.env.TELEGRAM_EXPORT_STATE_DB;
-    else process.env.TELEGRAM_EXPORT_STATE_DB = previous;
+    if (previous === undefined) delete process.env.T_PULL_STATE_DB;
+    else process.env.T_PULL_STATE_DB = previous;
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -306,7 +306,7 @@ test("resolveMediaDir derives a sibling directory or expands an explicit path", 
 // ---------------------------------------------------------------------------
 
 test("downloads a document with a safe name, hash and 0600 mode", async () => {
-  await withTempDir("telegram-export-media-download-", async (dir) => {
+  await withTempDir("t-pull-media-download-", async (dir) => {
     const mediaDir = join(dir, "media");
     const client = fakeMediaClient();
     const settings = mediaSettings();
@@ -341,7 +341,7 @@ test("downloads a document with a safe name, hash and 0600 mode", async () => {
 });
 
 test("resumes a .part file from its size and verifies the full hash", async () => {
-  await withTempDir("telegram-export-media-resume-", async (dir) => {
+  await withTempDir("t-pull-media-resume-", async (dir) => {
     const mediaDir = join(dir, "media");
     const settings = mediaSettings();
     const item = message(11, {
@@ -378,7 +378,7 @@ test("resumes a .part file from its size and verifies the full hash", async () =
 });
 
 test("restarts a resumed .part from zero once when the server rejects the offset", async () => {
-  await withTempDir("telegram-export-media-offset-", async (dir) => {
+  await withTempDir("t-pull-media-offset-", async (dir) => {
     const mediaDir = join(dir, "media");
     const settings = mediaSettings();
     const item = message(12, {
@@ -418,7 +418,7 @@ test("restarts a resumed .part from zero once when the server rejects the offset
 });
 
 test("an existing final file with the expected size is reused without a download", async () => {
-  await withTempDir("telegram-export-media-existing-", async (dir) => {
+  await withTempDir("t-pull-media-existing-", async (dir) => {
     const mediaDir = join(dir, "media");
     const settings = mediaSettings();
     const content = dataFor(message(13));
@@ -451,7 +451,7 @@ test("an existing final file with the expected size is reused without a download
 });
 
 test("a same-size existing file is never overwritten by a different download", async () => {
-  await withTempDir("telegram-export-media-conflict-", async (dir) => {
+  await withTempDir("t-pull-media-conflict-", async (dir) => {
     const mediaDir = join(dir, "media");
     const settings = mediaSettings();
     const content = dataFor(message(14));
@@ -481,7 +481,7 @@ test("a same-size existing file is never overwritten by a different download", a
 });
 
 test("the media index is reusable, atomic and mode 0600", async () => {
-  await withTempDir("telegram-export-media-index-", async (dir) => {
+  await withTempDir("t-pull-media-index-", async (dir) => {
     const mediaDir = join(dir, "media");
     const settings = mediaSettings();
     const item = message(15, {
@@ -517,7 +517,7 @@ test("the media index is reusable, atomic and mode 0600", async () => {
 });
 
 test("the same file referenced twice is downloaded once and shares a path", async () => {
-  await withTempDir("telegram-export-media-dedupe-", async (dir) => {
+  await withTempDir("t-pull-media-dedupe-", async (dir) => {
     const mediaDir = join(dir, "media");
     const settings = mediaSettings();
     const first = message(16, {
@@ -555,7 +555,7 @@ test("the same file referenced twice is downloaded once and shares a path", asyn
 });
 
 test("a failed download names the message id, keeps .part and stays PII-free", async () => {
-  await withTempDir("telegram-export-media-failure-", async (dir) => {
+  await withTempDir("t-pull-media-failure-", async (dir) => {
     const mediaDir = join(dir, "media");
     const settings = mediaSettings();
     const item = message(18, {
@@ -589,7 +589,7 @@ test("a failed download names the message id, keeps .part and stays PII-free", a
 });
 
 test("photos mode ignores documents, and an over-limit file is skipped with a reason", async () => {
-  await withTempDir("telegram-export-media-limits-", async (dir) => {
+  await withTempDir("t-pull-media-limits-", async (dir) => {
     const mediaDir = join(dir, "media");
     const client = fakeMediaClient();
     const photos = mediaSettings({ mode: "photos", types: ["photo"] });
@@ -686,7 +686,7 @@ function dataByMessage(data) {
 }
 
 test("JSONL exports media-only messages and dedupes rows to one path", async () => {
-  await withTempDir("telegram-export-media-jsonl-", async (dir) => {
+  await withTempDir("t-pull-media-jsonl-", async (dir) => {
     const { messages, data } = integrationMessages();
     const client = fakeMediaClient(dataByMessage(data));
     const { outcome, output } = await runMediaExport(dir, messages, client, {
@@ -717,7 +717,7 @@ test("JSONL exports media-only messages and dedupes rows to one path", async () 
 });
 
 test("TOON and Markdown carry the media fields and attachment line", async () => {
-  await withTempDir("telegram-export-media-formats-", async (dir) => {
+  await withTempDir("t-pull-media-formats-", async (dir) => {
     const { messages, data } = integrationMessages();
 
     const toon = await runMediaExport(
@@ -759,7 +759,7 @@ test("TOON and Markdown carry the media fields and attachment line", async () =>
 });
 
 test("TOON incremental plans and appends with media header fields", async () => {
-  await withTempDir("telegram-export-media-toon-incremental-", async (dir) => {
+  await withTempDir("t-pull-media-toon-incremental-", async (dir) => {
     const { messages, data } = integrationMessages();
     const output = join(dir, "toon-inc.toon");
     const settings = settingsFor(output, {
@@ -809,7 +809,7 @@ test("TOON incremental plans and appends with media header fields", async () => 
 });
 
 test("media off keeps media-only messages out and adds no media fields", async () => {
-  await withTempDir("telegram-export-media-off-", async (dir) => {
+  await withTempDir("t-pull-media-off-", async (dir) => {
     const { messages } = integrationMessages();
     const { outcome, output } = await runMediaExport(dir, messages, {
       calls: [],
@@ -840,7 +840,7 @@ test("media off keeps media-only messages out and adds no media fields", async (
 });
 
 test("SQLite gains a media table only when media is enabled", async () => {
-  await withTempDir("telegram-export-media-sqlite-", async (dir) => {
+  await withTempDir("t-pull-media-sqlite-", async (dir) => {
     const { messages, data } = integrationMessages();
     const withMedia = await runMediaExport(
       dir,
@@ -909,7 +909,7 @@ test("SQLite gains a media table only when media is enabled", async () => {
 });
 
 test("sidecar, state and chunk manifest record media provenance", async () => {
-  await withTempDir("telegram-export-media-provenance-", async (dir) => {
+  await withTempDir("t-pull-media-provenance-", async (dir) => {
     const { messages, data } = integrationMessages();
     const output = join(dir, "plain.jsonl");
     const { outcome } = await runMediaExport(dir, messages, fakeMediaClient(dataByMessage(data)), {
@@ -963,7 +963,7 @@ test("sidecar, state and chunk manifest record media provenance", async () => {
 });
 
 test("a media download failure keeps the partial output and a re-run reuses files", async () => {
-  await withTempDir("telegram-export-media-partial-", async (dir) => {
+  await withTempDir("t-pull-media-partial-", async (dir) => {
     const { messages, data } = integrationMessages();
     // Message 3 is the first document; fail before its download completes.
     const failing = fakeMediaClient(dataByMessage(data), {
@@ -1005,7 +1005,7 @@ test("a media download failure keeps the partial output and a re-run reuses file
 });
 
 test("an over-limit file is skipped with a warning; text still exports", async () => {
-  await withTempDir("telegram-export-media-limit-export-", async (dir) => {
+  await withTempDir("t-pull-media-limit-export-", async (dir) => {
     const large = 2048;
     const messages = [
       message(1, {
@@ -1087,7 +1087,7 @@ test("media settings do not change the historical hash when off", () => {
 });
 
 test("a v4 state database migrates with media and preset defaults and preserved rows", async () => {
-  await withTempDir("telegram-export-media-state-v4-", async (dir) => {
+  await withTempDir("t-pull-media-state-v4-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const db = new Database(path);
     try {
@@ -1333,7 +1333,7 @@ async function invokeCli(argv, options) {
 }
 
 test("CLI media flags produce a JSON summary with media provenance", async () => {
-  await withTempDir("telegram-export-media-cli-", async (dir) => {
+  await withTempDir("t-pull-media-cli-", async (dir) => {
     const content = Buffer.from("cli-photo".padEnd(40, "c"));
     const messages = [
       message(1, { media: photoMedia({ size: content.length }) }),
@@ -1372,13 +1372,13 @@ test("CLI media flags produce a JSON summary with media provenance", async () =>
 });
 
 test("CLI media environment values are used and named in errors", async () => {
-  await withTempDir("telegram-export-media-cli-env-", async (dir) => {
+  await withTempDir("t-pull-media-cli-env-", async (dir) => {
     const content = Buffer.from("env-photo".padEnd(20, "e"));
     const messages = [
       message(1, { media: photoMedia({ size: content.length }) }),
     ];
-    process.env.TELEGRAM_EXPORT_MEDIA = "photos";
-    process.env.TELEGRAM_EXPORT_MEDIA_MAX_SIZE = "1024";
+    process.env.T_PULL_MEDIA = "photos";
+    process.env.T_PULL_MEDIA_MAX_SIZE = "1024";
     try {
       const { code, stdout } = await invokeCli(
         [
@@ -1397,26 +1397,26 @@ test("CLI media environment values are used and named in errors", async () => {
       assert.equal(summary.media.max_bytes, 1024);
       assert.equal(summary.media.files, 1);
     } finally {
-      delete process.env.TELEGRAM_EXPORT_MEDIA;
-      delete process.env.TELEGRAM_EXPORT_MEDIA_MAX_SIZE;
+      delete process.env.T_PULL_MEDIA;
+      delete process.env.T_PULL_MEDIA_MAX_SIZE;
     }
 
-    process.env.TELEGRAM_EXPORT_MEDIA_TYPES = "photo,telepathy";
+    process.env.T_PULL_MEDIA_TYPES = "photo,telepathy";
     try {
       const bad = await invokeCli(
         ["export", "--chat", "-1001", "--output", join(dir, "bad.jsonl")],
         { dir, service: cliService(messages, fakeMediaClient(() => content)) },
       );
       assert.equal(bad.code, 2);
-      assert.match(bad.stderr, /TELEGRAM_EXPORT_MEDIA_TYPES/);
+      assert.match(bad.stderr, /T_PULL_MEDIA_TYPES/);
     } finally {
-      delete process.env.TELEGRAM_EXPORT_MEDIA_TYPES;
+      delete process.env.T_PULL_MEDIA_TYPES;
     }
   });
 });
 
 test("CLI profiles can enable media and list-profiles shows it", async () => {
-  await withTempDir("telegram-export-media-cli-profile-", async (dir) => {
+  await withTempDir("t-pull-media-cli-profile-", async (dir) => {
     const content = Buffer.from("profile-photo".padEnd(24, "p"));
     const messages = [
       message(1, { media: photoMedia({ size: content.length }) }),
@@ -1484,7 +1484,7 @@ test("CLI profiles can enable media and list-profiles shows it", async () => {
 });
 
 test("CLI rejects bad media values and an unusable explicit directory before connecting", async () => {
-  await withTempDir("telegram-export-media-cli-errors-", async (dir) => {
+  await withTempDir("t-pull-media-cli-errors-", async (dir) => {
     let created = 0;
     const createService = async () => {
       created += 1;
