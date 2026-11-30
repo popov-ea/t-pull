@@ -23,7 +23,16 @@ import {
   toonNormalized,
   toonRow,
 } from "./render.js";
+import { formatIsoDate } from "./format.js";
 import { isMediaEnabled, type MediaInfo } from "./media.js";
+import {
+  PresetEngine,
+  buildPresetHeader,
+  type PresetHeaderOptions,
+  type PresetItem,
+  type PresetMediaReference,
+  type PresetRecordView,
+} from "./presets.js";
 import type { RedactionProvenance } from "./redaction.js";
 import { OUTPUT_SCHEMA_VERSION } from "./schema.js";
 import type { TokenCounter } from "./tokenizer.js";
@@ -120,6 +129,9 @@ export function createFormatter(
   outputPath: string,
   counter: TokenCounter,
 ): Formatter {
+  // Presets are always JSONL regardless of settings.format. The CLI forces
+  // jsonl, and this branch keeps direct callers honest too.
+  if (settings.preset) return new PresetFormatter();
   const factory = formatters.get(settings.format);
   if (!factory) {
     throw new Error(`No formatter registered for format: ${settings.format}`);
@@ -329,6 +341,171 @@ class JsonlFormatter extends TextFormatter {
     _thread?: ThreadInfo,
   ): Promise<void> {
     await this.write(jsonlLine(record));
+  }
+}
+
+function presetMedia(
+  record: OutputRecord,
+): PresetMediaReference | undefined {
+  const type = record.media_type;
+  const path = record.media_path;
+  if (typeof type !== "string" || typeof path !== "string") return undefined;
+  return {
+    type,
+    path,
+    ...(typeof record.media_size === "number"
+      ? { size: record.media_size }
+      : {}),
+    ...(typeof record.media_mime === "string"
+      ? { mime: record.media_mime }
+      : {}),
+    ...(typeof record.media_sha256 === "string"
+      ? { sha256: record.media_sha256 }
+      : {}),
+  };
+}
+
+function presetView(
+  message: Api.Message,
+  record: OutputRecord,
+  thread?: ThreadInfo,
+): PresetRecordView {
+  const replyToId =
+    thread?.replyToId ??
+    (typeof record.reply_to_id === "number" ? record.reply_to_id : undefined);
+  const threadRootId =
+    thread?.threadRootId ??
+    (typeof record.thread_root_id === "number"
+      ? record.thread_root_id
+      : undefined);
+  const media = presetMedia(record);
+  return {
+    id: typeof record.id === "number" ? record.id : message.id,
+    date:
+      typeof record.date === "string"
+        ? record.date
+        : formatIsoDate(message.date),
+    ...(typeof record.sender_id === "string"
+      ? { sender: record.sender_id }
+      : {}),
+    ...(typeof record.sender_name === "string"
+      ? { senderName: record.sender_name }
+      : {}),
+    text:
+      typeof record.text === "string" ? record.text : message.message ?? "",
+    ...(replyToId !== null && replyToId !== undefined ? { replyToId } : {}),
+    ...(threadRootId !== null && threadRootId !== undefined
+      ? { threadRootId }
+      : {}),
+    ...(media !== undefined ? { media } : {}),
+  };
+}
+
+/**
+ * Writes a preset dataset: one JSONL header line in init, then one line per
+ * extracted item. It reuses the normal single-file partial and zstd handling
+ * from TextFormatter. Chunking and resume are rejected before it is created.
+ */
+class PresetFormatter extends TextFormatter {
+  readonly name = "preset";
+  private engine: PresetEngine | undefined;
+  private header: string | undefined;
+  private flushed = false;
+
+  async init(context: FormatterContext): Promise<void> {
+    if (context.resume || context.incremental) {
+      throw new Error(
+        "Preset exports are single-file and do not support resume or incremental mode.",
+      );
+    }
+    const preset = context.settings.preset;
+    if (!preset) throw new Error("Preset settings are missing.");
+    this.engine = new PresetEngine(preset.name, preset.rules);
+    this.header = `${JSON.stringify(
+      buildPresetHeader({
+        preset,
+        source: {
+          chat_id: context.settings.group.id,
+          chat_title: context.settings.group.title,
+          topic_id: context.settings.topicId,
+        },
+        options: this.headerOptions(context),
+      }),
+    )}\n`;
+    await super.init(context);
+  }
+
+  private headerOptions(context: FormatterContext): PresetHeaderOptions {
+    const settings = context.settings;
+    return {
+      format: "jsonl",
+      compression: settings.compression,
+      fields: [...settings.fields],
+      threading: "nested",
+      chunking: false,
+      range: {
+        since: settings.since ?? null,
+        until: settings.until ?? null,
+        limit: settings.limit ?? null,
+      },
+      redaction: context.redaction
+        ? {
+            mode: context.redaction.mode,
+            ids: context.redaction.ids,
+            map_hash: context.redaction.mapHash,
+          }
+        : null,
+      media: context.media
+        ? {
+            mode: context.media.mode,
+            dir: context.media.dir,
+            types: [...context.media.types],
+            max_bytes: context.media.maxBytes,
+          }
+        : null,
+    };
+  }
+
+  protected async writeHeader(): Promise<void> {
+    if (this.header === undefined) {
+      throw new Error("The preset header is not prepared.");
+    }
+    await this.write(this.header);
+  }
+
+  private async writeItems(items: readonly PresetItem[]): Promise<void> {
+    for (const item of items) {
+      await this.write(`${JSON.stringify(item)}\n`);
+    }
+  }
+
+  protected async appendMessage(
+    message: Api.Message,
+    record: OutputRecord,
+    thread?: ThreadInfo,
+  ): Promise<void> {
+    if (!this.engine) throw new Error("Preset engine is not open.");
+    await this.writeItems(this.engine.push(presetView(message, record, thread)));
+  }
+
+  async finalize(): Promise<void> {
+    if (!this.flushed) {
+      this.flushed = true;
+      if (this.engine) await this.writeItems(this.engine.flush());
+    }
+    await super.finalize();
+  }
+
+  async abort(): Promise<void> {
+    try {
+      if (!this.flushed) {
+        this.flushed = true;
+        if (this.engine) await this.writeItems(this.engine.flush());
+      }
+    } catch {
+      // Keep whatever was written; the normal abort path still runs.
+    }
+    await super.abort();
   }
 }
 

@@ -79,6 +79,8 @@ test("state store creates, updates and reopens an export", async () => {
       assert.equal(record.mode, "full");
       assert.equal(record.profileName, null);
       assert.equal(record.profileHash, null);
+      assert.equal(record.preset, "none");
+      assert.equal(record.presetRulesHash, null);
       assert.equal(record.firstMessageDate, null);
       assert.equal(record.chunkingEnabled, false);
       assert.equal(record.chunkManifestPath, null);
@@ -247,6 +249,8 @@ test("exports table contains the roadmap fields and lookup indexes", async () =>
         "media_mode",
         "media_files",
         "media_bytes",
+        "preset",
+        "preset_rules_hash",
         "schema_version",
         "status",
         "started_at",
@@ -703,7 +707,7 @@ test("a newer state database schema version is rejected", async () => {
   await withTempDir("telegram-export-state-version-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const db = new Database(path);
-    db.pragma("user_version = 6");
+    db.pragma("user_version = 7");
     db.close();
 
     assert.throws(

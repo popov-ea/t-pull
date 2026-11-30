@@ -52,6 +52,7 @@ export function ProfilesScreen({
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
+  const [notice, setNotice] = useState<string | null>(null);
   const { columns, rows } = useTerminalSize();
 
   useEffect(() => {
@@ -175,7 +176,20 @@ export function ProfilesScreen({
             selected={selected}
             onSelectIndex={setSelected}
             onActivate={() => {
-              if (current) onApply(current);
+              if (!current) return;
+              if (
+                current.preset !== undefined &&
+                current.preset !== "none"
+              ) {
+                setNotice(
+                  `Profile "${current.name}" uses the ${current.preset} preset. ` +
+                    "Preset profiles are CLI-only until the TUI preset screen " +
+                    "is added; run telegram-export-cli with --profile.",
+                );
+                return;
+              }
+              setNotice(null);
+              onApply(current);
             }}
             onBack={onBack}
             query={query}
@@ -222,6 +236,24 @@ export function ProfilesScreen({
                   Output: {current.output}
                 </Text>
               ) : null}
+              {current.preset !== undefined && current.preset !== "none" ? (
+                <Text color={theme.warning} wrap="truncate">
+                  Preset: {current.preset} (CLI-only)
+                </Text>
+              ) : null}
+            </Box>
+          ) : null}
+          {notice ? (
+            <Box
+              flexDirection="column"
+              marginTop={1}
+              borderStyle="round"
+              borderColor={theme.warning}
+              paddingX={1}
+            >
+              <Text bold color={theme.warning} wrap="wrap">
+                {notice}
+              </Text>
             </Box>
           ) : null}
         </Box>

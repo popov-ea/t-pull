@@ -25,6 +25,7 @@ import {
  * safely, so they are rejected rather than approximated.
  */
 export function supportsIncremental(settings: ExportSettings): boolean {
+  if (settings.preset) return false;
   if (settings.chunking.enabled) return false;
   if (settings.compression !== "none") return false;
   return (

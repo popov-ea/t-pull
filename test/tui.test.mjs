@@ -537,6 +537,49 @@ test("ProfilesScreen lists sorted profiles and Enter applies the selected one", 
   });
 });
 
+test("ProfilesScreen blocks preset profiles with a CLI-only notice", async () => {
+  await withTempDir("telegram-export-tui-profiles-preset-", async (dir) => {
+    const path = join(dir, "profiles.json");
+    await writeFile(
+      path,
+      `${JSON.stringify(
+        {
+          schema_version: 1,
+          profiles: {
+            preset: {
+              chat: "-1001",
+              output: "/tmp/preset.jsonl",
+              preset: "qa",
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const applied = [];
+    const screen = await mount(
+      createElement(ProfilesScreen, {
+        account: ACCOUNT,
+        profilesPath: path,
+        onApply: (profile) => applied.push(profile),
+        onBack: noop,
+      }),
+    );
+
+    try {
+      assert.match(screen.text, /Preset: qa \(CLI-only\)/);
+      await screen.press("\r");
+      assert.equal(applied.length, 0);
+      assert.match(screen.text, /Preset profiles are CLI-only until/);
+      assert.match(screen.text, /TUI preset screen is added/);
+      assert.match(screen.text, /telegram-export-cli/);
+    } finally {
+      screen.unmount();
+    }
+  });
+});
+
 test("ReviewScreen shows the redaction mode when enabled", async () => {
   const screen = await mount(
     reviewScreen({

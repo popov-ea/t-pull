@@ -1086,7 +1086,7 @@ test("media settings do not change the historical hash when off", () => {
   );
 });
 
-test("a v4 state database migrates to v5 with media defaults and preserved rows", async () => {
+test("a v4 state database migrates with media and preset defaults and preserved rows", async () => {
   await withTempDir("telegram-export-media-state-v4-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const db = new Database(path);

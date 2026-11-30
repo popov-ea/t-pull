@@ -386,6 +386,14 @@ export function App() {
 
   const applyProfile = useCallback(
     (profile: ResolvedProfile) => {
+      if (profile.preset !== undefined && profile.preset !== "none") {
+        // The preset screen is workstream 1.4b. The Profiles screen blocks this
+        // first, but keep the guard here so no caller can start a normal export
+        // with preset settings silently ignored.
+        throw new Error(
+          "Preset profiles are CLI-only until the TUI preset screen is added.",
+        );
+      }
       resetExportRun();
 
       if (profile.fields === "all") {

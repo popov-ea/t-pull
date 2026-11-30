@@ -15,6 +15,7 @@ import {
   isValidDateString,
 } from "./config.js";
 import { MEDIA_TYPES, type MediaMode, type MediaType } from "./media.js";
+import { PRESET_SELECTIONS, type PresetSelection } from "./presets.js";
 import {
   REDACTION_ID_MODES,
   REDACTION_MODES,
@@ -72,6 +73,10 @@ export interface ExportProfile {
   readonly mediaTypes?: MediaType[];
   readonly mediaMaxSize?: number;
   readonly mediaDir?: string;
+  /** Structured extraction preset. CLI-only until the TUI preset screen lands. */
+  readonly preset?: PresetSelection;
+  /** Rules override file for the selected preset. */
+  readonly presetRules?: string;
 }
 
 export interface ProfilesFile {
@@ -225,6 +230,8 @@ const PROFILE_KEYS = [
   "media_types",
   "media_max_size",
   "media_dir",
+  "preset",
+  "preset_rules",
 ] as const;
 
 type PlainObject = Record<string, unknown>;
@@ -532,6 +539,14 @@ function validateProfile(
     1,
   );
   const mediaDir = optionalString(raw, "media_dir", path, source);
+  const preset = optionalEnum(
+    raw,
+    "preset",
+    path,
+    source,
+    PRESET_SELECTIONS,
+  );
+  const presetRules = optionalString(raw, "preset_rules", path, source);
 
   if (since !== undefined && until !== undefined && since > until) {
     fail(
@@ -553,6 +568,39 @@ function validateProfile(
       `${path}.resume`,
       "incremental and resume are mutually exclusive.",
     );
+  }
+  if (
+    presetRules !== undefined &&
+    (preset === undefined || preset === "none")
+  ) {
+    fail(
+      source,
+      `${path}.preset_rules`,
+      "preset_rules requires preset to be qa, decisions or action-items.",
+    );
+  }
+  if (preset !== undefined && preset !== "none") {
+    if (format !== undefined && format !== "jsonl") {
+      fail(
+        source,
+        `${path}.format`,
+        "preset exports produce JSONL; remove format or set it to jsonl.",
+      );
+    }
+    if (maxTokens !== undefined || chunking === true) {
+      fail(
+        source,
+        `${path}.chunking`,
+        "preset exports are single-file JSONL and cannot be chunked.",
+      );
+    }
+    if (incremental === true || resume === true) {
+      fail(
+        source,
+        `${path}.preset`,
+        "preset exports do not support incremental or resume mode.",
+      );
+    }
   }
 
   const profile = {
@@ -583,6 +631,8 @@ function validateProfile(
     ...(mediaTypes !== undefined ? { mediaTypes } : {}),
     ...(mediaMaxSize !== undefined ? { mediaMaxSize } : {}),
     ...(mediaDir !== undefined ? { mediaDir } : {}),
+    ...(preset !== undefined ? { preset } : {}),
+    ...(presetRules !== undefined ? { presetRules } : {}),
   } as Omit<ExportProfile, "name">;
   return attachProfileName(profile, name);
 }
@@ -718,6 +768,8 @@ const PROFILE_JSON_KEYS: ReadonlyArray<
   ["mediaTypes", "media_types"],
   ["mediaMaxSize", "media_max_size"],
   ["mediaDir", "media_dir"],
+  ["preset", "preset"],
+  ["presetRules", "preset_rules"],
 ];
 
 const PROFILE_FIELD_KEYS = new Set<string>(
@@ -940,6 +992,8 @@ const HASH_KEYS: ReadonlyArray<readonly [keyof ExportProfile, string]> = [
   ["mediaTypes", "media_types"],
   ["mediaMaxSize", "media_max_size"],
   ["mediaDir", "media_dir"],
+  ["preset", "preset"],
+  ["presetRules", "preset_rules"],
 ];
 
 /**

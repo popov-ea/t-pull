@@ -10,6 +10,14 @@ import {
 } from "../core/media.js";
 import { profileHash, type ExportProfile } from "../core/profiles.js";
 import {
+  PRESET_SELECTIONS,
+  loadPresetRules,
+  presetRulesHash,
+  resolvePresetRulesPath,
+  type PresetSelection,
+  type PresetSettings,
+} from "../core/presets.js";
+import {
   REDACTION_ID_MODES,
   REDACTION_MODES,
   type RedactionIdMode,
@@ -73,6 +81,10 @@ export interface ExportArgs {
   profile?: string;
   /** Profiles file path. Defaults to TELEGRAM_EXPORT_PROFILES or profiles.json. */
   profiles?: string;
+  /** Structured extraction preset. Replaces the normal export with JSONL. */
+  preset?: PresetSelection;
+  /** Preset rules override file. */
+  presetRules?: string;
 }
 
 export type ExportCommand =
@@ -113,6 +125,8 @@ export interface ResolvedExportOptions {
   media: MediaSettings;
   /** Provenance only. It never participates in hashSettings(). */
   profile?: { name: string; hash: string };
+  /** Present only when a structured extraction preset is selected. */
+  preset?: PresetSettings;
 }
 
 type OptionSpec = {
@@ -187,6 +201,10 @@ function invalidInteger(source: string, raw: string, expectation: string): never
   throw new CliUsageError(
     `Invalid ${source}: "${raw}". Expected ${expectation}.`,
   );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function parseInteger(
@@ -325,6 +343,20 @@ export function parseMediaTypes(raw: string, source: string): MediaType[] {
   return MEDIA_TYPES.filter((type) => selected.has(type));
 }
 
+export function parsePresetSelection(
+  raw: string,
+  source: string,
+): PresetSelection {
+  const value = raw.trim().toLowerCase();
+  if (!PRESET_SELECTIONS.includes(value as PresetSelection)) {
+    throw new CliUsageError(
+      `Invalid ${source}: "${raw}". Expected one of: ` +
+        `${PRESET_SELECTIONS.join(", ")}.`,
+    );
+  }
+  return value as PresetSelection;
+}
+
 export function parseFields(raw: string, source: string): Field[] {
   const value = raw.trim();
   if (!value) {
@@ -399,6 +431,8 @@ const EXPORT_OPTIONS: Record<string, OptionSpec> = {
   "media-dir": { type: "string" },
   profile: { type: "string" },
   profiles: { type: "string" },
+  preset: { type: "string" },
+  "preset-rules": { type: "string" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
 };
@@ -422,6 +456,24 @@ function parseExportValues(values: RawValues): ExportArgs {
   if (profiles !== undefined && profile === undefined) {
     throw new CliUsageError(
       "--profiles requires --profile for the export command.",
+    );
+  }
+
+  const presetValue = stringValue(values, "preset");
+  const preset =
+    presetValue === undefined
+      ? undefined
+      : parsePresetSelection(presetValue, "--preset");
+
+  const presetRulesValue = stringValue(values, "preset-rules");
+  const presetRules =
+    presetRulesValue === undefined ? undefined : trimString(presetRulesValue);
+  if (presetRulesValue !== undefined && !presetRules) {
+    throw new CliUsageError("Invalid --preset-rules: the path is empty.");
+  }
+  if (presetRules !== undefined && preset === "none") {
+    throw new CliUsageError(
+      "--preset-rules requires --preset qa, decisions or action-items.",
     );
   }
 
@@ -631,6 +683,8 @@ function parseExportValues(values: RawValues): ExportArgs {
     mediaDir,
     profile,
     profiles,
+    preset,
+    presetRules,
   };
 }
 
@@ -787,6 +841,17 @@ function envMediaDir(env: NodeJS.ProcessEnv): string | undefined {
   return readEnv(env, "TELEGRAM_EXPORT_MEDIA_DIR");
 }
 
+function envPreset(env: NodeJS.ProcessEnv): PresetSelection | undefined {
+  const raw = readEnv(env, "TELEGRAM_EXPORT_PRESET");
+  return raw === undefined
+    ? undefined
+    : parsePresetSelection(raw, "TELEGRAM_EXPORT_PRESET");
+}
+
+function envPresetRules(env: NodeJS.ProcessEnv): string | undefined {
+  return readEnv(env, "TELEGRAM_EXPORT_PRESET_RULES");
+}
+
 function profileFields(profile: ExportProfile | undefined): Field[] | undefined {
   if (profile?.fields === undefined) return undefined;
   if (profile.fields === "all") return [...ALL_FIELDS];
@@ -809,6 +874,7 @@ export function resolveExportOptions(
   config: AppConfig,
   env: NodeJS.ProcessEnv,
   profile?: ExportProfile,
+  cwd: string = process.cwd(),
 ): ResolvedExportOptions {
   // Validate every environment value even when a flag or profile overrides it:
   // a broken environment is a configuration error the caller should see.
@@ -826,6 +892,8 @@ export function resolveExportOptions(
     mediaTypes: envMediaTypes(env),
     mediaMaxSize: envMediaMaxSize(env),
     mediaDir: envMediaDir(env),
+    preset: envPreset(env),
+    presetRules: envPresetRules(env),
   };
 
   const chat = args.chat ?? profile?.chat;
@@ -837,15 +905,55 @@ export function resolveExportOptions(
   }
 
   const output = args.output ?? profile?.output;
-  const format =
-    args.format ?? fromEnv.format ?? profile?.format ?? config.format;
-  const threading =
-    args.threading ??
-    fromEnv.threading ??
-    profile?.threading ??
-    config.threading;
+
+  // Resolve the preset first: it changes format, fields, threading and the
+  // chunking rules for the whole run.
+  const presetSelection: PresetSelection =
+    args.preset ?? fromEnv.preset ?? profile?.preset ?? "none";
+
+  let explicitFormat:
+    | { value: ExportFormat; source: string }
+    | undefined;
+  if (args.format !== undefined) {
+    explicitFormat = { value: args.format, source: "--format" };
+  } else if (fromEnv.format !== undefined) {
+    explicitFormat = {
+      value: fromEnv.format,
+      source: "TELEGRAM_EXPORT_FORMAT",
+    };
+  } else if (profile?.format !== undefined) {
+    explicitFormat = {
+      value: profile.format,
+      source: `profile "${profile.name}"`,
+    };
+  }
+  if (
+    presetSelection !== "none" &&
+    explicitFormat !== undefined &&
+    explicitFormat.value !== "jsonl"
+  ) {
+    throw new CliUsageError(
+      `Preset exports produce JSONL: ${explicitFormat.source} selects ` +
+        `"${explicitFormat.value}". Remove it or use jsonl.`,
+    );
+  }
+
+  const format: ExportFormat =
+    presetSelection !== "none"
+      ? "jsonl"
+      : explicitFormat?.value ?? config.format;
+  const threading: ThreadingMode =
+    presetSelection !== "none"
+      ? "nested"
+      : args.threading ??
+        fromEnv.threading ??
+        profile?.threading ??
+        config.threading;
+  // Presets need id, date and sender fields to identify source messages.
   const fields =
-    args.fields ?? fromEnv.fields ?? profileFields(profile) ?? config.fields;
+    presetSelection !== "none"
+      ? [...ALL_FIELDS]
+      : args.fields ?? fromEnv.fields ?? profileFields(profile) ?? config.fields;
 
   // Zstandard is not applied to SQLite. Normalize it to "none" so the state
   // hash and resume checks match an export configured through the TUI.
@@ -874,8 +982,27 @@ export function resolveExportOptions(
         : profile?.maxTokens !== undefined
           ? true
           : config.chunking.enabled;
+  if (presetSelection !== "none") {
+    if (args.maxTokens !== undefined) {
+      throw new CliUsageError(
+        "Preset exports are single-file JSONL and cannot be chunked: remove " +
+          "--max-tokens.",
+      );
+    }
+    if (configuredEnabled) {
+      throw new CliUsageError(
+        "Preset exports are single-file JSONL and cannot be chunked. Remove " +
+          "the chunking budget from the profile or config, or pass --no-chunk.",
+      );
+    }
+  }
   // SQLite is never chunked; the TUI stores chunking as disabled for it.
-  const enabled = format === "sqlite" ? false : configuredEnabled;
+  const enabled =
+    presetSelection !== "none"
+      ? false
+      : format === "sqlite"
+        ? false
+        : configuredEnabled;
 
   const budget =
     args.maxTokens ?? profile?.maxTokens ?? config.chunking.budget;
@@ -957,6 +1084,21 @@ export function resolveExportOptions(
     );
   }
 
+  if (presetSelection !== "none") {
+    if (incremental) {
+      throw new CliUsageError(
+        "Preset exports do not support --incremental. Run a full preset " +
+          "export, or use --restart to discard an unfinished preset output.",
+      );
+    }
+    if (resume) {
+      throw new CliUsageError(
+        "Preset exports do not support --resume. Use --restart to discard an " +
+          "unfinished preset output and start over, or delete the partial file.",
+      );
+    }
+  }
+
   if (incremental) {
     if (chunking.enabled) {
       throw new CliUsageError(
@@ -1005,6 +1147,30 @@ export function resolveExportOptions(
     ...(mediaDir ? { dir: mediaDir } : {}),
   };
 
+  let preset: PresetSettings | undefined;
+  if (presetSelection !== "none") {
+    const requestedRules =
+      args.presetRules ?? fromEnv.presetRules ?? profile?.presetRules;
+    const rulesPath = resolvePresetRulesPath(requestedRules, cwd);
+    let rules;
+    try {
+      rules = loadPresetRules(rulesPath);
+    } catch (error) {
+      throw new CliUsageError(
+        `Could not load the preset rules: ${errorMessage(error)}`,
+      );
+    }
+    preset = {
+      name: presetSelection,
+      rules,
+      rulesHash: presetRulesHash(rules),
+    };
+  } else if (args.presetRules !== undefined) {
+    throw new CliUsageError(
+      "--preset-rules requires --preset qa, decisions or action-items.",
+    );
+  }
+
   return {
     chat,
     output,
@@ -1029,5 +1195,6 @@ export function resolveExportOptions(
     ...(profile
       ? { profile: { name: profile.name, hash: profileHash(profile) } }
       : {}),
+    ...(preset ? { preset } : {}),
   };
 }

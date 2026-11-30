@@ -60,6 +60,7 @@ import { ThreadIndex } from "./threading.js";
 import { createTokenCounter, type TokenCounter } from "./tokenizer.js";
 import {
   DEFAULT_THREADING,
+  ALL_FIELDS,
   type Compression,
   type ExportEvent,
   type ExportFormat,
@@ -70,6 +71,7 @@ import {
   type PartialKind,
   type ThreadingMode,
 } from "./types.js";
+import type { PresetName } from "./presets.js";
 
 export class ExportFailure extends Error {
   constructor(
@@ -127,6 +129,9 @@ interface ExportSidecar {
   settings_hash: string;
   mode: "full" | "incremental";
   profile: { name: string; hash: string } | null;
+  /** Present only when a structured extraction preset was selected. */
+  preset?: { name: PresetName; rules_hash: string } | null;
+  preset_schema_version?: 1;
   redaction: {
     mode: string;
     ids: string;
@@ -182,6 +187,35 @@ export async function runExport(
   runtime?: ExportRuntime,
 ): Promise<ExportOutcome> {
   const output = resolve(settings.output);
+  if (settings.preset) {
+    if (settings.chunking.enabled) {
+      throw new ExportFailure(
+        "Preset exports are single-file JSONL and cannot be chunked.",
+      );
+    }
+    if (runtime?.resume) {
+      throw new ExportFailure(
+        "Preset exports do not support resume. Delete the partial output or " +
+          "start a new export with --restart.",
+      );
+    }
+    if (runtime?.incremental) {
+      throw new ExportFailure(
+        "Preset exports do not support incremental mode.",
+      );
+    }
+    // The preset engine needs all fields for ids, dates and senders and the
+    // nested thread root. Direct callers get the same normalized settings as
+    // the CLI; non-preset exports are untouched.
+    settings = {
+      ...settings,
+      format: "jsonl",
+      fields: [...ALL_FIELDS],
+      threading: "nested",
+      chunking: { ...settings.chunking, enabled: false },
+    };
+  }
+  const preset = settings.preset;
   const chunked = settings.chunking.enabled && settings.format !== "sqlite";
   const threading = settings.threading ?? DEFAULT_THREADING;
   const effectiveSettings: ExportSettings =
@@ -439,6 +473,15 @@ export async function runExport(
       profile: runProfile
         ? { name: runProfile.name, hash: runProfile.hash }
         : null,
+      ...(preset
+        ? {
+            preset: {
+              name: preset.name,
+              rules_hash: preset.rulesHash,
+            },
+            preset_schema_version: 1 as const,
+          }
+        : {}),
       redaction: redactionProvenance
         ? {
             mode: redactionProvenance.mode,
@@ -700,6 +743,8 @@ export async function runExport(
           mediaMode: mediaEnabled ? mediaSettings!.mode : "none",
           mediaFiles: 0,
           mediaBytes: 0,
+          preset: preset?.name ?? "none",
+          presetRulesHash: preset?.rulesHash ?? null,
           schemaVersion: OUTPUT_SCHEMA_VERSION,
         });
       }

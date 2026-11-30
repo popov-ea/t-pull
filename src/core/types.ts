@@ -1,5 +1,6 @@
 import type { Dialog } from "teleproto/tl/custom/dialog";
 import type { MediaSettings } from "./media.js";
+import type { PresetSettings } from "./presets.js";
 import type {
   RedactionIdMode,
   RedactionMode,
@@ -360,6 +361,11 @@ export interface ExportSettings {
   estimatedTotal?: number;
   redaction?: RedactionSettings;
   media?: MediaSettings;
+  /**
+   * Structured extraction preset. When set the export is a single-file JSONL
+   * dataset, never chunked, and resume/incremental are not supported.
+   */
+  preset?: PresetSettings;
 }
 
 export type ExportPhase = "preparing" | "exporting" | "finalizing";
