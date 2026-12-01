@@ -6,7 +6,7 @@
 
 **Jump to:** [Quick start](#quick-start) · [Documentation](#documentation) · [AI and RAG](#ai-llm-and-rag-in-60-seconds) · [FAQ](#faq)
 
-- **Two interfaces:** an interactive terminal UI for choosing a group, topic, date range and options, plus a scriptable CLI for cron jobs, servers and pipelines.
+- **Three interfaces:** an interactive terminal UI for choosing a group, topic, date range and options, a scriptable CLI for cron jobs, servers and pipelines, and an MCP server for AI clients.
 - **Structured output:** TOON (token-efficient default), JSONL, Markdown and SQLite; optional Zstandard compression.
 - **Built for AI and RAG:** token-aware chunking with `manifest.json`, exact OpenAI tokenizers, approximate Claude/Gemini profiles, overlap, conversation threading and incremental exports.
 - **MCP server for AI clients:** search an existing SQLite/JSONL/TOON/Markdown export, or start a Telegram export or Qdrant push as a background job from Claude Desktop, Cursor or any MCP client. Use `--read-only` for the old no-Telegram mode.
