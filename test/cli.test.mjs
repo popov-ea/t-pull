@@ -916,6 +916,60 @@ test("legacy TELEGRAM_EXPORT_* defaults are accepted and T_PULL_* wins", async (
   });
 });
 
+test("list-topics --json prints forum topics and rejects non-forum groups", async () => {
+  await withTempState("t-pull-cli-topics-", async ({ dir }) => {
+    const topics = [
+      { id: 1, title: "General", pinned: false, closed: false },
+      { id: 42, title: "Announcements", pinned: true, closed: true },
+    ];
+    const service = makeService({
+      groups: [group({ isForum: true })],
+      topics,
+    });
+    const result = await invoke(
+      ["list-topics", "--chat", "-1001", "--json"],
+      { dir, service },
+    );
+
+    assert.equal(result.code, 0);
+    assert.deepEqual(JSON.parse(result.stdout), {
+      chat_id: "-1001",
+      chat_title: "Release planning",
+      username: "release",
+      is_forum: true,
+      topics,
+    });
+    assert.equal(service.closed, true);
+
+    const humanService = makeService({
+      groups: [group({ isForum: true })],
+      topics,
+    });
+    const human = await invoke(["list-topics", "--chat", "Release planning"], {
+      dir,
+      service: humanService,
+    });
+    assert.equal(human.code, 0);
+    assert.equal(human.stdout, "");
+    assert.match(human.stderr, /^1\tGeneral$/m);
+    assert.match(human.stderr, /^42\tAnnouncements \[pinned\] \[closed\]$/m);
+    assert.equal(humanService.closed, true);
+
+    const nonForumService = makeService();
+    const nonForum = await invoke(
+      ["list-topics", "--chat", "-1001", "--json"],
+      { dir, service: nonForumService },
+    );
+    assert.equal(nonForum.code, 2);
+    assert.match(nonForum.stderr, /not a forum group/);
+    assert.equal(nonForumService.closed, true);
+
+    const missing = await invoke(["list-topics", "--json"], { dir });
+    assert.equal(missing.code, 2);
+    assert.match(missing.stderr, /--chat/);
+  });
+});
+
 test("--profile supplies chat/output and records provenance without touching data", async () => {
   await withTempState("t-pull-cli-profile-", async ({ dir, statePath }) => {
     const profilePath = await writeProfilesFile(dir, {

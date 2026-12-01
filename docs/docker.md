@@ -68,19 +68,29 @@ docker run --rm \
 
 An export needs Telegram credentials and a signed-in session; the image contains neither. A container without credentials exits with code 2 and a configuration error before contacting Telegram. A container with credentials but no session exits with code 3 and asks you to sign in once.
 
-### Run the read-only MCP server
+### Run the MCP server
 
-The MCP server is a separate stdio process, so override the image entrypoint with `node`. Mount the export read-only and keep stdin open with `-i`:
+The MCP server is a separate stdio process, so override the image entrypoint with `node` and keep stdin open with `-i`. For read-only use, mount the export and config read-only and pass `--read-only`:
 
 ```bash
 docker run -i --rm \
   -v "$PWD/exports:/data:ro" \
   -v t-pull-config:/home/telegram/.config/t-pull:ro \
   --entrypoint node \
+  t-pull:local /app/dist/mcp.js --export /data/chat.sqlite --read-only
+```
+
+To let MCP start Telegram exports, make `/data` and the config volume writable. The saved session and credentials in the config volume are then used by background export jobs:
+
+```bash
+docker run -i --rm \
+  -v "$PWD/exports:/data" \
+  -v t-pull-config:/home/telegram/.config/t-pull \
+  --entrypoint node \
   t-pull:local /app/dist/mcp.js --export /data/chat.sqlite
 ```
 
-The image also provides `/usr/local/bin/t-pull-mcp`, so `--entrypoint t-pull-mcp` works with the same arguments. The server stays UID 10001, does not need Telegram credentials, and only reads the configured export plus its manifest or sidecar. See [MCP server](mcp.md) for client configuration.
+The image also provides `/usr/local/bin/t-pull-mcp`, so `--entrypoint t-pull-mcp` works with the same arguments. The server stays UID 10001. In write mode, bind mounts must be writable by that UID. See [MCP server](mcp.md) for client configuration and the full tool list.
 
 ### Signing in with Docker
 

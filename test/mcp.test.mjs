@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import Database from "better-sqlite3";
 import { Api } from "teleproto";
@@ -175,10 +176,11 @@ after(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function connect(exportPath, stateDbPath) {
+async function connect(exportPath, stateDbPath, options = {}) {
   const handle = await createMcpServer({
     exportPath,
     ...(stateDbPath ? { stateDbPath } : {}),
+    ...options,
   });
   const [clientTransport, serverTransport] =
     InMemoryTransport.createLinkedPair();
@@ -191,7 +193,7 @@ async function connect(exportPath, stateDbPath) {
     async close() {
       await client.close();
       await handle.server.close();
-      handle.source.close();
+      await handle.close();
     },
   };
 }
@@ -217,28 +219,88 @@ async function withSource(key, callback, stateDbPath) {
   }
 }
 
-test("tools/list exposes all read-only tools", async () => {
+test("tools/list exposes read tools and background write jobs", async () => {
   await withSource("jsonl", async ({ client }) => {
     const { tools } = await client.listTools();
     assert.deepEqual(
       tools.map((tool) => tool.name).sort(),
       [
+        "cancel_job",
         "describe_export",
         "get_context",
+        "get_job_status",
         "get_message",
         "get_thread",
         "list_chats",
         "list_exports",
+        "list_jobs",
+        "list_profiles",
+        "list_telegram_chats",
+        "list_telegram_topics",
         "list_topics",
         "search_messages",
+        "start_export",
+        "start_push",
       ],
     );
+
+    const readOnly = new Set([
+      "describe_export",
+      "get_context",
+      "get_job_status",
+      "get_message",
+      "get_thread",
+      "list_chats",
+      "list_exports",
+      "list_jobs",
+      "list_profiles",
+      "list_topics",
+      "search_messages",
+    ]);
+    const networkReadOnly = new Set([
+      "list_telegram_chats",
+      "list_telegram_topics",
+    ]);
     for (const tool of tools) {
-      assert.equal(tool.annotations?.readOnlyHint, true, tool.name);
-      assert.equal(tool.annotations?.idempotentHint, true, tool.name);
-      assert.equal(tool.annotations?.openWorldHint, false, tool.name);
+        if (readOnly.has(tool.name)) {
+          assert.equal(tool.annotations?.readOnlyHint, true, tool.name);
+          assert.equal(tool.annotations?.idempotentHint, true, tool.name);
+          assert.equal(tool.annotations?.openWorldHint, false, tool.name);
+        } else if (networkReadOnly.has(tool.name)) {
+          assert.equal(tool.annotations?.readOnlyHint, true, tool.name);
+          assert.equal(tool.annotations?.idempotentHint, true, tool.name);
+          assert.equal(tool.annotations?.openWorldHint, true, tool.name);
+        } else {
+          assert.equal(tool.annotations?.readOnlyHint, false, tool.name);
+          assert.equal(tool.annotations?.destructiveHint, true, tool.name);
+          assert.equal(tool.annotations?.idempotentHint, false, tool.name);
+        }
     }
   });
+});
+
+test("read-only mode hides export, push and job control tools", async () => {
+  const connection = await connect(FIXTURES.jsonl.output, FIXTURES.jsonl.stateDb, {
+    readOnly: true,
+  });
+  try {
+    const { tools } = await connection.client.listTools();
+    const names = tools.map((tool) => tool.name);
+    for (const name of [
+      "start_export",
+      "start_push",
+      "get_job_status",
+      "cancel_job",
+      "list_jobs",
+    ]) {
+      assert.equal(names.includes(name), false, name);
+    }
+    assert.equal(names.includes("list_telegram_chats"), false);
+    assert.equal(names.includes("list_telegram_topics"), false);
+    assert.equal(names.includes("list_profiles"), false);
+  } finally {
+    await connection.close();
+  }
 });
 
 test("describe_export reports capabilities for every format", async () => {
@@ -935,14 +997,43 @@ test("invalid, empty, unsupported and corrupt exports fail clearly", async () =>
   );
 });
 
+test("stdio MCP server starts without an export and exposes export jobs", async () => {
+  const dir = await mkdtemp(join(root, "stdio-"));
+  const client = new Client({ name: "stdio-test", version: "1.0.0" });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [MCP_ENTRY, "--state-db", join(dir, "state.sqlite")],
+    cwd: root,
+    stderr: "pipe",
+  });
+  try {
+    await client.connect(transport);
+    const { tools } = await client.listTools();
+    const names = tools.map((tool) => tool.name);
+    assert.equal(names.includes("start_export"), true);
+    assert.equal(names.includes("start_push"), true);
+
+    const described = await client.callTool({
+      name: "describe_export",
+      arguments: {},
+    });
+    assert.equal(described.isError, true);
+    assert.match(described.content[0].text, /No active export/);
+  } finally {
+    await client.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("CLI prints help and version and exits 2 without a usable export", async () => {
   const help = spawnSync(process.execPath, [MCP_ENTRY, "--help"], {
     encoding: "utf8",
     env: { ...process.env, T_PULL_STATE_DB: join(root, "cli-state.sqlite") },
   });
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /Read-only MCP server/);
+  assert.match(help.stdout, /MCP server for existing/);
   assert.match(help.stdout, /--export/);
+  assert.match(help.stdout, /--read-only/);
   assert.equal(help.stderr, "");
 
   const version = spawnSync(process.execPath, [MCP_ENTRY, "--version"], {
@@ -951,12 +1042,12 @@ test("CLI prints help and version and exits 2 without a usable export", async ()
   assert.equal(version.status, 0);
   assert.equal(version.stdout.trim(), PACKAGE.version);
 
-  const missing = spawnSync(process.execPath, [MCP_ENTRY], {
+  const missing = spawnSync(process.execPath, [MCP_ENTRY, "--read-only"], {
     encoding: "utf8",
     env: { ...process.env, T_PULL_STATE_DB: join(root, "cli-state.sqlite") },
   });
   assert.equal(missing.status, 2);
-  assert.match(missing.stderr, /--export is required/);
+  assert.match(missing.stderr, /--read-only requires --export/);
   assert.doesNotMatch(missing.stderr, /\n\s+at /);
 
   const missingFile = spawnSync(
