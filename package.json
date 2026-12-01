@@ -3,7 +3,7 @@
   "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Export Telegram group chats and forum topics to TOON, JSONL, Markdown or SQLite for LLM, RAG and data workflows. TUI, CLI and read-only MCP server.",
+  "description": "Export Telegram group chats and forum topics to TOON, JSONL, Markdown or SQLite for LLM, RAG and data workflows. TUI, CLI and MCP server.",
   "license": "MIT",
   "repository": {
     "type": "git",

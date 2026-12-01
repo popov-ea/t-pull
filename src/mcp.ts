@@ -28,28 +28,33 @@ function helpText(): string {
   return `\
 ${CLI_NAME} ${readVersion()}
 
-Read-only MCP server for an existing t-pull output.
+MCP server for existing t-pull exports and background Telegram exports.
 
 Usage:
-  ${CLI_NAME} --export <path> [--state-db <path>] [--verbose]
+  ${CLI_NAME} [--export <path>] [--state-db <path>] [--read-only] [--verbose]
   ${CLI_NAME} --help
   ${CLI_NAME} --version
 
 Options:
-  --export <path>     Export file or chunked folder with manifest.json. Required.
-                      Supports SQLite, JSONL, TOON, Markdown and chunked folders.
-  --state-db <path>   Read-only state database used by list_exports.
+  --export <path>     Optional export to open at startup: SQLite, JSONL, TOON,
+                      Markdown or a chunked folder with manifest.json.
+  --state-db <path>   State database used by list_exports and export jobs.
                       Default: T_PULL_STATE_DB or
                       ~/.config/t-pull/state.sqlite
+  --read-only         Disable all Telegram/Qdrant access, including export and
+                      push jobs and live chat/topic listing. Requires --export.
   --verbose           Log startup information to stderr.
   -h, --help          Print this help.
   -v, --version       Print the version.
 
-The server speaks MCP over stdio. It never connects to Telegram, never writes
-exports, and never returns media file contents. stdout is reserved for MCP.
+Without --read-only, the server can start Telegram exports and Qdrant pushes
+using the saved t-pull session. stdout is reserved for MCP. Media file contents
+are never returned.
 
-Example:
+Examples:
   ${CLI_NAME} --export ~/exports/chat.sqlite
+  ${CLI_NAME} --export ~/exports/chat.sqlite --read-only
+  ${CLI_NAME} --state-db ~/.config/t-pull/state.sqlite
 `;
 }
 
@@ -71,6 +76,7 @@ export async function runMcpCli(
   let values: {
     export?: string;
     "state-db"?: string;
+    "read-only"?: boolean;
     verbose?: boolean;
     help?: boolean;
     version?: boolean;
@@ -83,6 +89,7 @@ export async function runMcpCli(
       options: {
         export: { type: "string" },
         "state-db": { type: "string" },
+        "read-only": { type: "boolean" },
         verbose: { type: "boolean" },
         help: { type: "boolean", short: "h" },
         version: { type: "boolean", short: "v" },
@@ -105,13 +112,16 @@ export async function runMcpCli(
   }
 
   const exportArg = values.export?.trim();
-  if (!exportArg) {
-    stderr.write(`${CLI_NAME}: --export is required.\n`);
+  const readOnly = values["read-only"] === true;
+  if (readOnly && !exportArg) {
+    stderr.write(
+      `${CLI_NAME}: --read-only requires --export <path>.\n`,
+    );
     stderr.write(`Run ${CLI_NAME} --help for usage.\n`);
     return 2;
   }
 
-  const exportPath = expandPath(exportArg, cwd);
+  const exportPath = exportArg ? expandPath(exportArg, cwd) : undefined;
   const stateDbPath = values["state-db"]?.trim()
     ? expandPath(values["state-db"], cwd)
     : defaultStateDbPath(cwd);
@@ -119,8 +129,9 @@ export async function runMcpCli(
   let handle: McpServerHandle;
   try {
     handle = createMcpServer({
-      exportPath,
+      ...(exportPath === undefined ? {} : { exportPath }),
       stateDbPath,
+      readOnly,
       version: readVersion(),
     });
   } catch (error) {
@@ -132,7 +143,7 @@ export async function runMcpCli(
     return 1;
   }
 
-  const { server, source } = handle;
+  const { server } = handle;
   let closing = false;
   const shutdown = (): void => {
     if (closing) return;
@@ -141,8 +152,10 @@ export async function runMcpCli(
       .close()
       .catch(() => undefined)
       .finally(() => {
-        source.close();
-        process.exit(0);
+        void handle
+          .close()
+          .catch(() => undefined)
+          .finally(() => process.exit(0));
       });
   };
   process.once("SIGINT", shutdown);
@@ -152,14 +165,22 @@ export async function runMcpCli(
     const transport = new StdioServerTransport();
     await server.connect(transport);
   } catch (error) {
-    source.close();
+    try {
+      await handle.close();
+    } catch {
+      // Preserve the original connection error.
+    }
     stderr.write(`${CLI_NAME}: ${errorMessage(error)}\n`);
     return 1;
   }
 
   if (values.verbose) {
+    const active = handle.source
+      ? handle.source.metadata().format
+      : "no active export";
     stderr.write(
-      `${CLI_NAME}: serving ${source.metadata().format} export over stdio (read-only).\n`,
+      `${CLI_NAME}: serving ${active} over stdio ` +
+        `(${readOnly ? "read-only" : "export jobs enabled"}).\n`,
     );
   }
   return 0;

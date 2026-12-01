@@ -114,6 +114,11 @@ export type ListProfilesCommand =
   | { kind: "version" }
   | { kind: "list-profiles"; json: boolean; profiles?: string };
 
+export type ListTopicsCommand =
+  | { kind: "help" }
+  | { kind: "version" }
+  | { kind: "list-topics"; chat: string; json: boolean };
+
 export interface ResolvedExportOptions {
   chat: string;
   output?: string;
@@ -757,6 +762,36 @@ export function parseListChatsCommand(args: readonly string[]): ListChatsCommand
     throw new CliUsageError(`Unexpected argument: ${positionals[0]}`);
   }
   return { kind: "list", json: booleanValue(values, "json") };
+}
+
+export function parseListTopicsCommand(
+  args: readonly string[],
+): ListTopicsCommand {
+  const { values, positionals } = parseStrict(args, {
+    chat: { type: "string" },
+    json: { type: "boolean" },
+    help: { type: "boolean", short: "h" },
+    version: { type: "boolean", short: "v" },
+  });
+
+  if (booleanValue(values, "help")) return { kind: "help" };
+  if (booleanValue(values, "version")) return { kind: "version" };
+  if (positionals.length > 0) {
+    throw new CliUsageError(`Unexpected argument: ${positionals[0]}`);
+  }
+
+  const chatValue = stringValue(values, "chat");
+  const chat = chatValue === undefined ? undefined : trimString(chatValue);
+  if (!chat) {
+    throw new CliUsageError(
+      "Missing required option: --chat <id|@username|title>.",
+    );
+  }
+  return {
+    kind: "list-topics",
+    chat,
+    json: booleanValue(values, "json"),
+  };
 }
 
 export function parseListProfilesCommand(

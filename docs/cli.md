@@ -11,6 +11,7 @@ t-pull-cli export --chat <id|@username|title> --output <path> [options]
 t-pull-cli export --profile <name> [--profiles <path>] [options]
 t-pull-cli push --input <path> --collection <name> --embeddings <provider> [options]
 t-pull-cli list-chats [--json]
+t-pull-cli list-topics --chat <id|@username|title> [--json]
 t-pull-cli list-profiles [--json] [--profiles <path>]
 t-pull-cli --help
 t-pull-cli --version
@@ -27,6 +28,8 @@ npm run cli -- list-chats --json
 `--chat` accepts an exact Telegram group id (including negative ids such as `-1001234567890`), an `@username`, or a group title. Resolution tries an exact id, then an exact `@username`, then an exact title, then a unique case-insensitive title match. A missing or ambiguous query exits with code 2 and prints the candidates.
 
 `list-chats --json` prints the array on stdout. Without `--json`, the human-readable table goes to stderr, keeping stdout reserved for machine-readable output.
+
+`list-topics --json` prints `{chat_id, chat_title, username, is_forum, topics: [{id, title, pinned, closed}]}` on stdout. Without `--json`, one topic per line goes to stderr. A non-forum group exits 2. This command is also used by the MCP server to discover topic IDs.
 
 `list-profiles --json` prints `[{name, chat, output, format, mode, fast, redaction, redact_ids, media, media_types, media_max_size, media_dir, preset, preset_rules, formatter, hash}]` on stdout; `mode` is `full`, `incremental` or `resume`, `fast` is a boolean, `redaction` is `none`, `basic` or `strict`, and `formatter` is the plugin module or `null`. Without `--json`, the table goes to stderr. A missing profiles file is an empty list with exit code 0; a malformed file exits 2.
 
@@ -104,7 +107,7 @@ Invalid environment values are configuration errors and name the variable in the
 
 | Code | Meaning |
 |---:|---|
-| 0 | Success, `list-chats` finished, `--resume` found nothing to resume, an incremental run found nothing new, or a push completed with nothing to do. |
+| 0 | Success, `list-chats` or `list-topics` finished, `--resume` found nothing to resume, an incremental run found nothing new, or a push completed with nothing to do. |
 | 2 | Configuration or usage error: bad flags, environment, profile, date, fields or topic; invalid or unwritable redaction map; missing credentials; unknown or ambiguous chat; output or partial conflict; missing or unverifiable incremental base; push input, options or collection vector size. |
 | 3 | Authentication error: not signed in, or a fatal session error. Sign in once with `t-pull`. |
 | 4 | Flood wait exhausted: Telegram asked the client to wait longer than it waits automatically, or fast mode exhausted its flood-wait retries. The partial output is kept. |

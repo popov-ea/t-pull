@@ -9,7 +9,7 @@
 - **Two interfaces:** an interactive terminal UI for choosing a group, topic, date range and options, plus a scriptable CLI for cron jobs, servers and pipelines.
 - **Structured output:** TOON (token-efficient default), JSONL, Markdown and SQLite; optional Zstandard compression.
 - **Built for AI and RAG:** token-aware chunking with `manifest.json`, exact OpenAI tokenizers, approximate Claude/Gemini profiles, overlap, conversation threading and incremental exports.
-- **Read-only MCP server:** query an existing SQLite/JSONL/TOON/Markdown export from Claude Desktop, Cursor or any MCP client. No Telegram connection, no writes and no media contents.
+- **MCP server for AI clients:** search an existing SQLite/JSONL/TOON/Markdown export, or start a Telegram export or Qdrant push as a background job from Claude Desktop, Cursor or any MCP client. Use `--read-only` for the old no-Telegram mode.
 - **Reliable long runs:** partial files, checkpointed state, and crash-safe resume for JSONL and SQLite.
 - **Private by default:** exports stay on your machine; redaction and media downloads are opt-in. The separate `push` command sends data only to the embedding provider and Qdrant you configure.
 - **Repeatable by design:** named profiles, JSON progress logs, stable exit codes, Docker support and an opt-in fast fetch mode.
@@ -18,7 +18,7 @@
 |---|---|
 | **Telegram input** | Groups, supergroups and forum topics visible to your signed-in account; optional date range and message limit. |
 | **Outputs** | TOON, JSONL, Markdown or SQLite; optional zstd; token-budgeted chunk folders with a manifest. |
-| **Interfaces** | `t-pull` (interactive TUI) and `t-pull-cli` (no-TTY CLI). |
+| **Interfaces** | `t-pull` (interactive TUI), `t-pull-cli` (no-TTY CLI) and `t-pull-mcp` (stdio MCP server). |
 | **AI / LLM / RAG** | Token profiles, chunk manifests, thread fields, deterministic extraction presets and Qdrant vector push. |
 | **Reliability** | Partial outputs, state checkpoints, resume for JSONL/SQLite, incremental single-file exports. |
 | **Privacy** | Local exports, optional best-effort redaction, opt-in media downloads, no telemetry. |
@@ -80,7 +80,7 @@ The README is the overview. The detailed guides live in [`docs/`](docs/):
 | [Media downloads](docs/media.md) | Photos/documents, size and type filters, SQLite media table |
 | [Privacy and redaction](docs/privacy.md) | Credentials/session, state DB, redaction, push data flow |
 | [AI and RAG workflows](docs/ai-rag.md) | Chunked context, SQLite/push, presets, Python example |
-| [MCP server](docs/mcp.md) | Read-only MCP over existing exports, client setup, tools/resources/prompts |
+| [MCP server](docs/mcp.md) | Read exports, start background Telegram exports and Qdrant pushes, client setup, tools/resources/prompts |
 | [Docker and distribution](docs/docker.md) | Build/run/sign-in, non-root volumes, release status |
 | [FAQ](docs/faq.md) | Full answers to export, LLM, privacy and format questions |
 | [Limitations](docs/limitations.md) | Exact limits and non-goals |
@@ -186,7 +186,7 @@ t-pull-cli push --input ./exports/product-community.sqlite \
 
 Use `--preset qa`, `--preset decisions` or `--preset action-items` for small deterministic JSONL datasets. Use local Ollama or `--embeddings none` when text must not leave your machine.
 
-For Claude Desktop, Cursor or another MCP client, run `t-pull-mcp --export ./exports/product-community.sqlite` to search and read the existing export over stdio. The server is read-only and never connects to Telegram.
+For Claude Desktop, Cursor or another MCP client, run `t-pull-mcp --export ./exports/product-community.sqlite` to search and read the existing export over stdio. Without `--read-only`, the same server can start background Telegram exports and Qdrant pushes, then switch the active export when the job completes.
 
 [AI and RAG workflows →](docs/ai-rag.md) · [MCP server →](docs/mcp.md) · [Chunking →](docs/chunking.md) · [Presets →](docs/presets.md) · [Vector push →](docs/vector-push.md)
 
@@ -197,6 +197,7 @@ For Claude Desktop, Cursor or another MCP client, run `t-pull-mcp --export ./exp
 - Redaction is best-effort: `--redact basic` replaces structured PII, `--redact strict` also replaces sender names/usernames seen in the export; `--redact-ids` changes sender IDs. Review the output before sharing.
 - Media files are raw downloads; redaction does not apply to image or document contents. Protect the media directory.
 - `push` sends exported text to the embedding provider you choose and vectors/payloads to Qdrant; formatter plugins run with full trust and can make their own network calls.
+- MCP write mode can start exports and pushes with the saved Telegram session and write to disk. Use `--read-only` for untrusted clients or read-only workflows.
 
 [Privacy, redaction and data flow →](docs/privacy.md)
 

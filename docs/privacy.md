@@ -16,6 +16,8 @@ The first run asks for an API ID and API hash from [my.telegram.org](https://my.
 
 The config directory is created with mode `0700`, and files with mode `0600`. **The session grants access to your Telegram account**; treat it like a password. Sign out from the TUI Account screen to delete the local session. Never commit credentials, session strings, profiles containing secrets, exported chats or redaction maps.
 
+The MCP server in write mode reuses the saved credentials and session through `t-pull-cli` background jobs. It never returns credentials or the session to the MCP client, but the client can start exports, write files, download media and push to Qdrant. Start MCP with `--read-only` when the client should not have that access; read-only mode does not contact Telegram, does not read credentials, the session or profiles, and does not start jobs.
+
 The exporter is read-only toward Telegram: it does not send, edit or delete messages.
 
 ## What the state database stores

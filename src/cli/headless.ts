@@ -72,6 +72,7 @@ import {
   type ExportFormat,
   type GroupSummary,
   type HumanError,
+  type TopicSummary,
 } from "../core/types.js";
 import {
   CLI_NAME,
@@ -79,6 +80,7 @@ import {
   parseExportCommand,
   parseListChatsCommand,
   parseListProfilesCommand,
+  parseListTopicsCommand,
   resolveExportOptions,
   type ExportArgs,
 } from "./args.js";
@@ -161,6 +163,7 @@ Usage:
   ${CLI_NAME} push --input <path> --collection <name> \\
     --embeddings openai|ollama|none [options]
   ${CLI_NAME} list-chats [--json]
+  ${CLI_NAME} list-topics --chat <id|@username|title> [--json]
   ${CLI_NAME} list-profiles [--json] [--profiles <path>]
   ${CLI_NAME} --help
   ${CLI_NAME} --version
@@ -169,6 +172,7 @@ Commands:
   export         Export a group to a file or, with chunking, to a folder.
   push           Push an existing JSONL or SQLite export to Qdrant.
   list-chats     List groups available to the signed-in account.
+  list-topics    List forum topics for one group.
   list-profiles  List named export profiles from the profiles file.
 
 Export options:
@@ -1650,6 +1654,122 @@ async function runListChatsCommand(
   }
 }
 
+async function runListTopicsCommand(
+  chat: string,
+  json: boolean,
+  deps: CliDeps,
+  stdout: CliWriter,
+  stderr: CliWriter,
+): Promise<number> {
+  let service: TelegramService | undefined;
+  try {
+    const credentials = await loadCredentialsOrFail(deps);
+    if (!credentials) {
+      throw new CliUsageError(
+        `Telegram API credentials are missing. ${CREDENTIAL_HINT}`,
+      );
+    }
+
+    try {
+      service = await (
+        deps.createService ?? TelegramService.create
+      )(credentials);
+    } catch (error) {
+      throw classifyServiceError(error, "startup");
+    }
+
+    let authorized: boolean;
+    try {
+      authorized = await service.isAuthorized();
+    } catch (error) {
+      throw classifyServiceError(error, "runtime");
+    }
+    if (!authorized) {
+      throw new CliFailure(EXIT_AUTH, {
+        message: "Not signed in to Telegram.",
+        hint: AUTH_HINT,
+        fatalAuth: true,
+      });
+    }
+
+    let groups: GroupSummary[];
+    try {
+      groups = await service.groups();
+    } catch (error) {
+      throw classifyServiceError(error, "runtime");
+    }
+
+    const group = resolveChat(groups, chat);
+    if (!group.isForum) {
+      throw new CliUsageError(
+        `"${group.title}" is not a forum group; it has no topics.`,
+      );
+    }
+
+    let topics: TopicSummary[];
+    try {
+      topics = await service.topics(group);
+    } catch (error) {
+      throw classifyServiceError(error, "runtime");
+    }
+
+    if (json) {
+      stdout.write(
+        `${JSON.stringify(
+          {
+            chat_id: group.id,
+            chat_title: group.title,
+            username: group.username ?? null,
+            is_forum: true,
+            topics: topics.map((topic) => ({
+              id: topic.id,
+              title: topic.title,
+              pinned: topic.pinned,
+              closed: topic.closed,
+            })),
+          },
+          null,
+          2,
+        )}\n`,
+      );
+    } else if (topics.length === 0) {
+      stderr.write("No topics found.\n");
+    } else {
+      stderr.write(
+        `${topics
+          .map(
+            (topic) =>
+              `${topic.id}\t${topic.title}` +
+              (topic.pinned ? " [pinned]" : "") +
+              (topic.closed ? " [closed]" : ""),
+          )
+          .join("\n")}\n`,
+      );
+    }
+    return EXIT_SUCCESS;
+  } catch (error) {
+    if (error instanceof CliUsageError) {
+      stderr.write(humanErrorText(usageHuman(error.message)));
+      return EXIT_CONFIG;
+    }
+    if (error instanceof CliFailure) {
+      stderr.write(humanErrorText(error.human, error.partialPath));
+      return error.exitCode;
+    }
+    const human = describeError(error);
+    stderr.write(humanErrorText(human));
+    return service === undefined ? EXIT_CONFIG : EXIT_PARTIAL;
+  } finally {
+    if (service) {
+      try {
+        await service.close();
+      } catch {
+        // Closing never changes the command outcome.
+      }
+    }
+  }
+}
+
 async function runListProfilesCommand(
   json: boolean,
   profilesPath: string | undefined,
@@ -1794,6 +1914,25 @@ export async function runCli(
       return await runListChatsCommand(parsed.json, deps, stdout, stderr);
     }
 
+    if (command === "list-topics") {
+      const parsed = parseListTopicsCommand(rest);
+      if (parsed.kind === "help") {
+        stdout.write(helpText());
+        return EXIT_SUCCESS;
+      }
+      if (parsed.kind === "version") {
+        stdout.write(`${readVersion()}\n`);
+        return EXIT_SUCCESS;
+      }
+      return await runListTopicsCommand(
+        parsed.chat,
+        parsed.json,
+        deps,
+        stdout,
+        stderr,
+      );
+    }
+
     if (command === "list-profiles") {
       const parsed = parseListProfilesCommand(rest);
       if (parsed.kind === "help") {
@@ -1814,8 +1953,8 @@ export async function runCli(
     }
 
     throw new CliUsageError(
-      `Unknown command: ${command}. Expected "export", "push", "list-chats" ` +
-        `or "list-profiles".`,
+      `Unknown command: ${command}. Expected "export", "push", "list-chats", ` +
+        `"list-topics" or "list-profiles".`,
     );
   } catch (error) {
     if (error instanceof CliUsageError) {
