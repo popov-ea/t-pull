@@ -468,16 +468,16 @@ export class JobManager {
     }
     job.child = null;
     job.exitCode = job.exitCode ?? code;
-    job.finishedAt = now();
 
     if (error !== undefined) {
       job.status = "failed";
       job.error = job.error ?? errorMessage(error);
+      job.finishedAt = now();
     } else if (job.cancelRequested) {
       job.status = "cancelled";
       job.error = job.error ?? `${this.label(job)} cancelled.`;
+      job.finishedAt = now();
     } else if (code === 0) {
-      job.status = "complete";
       if (!job.result) {
         const flag = job.flags[job.flags.length - 1];
         job.result = flag ? { status: flag } : { status: "done" };
@@ -485,12 +485,15 @@ export class JobManager {
       if (job.kind === "export") {
         await this.activate(job);
       }
+      job.status = "complete";
+      job.finishedAt = now();
     } else {
       job.status = "failed";
       job.error =
         job.error ??
         job.stderrTail[job.stderrTail.length - 1] ??
         `Process exited with code ${code ?? "unknown"}.`;
+      job.finishedAt = now();
     }
 
     this.running = null;
