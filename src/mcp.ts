@@ -31,7 +31,8 @@ ${CLI_NAME} ${readVersion()}
 MCP server for existing t-pull exports and background Telegram exports.
 
 Usage:
-  ${CLI_NAME} [--export <path>] [--state-db <path>] [--read-only] [--verbose]
+  ${CLI_NAME} [--export <path>] [--state-db <path>] [--read-only]
+              [--allow-plugins] [--allow-arbitrary-paths] [--verbose]
   ${CLI_NAME} --help
   ${CLI_NAME} --version
 
@@ -43,6 +44,14 @@ Options:
                       ~/.config/t-pull/state.sqlite
   --read-only         Disable all Telegram/Qdrant access, including export and
                       push jobs and live chat/topic listing. Requires --export.
+  --allow-plugins     Allow start_export to load formatter plugins. Plugins
+                      execute with full trust and are disabled by default.
+  --allow-arbitrary-paths
+                      Allow profiles, preset rules, redactions, media and job
+                      input paths outside ~/.config/t-pull. By default
+                      profiles/preset_rules/redactions are confined to the
+                      config directory and output/media/input paths must not
+                      point into protected system locations.
   --verbose           Log startup information to stderr.
   -h, --help          Print this help.
   -v, --version       Print the version.
@@ -77,6 +86,8 @@ export async function runMcpCli(
     export?: string;
     "state-db"?: string;
     "read-only"?: boolean;
+    "allow-plugins"?: boolean;
+    "allow-arbitrary-paths"?: boolean;
     verbose?: boolean;
     help?: boolean;
     version?: boolean;
@@ -90,6 +101,8 @@ export async function runMcpCli(
         export: { type: "string" },
         "state-db": { type: "string" },
         "read-only": { type: "boolean" },
+        "allow-plugins": { type: "boolean" },
+        "allow-arbitrary-paths": { type: "boolean" },
         verbose: { type: "boolean" },
         help: { type: "boolean", short: "h" },
         version: { type: "boolean", short: "v" },
@@ -132,6 +145,8 @@ export async function runMcpCli(
       ...(exportPath === undefined ? {} : { exportPath }),
       stateDbPath,
       readOnly,
+      allowPlugins: values["allow-plugins"] === true,
+      allowArbitraryPaths: values["allow-arbitrary-paths"] === true,
       version: readVersion(),
     });
   } catch (error) {
@@ -178,10 +193,14 @@ export async function runMcpCli(
     const active = handle.source
       ? handle.source.metadata().format
       : "no active export";
-    stderr.write(
-      `${CLI_NAME}: serving ${active} over stdio ` +
-        `(${readOnly ? "read-only" : "export jobs enabled"}).\n`,
-    );
+    const mode = readOnly
+      ? "read-only"
+      : "export jobs enabled" +
+        (values["allow-plugins"] === true ? ", plugins allowed" : "") +
+        (values["allow-arbitrary-paths"] === true
+          ? ", arbitrary paths allowed"
+          : "");
+    stderr.write(`${CLI_NAME}: serving ${active} over stdio (${mode}).\n`);
   }
   return 0;
 }

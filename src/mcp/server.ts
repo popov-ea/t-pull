@@ -20,6 +20,10 @@ import {
   type PushToolInput,
 } from "./cli.js";
 import { JobManager, type JobSnapshot } from "./jobs.js";
+import {
+  resolveConfigScopedPath,
+  resolveToolPath,
+} from "./security.js";
 import { SourceManager } from "./source-manager.js";
 import {
   isCurrentPath,
@@ -50,6 +54,18 @@ export interface CreateMcpServerOptions {
   env?: NodeJS.ProcessEnv;
   /** Disable Telegram jobs and keep the server read-only. */
   readOnly?: boolean;
+  /**
+   * Allow start_export to load formatter plugins. Off by default: plugins
+   * execute with full trust inside the exporter process.
+   */
+  allowPlugins?: boolean;
+  /**
+   * Allow profiles, preset rules, redaction maps, media and job input paths
+   * outside the t-pull config directory. Off by default: config-scoped paths
+   * are confined to the config directory and every other path input is
+   * rejected when it points into a protected system location.
+   */
+  allowArbitraryPaths?: boolean;
 }
 
 export interface McpServerHandle {
@@ -73,7 +89,14 @@ export const SERVER_INSTRUCTIONS =
   "get_job_status after starting a job; a successful export becomes the " +
   "active export automatically. Markdown exports have synthetic IDs and " +
   "approximate threads; never assume they have stable Telegram message IDs. " +
-  "Media metadata may be listed, but media file contents are never available.";
+  "Media metadata may be listed, but media file contents are never available. " +
+  "Jobs run with the saved Telegram session and write to disk; pass dry_run: " +
+  "true to start_export or start_push to preview the exact CLI argv without " +
+  "starting. Unless the server was started with --allow-plugins, formatter " +
+  "plugins are rejected. Unless it was started with --allow-arbitrary-paths, " +
+  "profiles, preset rules and redaction maps must live inside the t-pull " +
+  "config directory, and output, media and job input paths must not point " +
+  "into protected system locations.";
 
 interface ExportListEntry {
   export_id: string | null;
@@ -398,6 +421,50 @@ export function createMcpServer(
     ...(options.env ?? process.env),
     ...(stateDbPath === undefined ? {} : { T_PULL_STATE_DB: stateDbPath }),
   };
+  const allowPlugins = options.allowPlugins === true;
+  const allowArbitraryPaths = options.allowArbitraryPaths === true;
+
+  const checkPlugins = (input: {
+    formatter?: string;
+    formatter_options?: unknown;
+  }): void => {
+    if (
+      !allowPlugins &&
+      (input.formatter !== undefined || input.formatter_options !== undefined)
+    ) {
+      throw new CliToolError(
+        "Formatter plugins are disabled. Start the MCP server with --allow-plugins to enable them.",
+      );
+    }
+  };
+
+  const checkFreePath = (value: string | undefined, label: string): void => {
+    if (value && value.trim()) resolveToolPath(value, label, cwd);
+  };
+
+  const checkConfigScopedPath = (
+    value: string | undefined,
+    label: string,
+  ): void => {
+    if (!value || !value.trim()) return;
+    if (allowArbitraryPaths) resolveToolPath(value, label, cwd);
+    else resolveConfigScopedPath(value, label, cwd);
+  };
+
+  const checkExportPaths = (input: ExportToolInput): void => {
+    checkPlugins(input);
+    checkFreePath(input.output, "output");
+    checkFreePath(input.media_dir, "media_dir");
+    checkConfigScopedPath(input.profiles, "profiles");
+    checkConfigScopedPath(input.preset_rules, "preset_rules");
+    checkConfigScopedPath(input.redactions, "redactions");
+  };
+
+  const checkPushPaths = (input: PushToolInput): void => {
+    checkFreePath(input.input, "input");
+    checkFreePath(input.embeddings_file, "embeddings_file");
+  };
+
   const jobs = options.readOnly
     ? null
     : new JobManager({
@@ -778,14 +845,19 @@ export function createMcpServer(
           profiles: z
             .string()
             .optional()
-            .describe("Optional profiles file path. Defaults to the configured file."),
+            .describe(
+              "Optional profiles file path. Defaults to the configured file. Must be inside the t-pull config directory unless the server was started with --allow-arbitrary-paths.",
+            ),
         },
         annotations: TOOL_ANNOTATIONS,
       },
       async (input) =>
         guarded(async () => {
           const args = ["--json"];
-          if (input.profiles?.trim()) args.push("--profiles", input.profiles);
+          if (input.profiles?.trim()) {
+            checkConfigScopedPath(input.profiles, "profiles");
+            args.push("--profiles", input.profiles);
+          }
           return textResult(await cliJson<unknown[]>("list-profiles", args));
         }),
     );
@@ -795,7 +867,7 @@ export function createMcpServer(
       {
         title: "Start export",
         description:
-          "Start a background Telegram export using the full t-pull CLI option set. Returns a job id immediately; poll get_job_status. A successful export becomes the active export for search/context/thread tools when MCP can read its format.",
+          "Start a background Telegram export using the saved t-pull session. The job writes to disk and returns a job id immediately; poll get_job_status. Pass dry_run: true to preview the exact CLI argv without starting a job. Formatter plugins are disabled unless the server was started with --allow-plugins. A successful export becomes the active export for search/context/thread tools when MCP can read its format.",
         inputSchema: {
           chat: z
             .string()
@@ -804,7 +876,9 @@ export function createMcpServer(
           output: z
             .string()
             .optional()
-            .describe("Output file or chunked folder. Defaults to the configured output directory."),
+            .describe(
+              "Output file or chunked folder. Defaults to the configured output directory. Must not point into a protected system location.",
+            ),
           format: z
             .enum(["toon", "jsonl", "markdown", "sqlite"])
             .optional()
@@ -884,7 +958,12 @@ export function createMcpServer(
             .enum(["none", "hash", "placeholder"])
             .optional()
             .describe("Sender ID redaction mode."),
-          redactions: z.string().optional().describe("Redaction map path."),
+          redactions: z
+            .string()
+            .optional()
+            .describe(
+              "Redaction map path. Must be inside the t-pull config directory unless the server was started with --allow-arbitrary-paths.",
+            ),
           media: z
             .enum(["none", "photos", "all"])
             .optional()
@@ -899,7 +978,12 @@ export function createMcpServer(
             .positive()
             .optional()
             .describe("Maximum declared media size in bytes."),
-          media_dir: z.string().optional().describe("Media directory path."),
+          media_dir: z
+            .string()
+            .optional()
+            .describe(
+              "Media directory path. Must not point into a protected system location.",
+            ),
           profile: z
             .string()
             .optional()
@@ -907,7 +991,9 @@ export function createMcpServer(
           profiles: z
             .string()
             .optional()
-            .describe("Profiles file path; requires profile."),
+            .describe(
+              "Profiles file path; requires profile. Must be inside the t-pull config directory unless the server was started with --allow-arbitrary-paths.",
+            ),
           preset: z
             .enum(["none", "qa", "decisions", "action-items"])
             .optional()
@@ -915,20 +1001,28 @@ export function createMcpServer(
           preset_rules: z
             .string()
             .optional()
-            .describe("Preset rules override file."),
+            .describe(
+              "Preset rules override file. Must be inside the t-pull config directory unless the server was started with --allow-arbitrary-paths.",
+            ),
           formatter: z
             .string()
             .optional()
-            .describe("Formatter plugin module. Plugins execute with full trust."),
+            .describe(
+              "Formatter plugin module. Plugins execute with full trust and are disabled unless the server was started with --allow-plugins.",
+            ),
           formatter_options: z
             .union([z.string(), z.record(z.string(), z.unknown())])
             .optional()
-            .describe("Formatter plugin options as JSON or an object."),
+            .describe(
+              "Formatter plugin options as JSON or an object. Requires formatter and is disabled unless the server was started with --allow-plugins.",
+            ),
           quiet: z.boolean().optional().describe("Suppress human progress."),
-          extra_args: z
-            .array(z.string())
+          dry_run: z
+            .boolean()
             .optional()
-            .describe("Additional raw CLI arguments for forward compatibility."),
+            .describe(
+              "Preview the exact CLI arguments for this job without starting it. No job is created.",
+            ),
         },
         annotations: WRITE_ANNOTATIONS,
       },
@@ -939,10 +1033,17 @@ export function createMcpServer(
               "Provide chat, or a profile that contains chat.",
             );
           }
-          const job = requireJobs().start(
-            "export",
-            buildExportArgs(input as ExportToolInput),
-          );
+          checkExportPaths(input as ExportToolInput);
+          const args = buildExportArgs(input as ExportToolInput);
+          if (input.dry_run) {
+            return textResult({
+              dry_run: true,
+              kind: "export",
+              command: "export",
+              args,
+            });
+          }
+          const job = requireJobs().start("export", args);
           return textResult(jobStartResult(job));
         }),
     );
@@ -952,9 +1053,14 @@ export function createMcpServer(
       {
         title: "Start Qdrant push",
         description:
-          "Start a background Qdrant push for an existing JSONL or SQLite export. Returns a job id immediately; poll get_job_status.",
+          "Start a background Qdrant push for an existing JSONL or SQLite export. The job runs with the saved t-pull session, writes to disk and returns a job id immediately; poll get_job_status. Pass dry_run: true to preview the exact CLI argv without starting a job.",
         inputSchema: {
-          input: z.string().min(1).describe("JSONL or SQLite export path."),
+          input: z
+            .string()
+            .min(1)
+            .describe(
+              "JSONL or SQLite export path. Must not point into a protected system location.",
+            ),
           collection: z.string().min(1).describe("Qdrant collection name."),
           embeddings: z
             .enum(["openai", "ollama", "none"])
@@ -975,7 +1081,9 @@ export function createMcpServer(
           embeddings_file: z
             .string()
             .optional()
-            .describe("Precomputed embeddings file."),
+            .describe(
+              "Precomputed embeddings file. Must not point into a protected system location.",
+            ),
           batch_size: z
             .number()
             .int()
@@ -995,19 +1103,28 @@ export function createMcpServer(
             .optional()
             .describe("Recreate the Qdrant collection before pushing."),
           quiet: z.boolean().optional().describe("Suppress human progress."),
-          extra_args: z
-            .array(z.string())
+          dry_run: z
+            .boolean()
             .optional()
-            .describe("Additional raw CLI arguments for forward compatibility."),
+            .describe(
+              "Preview the exact CLI arguments for this job without starting it. No job is created.",
+            ),
         },
         annotations: WRITE_ANNOTATIONS,
       },
       async (input) =>
         guarded(async () => {
-          const job = requireJobs().start(
-            "push",
-            buildPushArgs(input as PushToolInput),
-          );
+          checkPushPaths(input as PushToolInput);
+          const args = buildPushArgs(input as PushToolInput);
+          if (input.dry_run) {
+            return textResult({
+              dry_run: true,
+              kind: "push",
+              command: "push",
+              args,
+            });
+          }
+          const job = requireJobs().start("push", args);
           return textResult(jobStartResult(job));
         }),
     );

@@ -276,6 +276,17 @@ test("tools/list exposes read tools and background write jobs", async () => {
           assert.equal(tool.annotations?.idempotentHint, false, tool.name);
         }
     }
+
+    const exportTool = tools.find((tool) => tool.name === "start_export");
+    const pushTool = tools.find((tool) => tool.name === "start_push");
+    for (const tool of [exportTool, pushTool]) {
+      assert.ok(tool.inputSchema?.properties, tool.name);
+      assert.ok(
+        !("extra_args" in tool.inputSchema.properties),
+        tool.name,
+      );
+      assert.ok("dry_run" in tool.inputSchema.properties, tool.name);
+    }
   });
 });
 
@@ -1025,6 +1036,55 @@ test("stdio MCP server starts without an export and exposes export jobs", async 
   }
 });
 
+test("stdio MCP server gates formatter plugins behind --allow-plugins", async () => {
+  const dir = await mkdtemp(join(root, "plugins-"));
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [
+      MCP_ENTRY,
+      "--state-db",
+      join(dir, "state.sqlite"),
+      "--allow-plugins",
+    ],
+    cwd: root,
+    stderr: "pipe",
+  });
+  const client = new Client({ name: "plugins-test", version: "1.0.0" });
+  try {
+    await client.connect(transport);
+    const preview = await client.callTool({
+      name: "start_export",
+      arguments: { chat: "-1001", formatter: "my-plugin", dry_run: true },
+    });
+    assert.equal(preview.isError, undefined, preview.content?.[0]?.text);
+    const parsedPreview = JSON.parse(preview.content[0].text);
+    assert.equal(parsedPreview.dry_run, true);
+    assert.ok(parsedPreview.args.includes("--formatter"));
+  } finally {
+    await client.close();
+  }
+
+  const defaultTransport = new StdioClientTransport({
+    command: process.execPath,
+    args: [MCP_ENTRY, "--state-db", join(dir, "state.sqlite")],
+    cwd: root,
+    stderr: "pipe",
+  });
+  const defaultClient = new Client({ name: "plugins-default-test", version: "1.0.0" });
+  try {
+    await defaultClient.connect(defaultTransport);
+    const rejected = await defaultClient.callTool({
+      name: "start_export",
+      arguments: { chat: "-1001", formatter: "my-plugin", dry_run: true },
+    });
+    assert.equal(rejected.isError, true);
+    assert.match(rejected.content[0].text, /--allow-plugins/);
+  } finally {
+    await defaultClient.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("CLI prints help and version and exits 2 without a usable export", async () => {
   const help = spawnSync(process.execPath, [MCP_ENTRY, "--help"], {
     encoding: "utf8",
@@ -1034,6 +1094,8 @@ test("CLI prints help and version and exits 2 without a usable export", async ()
   assert.match(help.stdout, /MCP server for existing/);
   assert.match(help.stdout, /--export/);
   assert.match(help.stdout, /--read-only/);
+  assert.match(help.stdout, /--allow-plugins/);
+  assert.match(help.stdout, /--allow-arbitrary-paths/);
   assert.equal(help.stderr, "");
 
   const version = spawnSync(process.execPath, [MCP_ENTRY, "--version"], {

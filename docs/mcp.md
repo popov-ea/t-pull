@@ -15,6 +15,13 @@ By default the server has two capabilities:
 
 Start with `--read-only` to disable Telegram and Qdrant access entirely. In that mode the server keeps the original read-only behavior: it only opens `--export`, SQLite and the state database are read with `readonly: true`, no jobs, live Telegram listing or profile-reading tools are registered.
 
+Write mode is deliberately restricted by default:
+
+- Formatter plugins are rejected unless the server was started with `--allow-plugins`.
+- `profiles`, `preset_rules` and `redactions` must live inside `~/.config/t-pull` unless the server was started with `--allow-arbitrary-paths`.
+- `output`, `media_dir` and push input paths are expanded with the normal path rules but rejected when they point into protected system locations (`/etc`, `/usr`, `/System`, `~/.ssh`, and similar).
+- `start_export` and `start_push` accept `dry_run: true` to preview the exact CLI argv of a job without starting it.
+
 In both modes:
 
 - Media files are never opened. Only media metadata already stored in the export is returned.
@@ -50,6 +57,8 @@ CLI options:
 | `--export <path>` | Optional export to open at startup: SQLite, JSONL, TOON, Markdown or a chunked folder with `manifest.json`. `~` and relative paths are resolved. |
 | `--state-db <path>` | State database used by `list_exports` and export jobs. Defaults to `T_PULL_STATE_DB` or `~/.config/t-pull/state.sqlite`. Export jobs write state rows here; the read tools open it read-only per request. |
 | `--read-only` | Disable Telegram/Qdrant jobs and live Telegram chat/topic listing. Requires `--export`. |
+| `--allow-plugins` | Allow `start_export` to load formatter plugins. Plugins execute with full trust and are disabled by default. |
+| `--allow-arbitrary-paths` | Allow `profiles`, `preset_rules`, `redactions`, `media_dir` and job input paths outside `~/.config/t-pull`. By default the first three are confined to the config directory and the rest must not point into protected system locations. |
 | `--verbose` | Log startup information to stderr. |
 | `--help`, `--version` | Print and exit 0. |
 
@@ -161,7 +170,7 @@ Every result is JSON in a text content block. Read tools are marked `readOnlyHin
 | `list_topics` | — | Array of the current topic plus topics for the same chat from the state database. |
 | `list_telegram_chats` | `query?`, `limit?` | Live Telegram groups available to the saved session. Filter by id/title/username; up to 500. |
 | `list_telegram_topics` | `chat` | Live forum topics for one group. |
-| `list_profiles` | `profiles?` | Named export profiles from the profiles file. |
+| `list_profiles` | `profiles?` | Named export profiles from the profiles file. `profiles` must be inside `~/.config/t-pull` unless the server was started with `--allow-arbitrary-paths`. |
 
 ### Background jobs
 
@@ -169,13 +178,13 @@ Jobs run one at a time in a queue. `start_export` and `start_push` return immedi
 
 | Tool | Input | Result |
 |---|---|---|
-| `start_export` | Full export option set: `chat?`, `output?`, `format?`, `fields?`, `compression?`, `threading?`, `topic?`, `since?`, `until?`, `limit?`, `overwrite?`, `max_tokens?`, `no_chunk?`, `tokenizer?`, `safety_margin?`, `chunk_overlap?`, `resume?`, `restart?`, `incremental?`, `fast?`, `redact?`, `redact_ids?`, `redactions?`, `media?`, `media_types?`, `media_max_size?`, `media_dir?`, `profile?`, `profiles?`, `preset?`, `preset_rules?`, `formatter?`, `formatter_options?`, `quiet?`, `extra_args?` | `{ job_id, kind, status, queue_position, created_at, poll_with }`. A successful normal export becomes the active export automatically. |
-| `start_push` | `input`, `collection`, `embeddings`, plus `target?`, `qdrant_url?`, `embedding_model?`, `embedding_url?`, `embedding_dimensions?`, `embeddings_file?`, `batch_size?`, `limit?`, `chat_id?`, `chat_title?`, `recreate?`, `quiet?`, `extra_args?` | `{ job_id, ... }`. Push results appear in `get_job_status`. |
+| `start_export` | Full export option set: `chat?`, `output?`, `format?`, `fields?`, `compression?`, `threading?`, `topic?`, `since?`, `until?`, `limit?`, `overwrite?`, `max_tokens?`, `no_chunk?`, `tokenizer?`, `safety_margin?`, `chunk_overlap?`, `resume?`, `restart?`, `incremental?`, `fast?`, `redact?`, `redact_ids?`, `redactions?`, `media?`, `media_types?`, `media_max_size?`, `media_dir?`, `profile?`, `profiles?`, `preset?`, `preset_rules?`, `formatter?`, `formatter_options?`, `quiet?`, `dry_run?` | `{ job_id, kind, status, queue_position, created_at, poll_with }`. A successful normal export becomes the active export automatically. `formatter`/`formatter_options` require `--allow-plugins`; `profiles`, `preset_rules` and `redactions` must be inside `~/.config/t-pull` unless `--allow-arbitrary-paths`. `dry_run: true` returns the exact CLI argv without starting a job. |
+| `start_push` | `input`, `collection`, `embeddings`, plus `target?`, `qdrant_url?`, `embedding_model?`, `embedding_url?`, `embedding_dimensions?`, `embeddings_file?`, `batch_size?`, `limit?`, `chat_id?`, `chat_title?`, `recreate?`, `quiet?`, `dry_run?` | `{ job_id, ... }`. Push results appear in `get_job_status`. `input` and `embeddings_file` must not point into protected system locations. `dry_run: true` returns the exact CLI argv without starting a job. |
 | `cancel_job` | `job_id` | Job snapshot. A running job receives SIGINT and keeps its partial output. |
 | `get_job_status` | `job_id?` | `status` (`queued`, `running`, `complete`, `failed`, `cancelled`), `progress`, `warnings`, `error`, `result`, `active_export_updated`, `active_export_error`. |
 | `list_jobs` | — | All jobs known to this process. |
 
-`extra_args` accepts additional raw CLI arguments for forward compatibility. `--help`, `--version` and `--json-logs` are rejected there.
+There is no `extra_args` escape hatch: every supported CLI option has a typed field in the schema, and unknown or raw arguments are ignored rather than forwarded. `dry_run: true` on either job tool returns the exact CLI argv (`{ dry_run, kind, command, args }`) without creating a job, so an AI client can show the user what will run before starting.
 
 Example `start_export` arguments:
 
@@ -232,13 +241,17 @@ Prompt messages prefix each source message with `[id]` so the model can cite exa
 
 ## Security and privacy
 
-The default mode is powerful: an MCP client can start Telegram exports, write files, download media, execute formatter plugins with full trust and push text to Qdrant. Treat access to this MCP server like shell access to the account that runs it.
+Write mode is powerful but deliberately fenced: jobs run with the saved Telegram session and write to disk, so treat access to this MCP server like shell access to the account that runs it. The default write-mode surface is minimal:
 
+- Formatter plugins are **disabled** unless the server was started with `--allow-plugins`. Plugins execute with full trust inside the exporter process; when you enable them, do not pass plugin paths you would not run yourself.
+- `profiles`, `preset_rules` and `redactions` are **confined to `~/.config/t-pull`** unless the server was started with `--allow-arbitrary-paths`.
+- `output`, `media_dir`, push `input` and `embeddings_file` are expanded with the normal path rules and **rejected when they point into protected system locations** (`/`, `/etc`, `/usr`, `/bin`, `/sbin`, `/System`, `/Library`, `/boot`, `/dev`, `/private/etc`, `/root`, `~/.ssh`, `~/.aws`, `~/.gnupg`). Full path allowlisting is not feasible for output and push inputs (they legitimately live anywhere the user keeps exports), which is why these fields get validation instead.
+- There is no raw `extra_args` input; only the typed schema fields are forwarded to the CLI.
+- `start_export` and `start_push` accept `dry_run: true` to preview the exact CLI argv without starting a job.
 - Use `--read-only` for untrusted clients or when the AI only needs to read an existing export.
 - The read tools never open media files and never return credentials or session data.
 - Export and push jobs reuse `~/.config/t-pull/credentials.json` and the saved Telegram session through the normal CLI. They do not expose those values to the client.
 - Redaction already applied to an export is preserved. New exports use the redaction settings passed to `start_export`.
-- Formatter plugins execute in the exporter process with full trust. Do not pass plugin paths you would not run yourself.
 - `start_push` sends exported text to the configured embedding provider and vectors/payloads to Qdrant. Use local Ollama or `--embeddings none` when text must not leave the machine.
-- Logs and job snapshots contain progress, counts and errors, not message text.
+- Logs, job snapshots and tool errors contain progress, counts and flag names, not message text, paths or secrets.
 - Run the server as a dedicated OS user or container, keep the config volume private and protect the state database.

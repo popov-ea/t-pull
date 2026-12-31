@@ -9,7 +9,7 @@
 - **Three interfaces:** an interactive terminal UI for choosing a group, topic, date range and options, a scriptable CLI for cron jobs, servers and pipelines, and an MCP server for AI clients.
 - **Structured output:** TOON (token-efficient default), JSONL, Markdown and SQLite; optional Zstandard compression.
 - **Built for AI and RAG:** token-aware chunking with `manifest.json`, exact OpenAI tokenizers, approximate Claude/Gemini profiles, overlap, conversation threading and incremental exports.
-- **MCP server for AI clients:** search an existing SQLite/JSONL/TOON/Markdown export, or start a Telegram export or Qdrant push as a background job from Claude Desktop, Cursor or any MCP client. Use `--read-only` for the old no-Telegram mode.
+- **MCP server for AI clients:** search an existing SQLite/JSONL/TOON/Markdown export, or start a Telegram export or Qdrant push as a background job from Claude Desktop, Cursor or any MCP client. Use `--read-only` for the old no-Telegram mode; by default formatter plugins are disabled and job paths are fenced (`--allow-plugins` and `--allow-arbitrary-paths` opt in).
 - **Reliable long runs:** partial files, checkpointed state, and crash-safe resume for JSONL and SQLite.
 - **Private by default:** exports stay on your machine; redaction and media downloads are opt-in. The separate `push` command sends data only to the embedding provider and Qdrant you configure.
 - **Repeatable by design:** named profiles, JSON progress logs, stable exit codes, Docker support and an opt-in fast fetch mode.
@@ -197,7 +197,7 @@ For Claude Desktop, Cursor or another MCP client, run `t-pull-mcp --export ./exp
 - Redaction is best-effort: `--redact basic` replaces structured PII, `--redact strict` also replaces sender names/usernames seen in the export; `--redact-ids` changes sender IDs. Review the output before sharing.
 - Media files are raw downloads; redaction does not apply to image or document contents. Protect the media directory.
 - `push` sends exported text to the embedding provider you choose and vectors/payloads to Qdrant; formatter plugins run with full trust and can make their own network calls.
-- MCP write mode can start exports and pushes with the saved Telegram session and write to disk. Use `--read-only` for untrusted clients or read-only workflows.
+- MCP write mode can start exports and pushes with the saved Telegram session and write to disk. Use `--read-only` for untrusted clients or read-only workflows. By default write mode is fenced: formatter plugins are disabled (`--allow-plugins`) and `profiles`/`preset_rules`/`redactions` are confined to `~/.config/t-pull` (`--allow-arbitrary-paths`); `dry_run: true` previews a job's CLI argv without starting it.
 
 [Privacy, redaction and data flow →](docs/privacy.md)
 

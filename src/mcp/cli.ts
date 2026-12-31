@@ -46,7 +46,6 @@ export interface ExportToolInput {
   formatter?: string;
   formatter_options?: unknown;
   quiet?: boolean;
-  extra_args?: string[];
 }
 
 export interface PushToolInput {
@@ -65,7 +64,6 @@ export interface PushToolInput {
   chat_title?: string;
   recreate?: boolean;
   quiet?: boolean;
-  extra_args?: string[];
 }
 
 export interface CliRunOptions {
@@ -102,30 +100,7 @@ function listOption(
   args.push(name, text);
 }
 
-function safeExtraArgs(extra: string[] | undefined): string[] {
-  if (!extra || extra.length === 0) return [];
-  for (const argument of extra) {
-    if (
-      argument === "--help" ||
-      argument === "-h" ||
-      argument === "--version" ||
-      argument === "-v"
-    ) {
-      throw new CliToolError(
-        `${argument} is not allowed in extra_args for a background job.`,
-      );
-    }
-    if (argument === "--json-logs") {
-      throw new CliToolError(
-        "--json-logs is managed by the MCP server and cannot be passed in extra_args.",
-      );
-    }
-  }
-  return [...extra];
-}
-
 export function buildExportArgs(input: ExportToolInput): string[] {
-  if (input.extra_args) safeExtraArgs(input.extra_args);
   const args: string[] = [];
   option(args, "--chat", input.chat);
   option(args, "--output", input.output);
@@ -169,12 +144,10 @@ export function buildExportArgs(input: ExportToolInput): string[] {
     );
   }
   if (input.quiet) args.push("--quiet");
-  args.push(...(input.extra_args ?? []));
   return args;
 }
 
 export function buildPushArgs(input: PushToolInput): string[] {
-  if (input.extra_args) safeExtraArgs(input.extra_args);
   const args: string[] = [];
   option(args, "--input", input.input);
   option(args, "--target", input.target);
@@ -191,7 +164,6 @@ export function buildPushArgs(input: PushToolInput): string[] {
   option(args, "--chat-title", input.chat_title);
   if (input.recreate) args.push("--recreate");
   if (input.quiet) args.push("--quiet");
-  args.push(...(input.extra_args ?? []));
   return args;
 }
 
