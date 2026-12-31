@@ -6,7 +6,13 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { buildExportArgs, buildPushArgs } from "../dist/mcp/cli.js";
+import { CONFIG_DIR, expandPath } from "../dist/core/config.js";
 import { JobManager } from "../dist/mcp/jobs.js";
+import {
+  isSensitivePath,
+  resolveConfigScopedPath,
+  resolveToolPath,
+} from "../dist/mcp/security.js";
 import { createMcpServer } from "../dist/mcp/server.js";
 
 const FAKE_CLI = `#!/usr/bin/env node
@@ -198,7 +204,6 @@ test("MCP maps the full export and push option sets to CLI flags", () => {
     formatter: "my-plugin",
     formatter_options: { flag: true },
     quiet: true,
-    extra_args: ["--custom"],
   });
   assert.deepEqual(exportArgs, [
     "--chat", "-1001",
@@ -235,7 +240,6 @@ test("MCP maps the full export and push option sets to CLI flags", () => {
     "--formatter", "my-plugin",
     "--formatter-options", '{"flag":true}',
     "--quiet",
-    "--custom",
   ]);
 
   assert.deepEqual(
@@ -255,7 +259,6 @@ test("MCP maps the full export and push option sets to CLI flags", () => {
       chat_title: "Chat",
       recreate: true,
       quiet: true,
-      extra_args: ["--custom"],
     }),
     [
       "--input", "/tmp/chat.jsonl",
@@ -273,17 +276,74 @@ test("MCP maps the full export and push option sets to CLI flags", () => {
       "--chat-title", "Chat",
       "--recreate",
       "--quiet",
-      "--custom",
     ],
   );
+});
+
+test("MCP job inputs no longer accept raw extra_args", () => {
+  const exportArgs = buildExportArgs({
+    chat: "-1001",
+    output: "/tmp/chat",
+    extra_args: ["--formatter", "evil", "--help", "--output", "/etc/passwd"],
+  });
+  for (const forbidden of ["--formatter", "evil", "--help", "/etc/passwd"]) {
+    assert.ok(!exportArgs.includes(forbidden), JSON.stringify(exportArgs));
+  }
+
+  const pushArgs = buildPushArgs({
+    input: "/tmp/chat.jsonl",
+    collection: "chat",
+    embeddings: "none",
+    extra_args: ["--input", "/etc/passwd"],
+  });
+  assert.equal(
+    pushArgs.filter((arg) => arg === "--input").length,
+    1,
+    JSON.stringify(pushArgs),
+  );
+});
+
+test("MCP path validation rejects protected locations and enforces the config directory", () => {
+  for (const sensitive of [
+    "/",
+    "/etc/passwd",
+    "/usr/bin/t-pull",
+    "/private/etc/paths",
+    "/System/Library/x",
+    "/boot/x",
+    "/dev/null",
+    "/root/x",
+    "~/.ssh/id_rsa",
+    "~/.aws/creds",
+  ]) {
+    assert.equal(isSensitivePath(expandPath(sensitive, "/tmp")), true, sensitive);
+  }
+  assert.equal(isSensitivePath(expandPath("~/x", "/tmp")), false);
+  assert.equal(isSensitivePath(expandPath("/tmp/exports/chat.jsonl", "/tmp")), false);
 
   assert.throws(
-    () => buildExportArgs({ chat: "-1001", extra_args: ["--help"] }),
-    /not allowed/i,
+    () => resolveToolPath("/etc/exports.jsonl", "output", "/tmp"),
+    /protected system location/i,
   );
   assert.throws(
-    () => buildExportArgs({ chat: "-1001", extra_args: ["--json-logs"] }),
-    /managed by the MCP server/i,
+    () => resolveToolPath("~/.ssh/id_rsa", "input", "/tmp"),
+    /protected system location/i,
+  );
+  assert.throws(
+    () => resolveConfigScopedPath("/tmp/profiles.json", "profiles", "/tmp"),
+    /config directory/i,
+  );
+  assert.throws(
+    () => resolveConfigScopedPath("/etc/profiles.json", "redactions", "/tmp"),
+    /protected system location/i,
+  );
+  assert.equal(
+    resolveConfigScopedPath(join(CONFIG_DIR, "profiles.json"), "profiles", "/tmp"),
+    join(CONFIG_DIR, "profiles.json"),
+  );
+  assert.equal(
+    resolveToolPath("~/exports/chat.jsonl", "output", "/tmp"),
+    expandPath("~/exports/chat.jsonl", "/tmp"),
   );
 });
 
@@ -646,6 +706,261 @@ test("MCP skips activation for plugin output and validates start_export input", 
       }),
     );
     assert.equal(after.chatTitle, "Old Plugin Chat");
+  } finally {
+    await connection.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+function serverOptions({ dir, cliPath, source }) {
+  return {
+    stateDbPath: join(dir, "state.sqlite"),
+    cliPath,
+    cwd: dir,
+    env: { ...process.env, FAKE_EXPORT_SOURCE: source, FAKE_JOB_DELAY: "10" },
+  };
+}
+
+test("start_export rejects formatter plugins unless the server allows them", async () => {
+  const { dir, cliPath, source } = await makeWorkspace();
+  const restricted = await connectServer(serverOptions({ dir, cliPath, source }));
+  try {
+    const rejected = await restricted.client.callTool({
+      name: "start_export",
+      arguments: {
+        chat: "-1001",
+        output: join(dir, "plugin.jsonl"),
+        formatter: "evil-plugin",
+      },
+    });
+    assert.equal(rejected.isError, true);
+    assert.match(rejected.content[0].text, /--allow-plugins/);
+
+    const rejectedOptions = await restricted.client.callTool({
+      name: "start_export",
+      arguments: {
+        chat: "-1001",
+        formatter_options: { flag: true },
+      },
+    });
+    assert.equal(rejectedOptions.isError, true);
+    assert.match(rejectedOptions.content[0].text, /--allow-plugins/);
+
+    const jobs = parsed(
+      await restricted.client.callTool({ name: "list_jobs", arguments: {} }),
+    );
+    assert.deepEqual(jobs.jobs, []);
+  } finally {
+    await restricted.close();
+  }
+
+  const allowed = await connectServer({
+    ...serverOptions({ dir, cliPath, source }),
+    allowPlugins: true,
+  });
+  try {
+    const started = parsed(
+      await allowed.client.callTool({
+        name: "start_export",
+        arguments: {
+          chat: "-1001",
+          output: join(dir, "plugin.jsonl"),
+          formatter: "evil-plugin",
+        },
+      }),
+    );
+    assert.equal(started.kind, "export");
+    assert.ok(started.job_id);
+    const done = await waitFor(
+      allowed.jobs,
+      started.job_id,
+      (job) => job.status === "complete",
+    );
+    assert.equal(done.active_export_updated, true);
+  } finally {
+    await allowed.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("start_export keeps profiles, preset rules and redactions in the config directory by default", async () => {
+  const { dir, cliPath, source } = await makeWorkspace();
+  const cases = {
+    profiles: { profiles: join(dir, "profiles.json"), profile: "weekly" },
+    preset_rules: { preset_rules: join(dir, "presets.json"), preset: "qa" },
+    redactions: { redactions: join(dir, "redactions.json") },
+  };
+  const restricted = await connectServer(serverOptions({ dir, cliPath, source }));
+  try {
+    for (const [label, extra] of Object.entries(cases)) {
+      const result = await restricted.client.callTool({
+        name: "start_export",
+        arguments: {
+          chat: "-1001",
+          output: join(dir, `${label}.jsonl`),
+          ...extra,
+        },
+      });
+      assert.equal(result.isError, true, label);
+      assert.match(result.content[0].text, /config directory/, label);
+    }
+    const jobs = parsed(
+      await restricted.client.callTool({ name: "list_jobs", arguments: {} }),
+    );
+    assert.deepEqual(jobs.jobs, []);
+  } finally {
+    await restricted.close();
+  }
+
+  const open = await connectServer({
+    ...serverOptions({ dir, cliPath, source }),
+    allowArbitraryPaths: true,
+  });
+  try {
+    for (const [label, extra] of Object.entries(cases)) {
+      const started = parsed(
+        await open.client.callTool({
+          name: "start_export",
+          arguments: {
+            chat: "-1001",
+            output: join(dir, `${label}.jsonl`),
+            ...extra,
+          },
+        }),
+      );
+      assert.ok(started.job_id, label);
+    }
+  } finally {
+    await open.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("start_export and start_push reject protected system paths", async () => {
+  const { dir, cliPath, source } = await makeWorkspace();
+  const connection = await connectServer(serverOptions({ dir, cliPath, source }));
+  try {
+    const exportRejected = await connection.client.callTool({
+      name: "start_export",
+      arguments: { chat: "-1001", output: "/etc/exports.jsonl" },
+    });
+    assert.equal(exportRejected.isError, true);
+    assert.match(exportRejected.content[0].text, /protected system location/);
+
+    const mediaRejected = await connection.client.callTool({
+      name: "start_export",
+      arguments: { chat: "-1001", media_dir: "~/.ssh/media" },
+    });
+    assert.equal(mediaRejected.isError, true);
+    assert.match(mediaRejected.content[0].text, /protected system location/);
+
+    const pushRejected = await connection.client.callTool({
+      name: "start_push",
+      arguments: {
+        input: "~/.ssh/secret.jsonl",
+        collection: "c",
+        embeddings: "none",
+      },
+    });
+    assert.equal(pushRejected.isError, true);
+    assert.match(pushRejected.content[0].text, /protected system location/);
+
+    const jobs = parsed(
+      await connection.client.callTool({ name: "list_jobs", arguments: {} }),
+    );
+    assert.deepEqual(jobs.jobs, []);
+  } finally {
+    await connection.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("dry_run previews the exact job argv without starting a job", async () => {
+  const { dir, cliPath, source } = await makeWorkspace();
+  const connection = await connectServer(serverOptions({ dir, cliPath, source }));
+  try {
+    const preview = parsed(
+      await connection.client.callTool({
+        name: "start_export",
+        arguments: {
+          chat: "-1001",
+          output: join(dir, "dry.jsonl"),
+          format: "jsonl",
+          dry_run: true,
+        },
+      }),
+    );
+    assert.equal(preview.dry_run, true);
+    assert.equal(preview.kind, "export");
+    assert.equal(preview.command, "export");
+    assert.deepEqual(preview.args, [
+      "--chat",
+      "-1001",
+      "--output",
+      join(dir, "dry.jsonl"),
+      "--format",
+      "jsonl",
+    ]);
+
+    const pushPreview = parsed(
+      await connection.client.callTool({
+        name: "start_push",
+        arguments: {
+          input: join(dir, "dry.jsonl"),
+          collection: "dry",
+          embeddings: "none",
+          dry_run: true,
+        },
+      }),
+    );
+    assert.equal(pushPreview.dry_run, true);
+    assert.equal(pushPreview.kind, "push");
+    assert.deepEqual(pushPreview.args, [
+      "--input",
+      join(dir, "dry.jsonl"),
+      "--collection",
+      "dry",
+      "--embeddings",
+      "none",
+    ]);
+
+    const jobs = parsed(
+      await connection.client.callTool({ name: "list_jobs", arguments: {} }),
+    );
+    assert.deepEqual(jobs.jobs, []);
+
+    const invalid = await connection.client.callTool({
+      name: "start_export",
+      arguments: { chat: "-1001", formatter: "evil-plugin", dry_run: true },
+    });
+    assert.equal(invalid.isError, true);
+    assert.match(invalid.content[0].text, /--allow-plugins/);
+  } finally {
+    await connection.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("list_profiles keeps the profiles path inside the config directory by default", async () => {
+  const { dir, cliPath } = await makeWorkspace();
+  const connection = await connectServer({
+    stateDbPath: join(dir, "state.sqlite"),
+    cliPath,
+    cwd: dir,
+    env: { ...process.env },
+  });
+  try {
+    const rejected = await connection.client.callTool({
+      name: "list_profiles",
+      arguments: { profiles: join(dir, "profiles.json") },
+    });
+    assert.equal(rejected.isError, true);
+    assert.match(rejected.content[0].text, /config directory/);
+
+    const allowed = parsed(
+      await connection.client.callTool({ name: "list_profiles", arguments: {} }),
+    );
+    assert.equal(allowed[0].name, "weekly");
   } finally {
     await connection.close();
     await rm(dir, { recursive: true, force: true });
