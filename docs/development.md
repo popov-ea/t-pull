@@ -14,6 +14,7 @@ npm test
 
 - `.github/workflows/ci.yml` runs tests, builds the image, checks non-root execution and enforces the 300 MB image budget.
 - `.github/workflows/release.yml` publishes a multi-arch GHCR image on `v*` tags. It does not publish to npm.
+- Dependency updates are handled by Dependabot (`.github/dependabot.yml`): npm, GitHub Actions and the Docker image are checked weekly, with npm minor/patch updates grouped into one PR. CI gates production dependencies by running `npm audit --omit=dev --audit-level=high` right after `npm ci` in the test job, so a high-severity production advisory fails the build. Dev-only findings are not gated; run `npm audit` locally to see them.
 - A live export needs your Telegram credentials; a live push needs Qdrant and an embedding provider; a live fast-mode benchmark needs your Telegram account.
 
 ## Contributing
