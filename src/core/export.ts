@@ -493,7 +493,7 @@ export async function runExport(
   // A resumed or extended output without a derivable first date must not
   // claim the first new message as the start of the whole export.
   const canDeriveFirstDate = incrementalMode
-    ? incremental!.messageCount === 0 || incremental!.firstDate !== undefined
+    ? incremental.messageCount === 0 || incremental.firstDate !== undefined
     : !resume || resume.messageCount === 0 || resume.firstDate !== undefined;
   let writer: Formatter | undefined;
   let fastMessages: Api.Message[] | undefined;
@@ -944,9 +944,9 @@ export async function runExport(
             mediaStats: () => mediaDownloader!.stats(),
           }
         : {}),
-      baseTokens: incrementalMode ? incremental!.tokens : resume?.tokens ?? 0,
+      baseTokens: incrementalMode ? incremental.tokens : resume?.tokens ?? 0,
       baseMessageCount: incrementalMode
-        ? incremental!.messageCount
+        ? incremental.messageCount
         : resume?.messageCount ?? 0,
       incremental: incremental
         ? {

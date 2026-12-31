@@ -63,6 +63,7 @@ export function LoginScreen({ service, onLoggedIn, onReconfigure, onQuit }: Logi
           phoneNumber: () => ask({ kind: "phone" }),
           phoneCode: () => ask({ kind: "code" }),
           password: (hint) => ask({ kind: "password", hint }),
+          // eslint-disable-next-line @typescript-eslint/require-await -- onError may return a promise; this handler is synchronous
           onError: async (loginError) => {
             const described = describeError(loginError);
             setError(described);

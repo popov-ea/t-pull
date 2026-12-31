@@ -105,10 +105,10 @@ function sizeLabel(bytes: number): string {
 function nextSize(bytes: number): number {
   const exact = SIZE_PRESETS.findIndex((preset) => preset.bytes === bytes);
   if (exact >= 0) {
-    return SIZE_PRESETS[(exact + 1) % SIZE_PRESETS.length]!.bytes;
+    return SIZE_PRESETS[(exact + 1) % SIZE_PRESETS.length].bytes;
   }
   const larger = SIZE_PRESETS.find((preset) => preset.bytes > bytes);
-  return (larger ?? SIZE_PRESETS[0]!).bytes;
+  return (larger ?? SIZE_PRESETS[0]).bytes;
 }
 
 function descriptionFor(row: Row, mode: MediaMode): string {
@@ -148,7 +148,7 @@ export function MediaScreen({
 
   const screenRows = rowsFor(mode);
   const rowIndex = Math.min(row, screenRows.length - 1);
-  const current = screenRows[rowIndex] ?? screenRows[0]!;
+  const current = screenRows[rowIndex] ?? screenRows[0];
   const customDir = initial.dir !== undefined && initial.dir.trim() !== "";
   const settings: MediaSettings = {
     mode,

@@ -23,8 +23,8 @@ export interface SourceMetadata {
   firstDate: string | null;
   lastDate: string | null;
   schemaVersion: number | null;
-  redaction: unknown | null;
-  media: unknown | null;
+  redaction: unknown;
+  media: unknown;
   outputPath: string;
   capabilities: SourceCapabilities;
 }

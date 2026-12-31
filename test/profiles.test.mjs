@@ -641,7 +641,7 @@ test("saveProfilesFile writes canonical JSON and loadProfilesFile round-trips it
 
     const content = await readFile(path, "utf8");
     assert.ok(content.endsWith("\n"));
-    assert.match(content, /^\{\n  "\$schema"/);
+    assert.match(content, /^\{\n {2}"\$schema"/);
     const raw = JSON.parse(content);
     assert.equal(raw.$schema, "./profiles.schema.json");
     assert.equal(raw.schema_version, 1);

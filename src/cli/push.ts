@@ -187,7 +187,7 @@ export function parsePushCommand(args: readonly string[]): PushCommand {
       strict: true,
       allowPositionals: true,
       options: PUSH_OPTIONS,
-    }) as unknown as { values: RawValues; positionals: string[] };
+    });
   } catch (error) {
     throw new CliUsageError(
       error instanceof Error ? error.message : String(error),

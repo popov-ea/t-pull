@@ -144,7 +144,7 @@ export function ChunkingScreen({
     setError(null);
     onNext({
       enabled,
-      budget: enabled ? (parsedBudget as number) : initial.budget,
+      budget: enabled ? (parsedBudget) : initial.budget,
       tokenProfile: profile,
       safetyMargin: margin,
       overlapMessages: overlap,

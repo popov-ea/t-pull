@@ -86,7 +86,7 @@ export function canonicalOptionsJson(value: unknown): string {
             canonicalize(child === undefined ? null : child, `${path}[${index}]`),
           );
         }
-        const prototype = Object.getPrototypeOf(item);
+        const prototype = Object.getPrototypeOf(item) as object | null;
         if (prototype !== Object.prototype && prototype !== null) {
           throw new Error(`${path} is not a plain JSON object`);
         }
@@ -189,7 +189,15 @@ function validatePlugin(
       ? `Formatter plugin "${exportedName}" (module "${moduleSpecifier}")`
       : `Formatter plugin "${moduleSpecifier}"`;
     const found =
-      actualVersion === undefined ? "no apiVersion" : `apiVersion ${String(actualVersion)}`;
+      actualVersion === undefined
+        ? "no apiVersion"
+        : `apiVersion ${
+            typeof actualVersion === "string" ||
+            typeof actualVersion === "number" ||
+            typeof actualVersion === "boolean"
+              ? String(actualVersion)
+              : JSON.stringify(actualVersion) ?? "null"
+          }`;
     const hint =
       typeof actualVersion === "number" && actualVersion > FORMATTER_API_VERSION
         ? " Upgrade t-pull or use a plugin that supports API version 1."

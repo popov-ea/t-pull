@@ -176,7 +176,9 @@ async function scanPartial(path: string, stateCount: number): Promise<ScanResult
   let firstLine: Buffer | undefined;
   let lastLine: Buffer | undefined;
 
-  const stream = createReadStream(path);
+  // @types/node types Readable's async iterator as AsyncIterator<any>; the
+  // stream yields Buffers (no encoding is set), so say so explicitly.
+  const stream = createReadStream(path) as AsyncIterable<Buffer>;
   for await (const chunk of stream) {
     let start = 0;
     for (;;) {
@@ -587,10 +589,8 @@ function inspectSqlitePartial(
   try {
     db = openSqlitePartial(partialPath);
 
-    const integrityRows = db.pragma("quick_check") as Array<Record<string, unknown>>;
-    const integrity = integrityRows.map((row) =>
-      String(Object.values(row)[0] ?? ""),
-    );
+    const integrityRows = db.pragma("quick_check") as Array<{ quick_check: string }>;
+    const integrity = integrityRows.map((row) => row.quick_check);
     if (integrity.length !== 1 || integrity[0] !== "ok") {
       return {
         ok: false,

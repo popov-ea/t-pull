@@ -118,7 +118,7 @@ async function readSidecar(inputPath: string): Promise<Sidecar | null> {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("not an object");
     }
-    return parsed as Sidecar;
+    return parsed;
   } catch {
     throw new PushInputError(`The export sidecar is not valid JSON: ${sidecarPath}`);
   }

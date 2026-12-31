@@ -80,7 +80,7 @@ export class QdrantClient {
       body?: unknown;
       allow404?: boolean;
     } = {},
-  ): Promise<unknown | null> {
+  ): Promise<unknown> {
     try {
       return await requestJson({
         provider: "Qdrant",

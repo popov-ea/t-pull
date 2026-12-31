@@ -32,7 +32,7 @@ function publicSettings(context: FormatterContext): PluginOutputSettings {
   return {
     fields: [...settings.fields] as PluginOutputSettings["fields"],
     threading:
-      settings.threading as PluginOutputSettings["threading"],
+      settings.threading,
     compression: "none",
     chunking: { enabled: false },
     range: {

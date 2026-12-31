@@ -141,7 +141,7 @@ function normalizeChunking(value: unknown): ChunkingSettings {
 export async function loadConfig(): Promise<AppConfig> {
   const stored = await readJson<Partial<AppConfig>>(configPath);
   const fields = Array.isArray(stored?.fields)
-    ? stored.fields.filter((field): field is Field => ALL_FIELDS.includes(field as Field))
+    ? stored.fields.filter((field): field is Field => ALL_FIELDS.includes(field))
     : [...ALL_FIELDS];
   const outputDir =
     typeof stored?.outputDir === "string" && stored.outputDir.trim()

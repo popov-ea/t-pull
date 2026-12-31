@@ -314,7 +314,13 @@ export async function fetchMessagesFast(
       }
     });
     await Promise.all(tasks);
-    if (failure !== undefined) throw failure;
+    if (failure !== undefined) {
+      throw failure instanceof Error
+        ? failure
+        : new Error(
+            typeof failure === "string" ? failure : "Parallel fetch failed.",
+          );
+    }
     throwIfAborted(runSignal);
 
     success = true;
@@ -615,7 +621,7 @@ function initializePage(
   const raw = result as unknown as RawHistoryPage;
   if (!Array.isArray(raw.messages)) return undefined;
 
-  const entities = new Map<string, any>();
+  const entities = new Map<string, Api.TypeUser | Api.TypeChat>();
   for (const entity of [...(raw.users ?? []), ...(raw.chats ?? [])]) {
     entities.set(utils.getPeerId(entity), entity);
   }

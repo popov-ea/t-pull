@@ -856,6 +856,7 @@ class SqliteFormatter implements Formatter {
     return this.tokensWritten;
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Formatter interface; this method is synchronous
   async init(context: FormatterContext): Promise<void> {
     this.settings = context.settings;
     this.counter = context.counter;
@@ -1062,12 +1063,14 @@ class SqliteFormatter implements Formatter {
     write();
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Formatter interface; this method is synchronous
   async onBatch(messages: FormatterMessage[]): Promise<void> {
     for (const { message, record, thread } of messages) {
       this.appendMessage(message, record, thread);
     }
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Formatter interface; this method is synchronous
   async checkpoint(): Promise<void> {
     this.flush();
     if (this.incremental && this.count === 0) return;
@@ -1161,6 +1164,7 @@ class SqliteFormatter implements Formatter {
     write();
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Formatter interface; this method is synchronous
   async finalize(): Promise<void> {
     this.flush();
     this.writeTotals();
@@ -1171,6 +1175,7 @@ class SqliteFormatter implements Formatter {
     }
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Formatter interface; this method is synchronous
   async abort(): Promise<void> {
     try {
       this.flush();

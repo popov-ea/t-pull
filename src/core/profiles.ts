@@ -374,9 +374,10 @@ function optionalFields(
       `expected "all" or an array of fields (got ${describeValue(value)}).`,
     );
   }
+  const fields = value as readonly unknown[];
   const selected = new Set<Field>();
-  for (let index = 0; index < value.length; index += 1) {
-    const field = value[index];
+  for (let index = 0; index < fields.length; index += 1) {
+    const field = fields[index];
     if (typeof field !== "string" || !ALL_FIELDS.includes(field as Field)) {
       fail(
         source,
@@ -413,9 +414,10 @@ function optionalMediaTypes(
       "expected at least one media type.",
     );
   }
+  const types = value as readonly unknown[];
   const selected = new Set<MediaType>();
-  for (let index = 0; index < value.length; index += 1) {
-    const type = value[index];
+  for (let index = 0; index < types.length; index += 1) {
+    const type = types[index];
     if (typeof type !== "string" || !MEDIA_TYPES.includes(type as MediaType)) {
       fail(
         source,
@@ -917,7 +919,7 @@ function profileToJson(
 
 /** Copies arrays and nested option objects so callers cannot mutate the input. */
 function copyProfileValue(value: unknown): unknown {
-  if (Array.isArray(value)) return [...value];
+  if (Array.isArray(value)) return [...(value as readonly unknown[])];
   if (isPlainObject(value)) {
     const copy: PlainObject = Object.create(null) as PlainObject;
     for (const [key, child] of Object.entries(value)) {
