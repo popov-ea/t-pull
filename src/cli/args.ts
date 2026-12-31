@@ -196,7 +196,7 @@ function parseStrict(
       strict: true,
       allowPositionals: true,
       options,
-    }) as unknown as ParsedArgs;
+    });
     return parsed;
   } catch (error) {
     throw new CliUsageError(error instanceof Error ? error.message : String(error));

@@ -176,7 +176,7 @@ export async function runPushEngine(
     await options.qdrant.deleteCollection(options.collection);
   }
 
-  let info = await options.qdrant.collectionInfo(options.collection);
+  const info = await options.qdrant.collectionInfo(options.collection);
   if (info) {
     if (dimension !== null && info.dimension !== dimension) {
       throw new PushCollectionError(

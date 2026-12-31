@@ -236,11 +236,11 @@ test("--help and --version exit 0 and document the CLI", async () => {
   ]) {
     assert.ok(help.includes(flag), `help should mention ${flag}`);
   }
-  assert.match(help, /0  Success/);
-  assert.match(help, /2  Configuration/);
-  assert.match(help, /3  Authentication/);
-  assert.match(help, /4  Flood wait/);
-  assert.match(help, /5  Export failed/);
+  assert.match(help, /0 {2}Success/);
+  assert.match(help, /2 {2}Configuration/);
+  assert.match(help, /3 {2}Authentication/);
+  assert.match(help, /4 {2}Flood wait/);
+  assert.match(help, /5 {2}Export failed/);
 
   const exportHelp = await runCli(["export", "--help"], {
     stdout: capture(),

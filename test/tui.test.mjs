@@ -76,7 +76,9 @@ class TestStdin extends PassThrough {
 
 function plain(text) {
   return text
+    // eslint-disable-next-line no-control-regex -- intentionally matches ANSI escapes (ESC/BEL control characters)
     .replace(/\u001B\][^\u0007]*(?:\u0007|\u001B\\)/g, "")
+    // eslint-disable-next-line no-control-regex -- intentionally matches ANSI escapes (ESC/BEL control characters)
     .replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, "")
     .replace(/\r/g, "\n");
 }

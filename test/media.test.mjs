@@ -813,7 +813,7 @@ test("media off keeps media-only messages out and adds no media fields", async (
     const { messages } = integrationMessages();
     const { outcome, output } = await runMediaExport(dir, messages, {
       calls: [],
-      async *iterDownload() {
+      iterDownload() {
         throw new Error("media should not be downloaded");
       },
     });
@@ -884,7 +884,7 @@ test("SQLite gains a media table only when media is enabled", async () => {
 
     const withoutMedia = await runMediaExport(dir, messages, {
       calls: [],
-      async *iterDownload() {
+      iterDownload() {
         throw new Error("media should not be downloaded");
       },
     }, { format: "sqlite", output: join(dir, "off.sqlite") });

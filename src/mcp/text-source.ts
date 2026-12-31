@@ -52,7 +52,7 @@ interface Normalization {
 }
 
 interface SidecarInfo {
-  value: unknown | null;
+  value: unknown;
   warning?: string;
 }
 
@@ -64,8 +64,8 @@ interface SidecarFields {
   schemaVersion: number | null;
   threading: string | null;
   compression: string | null;
-  redaction: unknown | null;
-  media: unknown | null;
+  redaction: unknown;
+  media: unknown;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -357,7 +357,7 @@ function parseToon(content: string, context: string): RawMessage[] {
     .replace(/\r\n?/g, "\n");
   let parsed: unknown;
   try {
-    parsed = decode(normalized) as unknown;
+    parsed = decode(normalized);
   } catch {
     throw new McpSourceError(
       `The ${context} export is not valid TOON and could not be decoded.`,
@@ -573,6 +573,7 @@ export class TextSource implements ExportSource, SourceDocuments {
     return this.meta;
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Source interface; this method is synchronous
   async search(query: string, options: SearchOptions): Promise<SearchResult> {
     const limit = Math.min(MAX_SEARCH_RESULTS, Math.max(1, Math.trunc(options.limit)));
     const offset = Math.max(0, Math.trunc(options.offset));
@@ -613,10 +614,12 @@ export class TextSource implements ExportSource, SourceDocuments {
     };
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Source interface; this method is synchronous
   async getMessage(id: string): Promise<McpMessage | null> {
     return this.byId.get(id) ?? null;
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Source interface; this method is synchronous
   async getContext(
     id: string,
     before: number,
@@ -632,6 +635,7 @@ export class TextSource implements ExportSource, SourceDocuments {
     return context.slice(0, MAX_CONTEXT_MESSAGES);
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Source interface; this method is synchronous
   async getThread(id: string, limit: number): Promise<McpMessage[]> {
     const safeLimit = Math.min(
       MAX_THREAD_MESSAGES,
@@ -645,6 +649,7 @@ export class TextSource implements ExportSource, SourceDocuments {
       .slice(0, safeLimit);
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Source interface; this method is synchronous
   async listChats(): Promise<ChatSummary[]> {
     return [
       {
@@ -657,6 +662,7 @@ export class TextSource implements ExportSource, SourceDocuments {
     ];
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Source interface; this method is synchronous
   async listTopics(): Promise<TopicSummary[]> {
     return [
       {
@@ -771,8 +777,8 @@ function baseMetadata(options: {
   compression: string | null;
   fields: string[];
   schemaVersion: number | null;
-  redaction: unknown | null;
-  media: unknown | null;
+  redaction: unknown;
+  media: unknown;
 }): SourceMetadata {
   const range = dateRange(options.messages);
   return {

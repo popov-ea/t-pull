@@ -311,7 +311,9 @@ export class JobManager {
         },
       );
     } catch (error) {
-      this.finish(job, null, error);
+      // finish() handles its own errors; this failure path must not reject
+      // the caller's promise chain either.
+      void this.finish(job, null, error);
       return;
     }
     job.child = child;

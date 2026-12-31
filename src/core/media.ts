@@ -425,13 +425,13 @@ async function readIndex(path: string): Promise<Map<string, MediaIndexEntry>> {
       if (
         value &&
         typeof value === "object" &&
-        typeof (value as MediaIndexEntry).path === "string" &&
-        typeof (value as MediaIndexEntry).size === "number" &&
-        typeof (value as MediaIndexEntry).sha256 === "string" &&
-        typeof (value as MediaIndexEntry).mime === "string" &&
-        MEDIA_TYPES.includes((value as MediaIndexEntry).type)
+        typeof (value).path === "string" &&
+        typeof (value).size === "number" &&
+        typeof (value).sha256 === "string" &&
+        typeof (value).mime === "string" &&
+        MEDIA_TYPES.includes((value).type)
       ) {
-        entries.set(key, value as MediaIndexEntry);
+        entries.set(key, value);
       }
     }
   } catch {

@@ -253,9 +253,10 @@ function cueList(
   if (!Array.isArray(value)) {
     fail(source, path, `expected an array of regular expressions (got ${describeValue(value)}).`);
   }
+  const cues = value as readonly unknown[];
   const result: string[] = [];
-  for (let index = 0; index < value.length; index += 1) {
-    const cue = value[index];
+  for (let index = 0; index < cues.length; index += 1) {
+    const cue = cues[index];
     if (typeof cue !== "string" || cue.length === 0) {
       fail(
         source,

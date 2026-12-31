@@ -281,6 +281,7 @@ export function createByoEmbedder(
         ),
       );
     },
+    // eslint-disable-next-line @typescript-eslint/require-await -- implements the async provider interface; this method is synchronous
     async embedMessages(items: EmbedInput[]): Promise<number[][]> {
       return items.map((item) => {
         const vector = embeddings.vectors.get(item.id);

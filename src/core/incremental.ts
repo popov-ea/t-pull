@@ -229,7 +229,9 @@ async function scanJsonl(path: string): Promise<JsonlScan> {
   let firstLine: Buffer | undefined;
   let lastLine: Buffer | undefined;
 
-  const stream = createReadStream(path);
+  // @types/node types Readable's async iterator as AsyncIterator<any>; the
+  // stream yields Buffers (no encoding is set), so say so explicitly.
+  const stream = createReadStream(path) as AsyncIterable<Buffer>;
   for await (const chunk of stream) {
     let start = 0;
     for (;;) {
@@ -505,10 +507,10 @@ function decodeToonRow(
   const header = `messages[1]{${fields.join(",")}}:`;
   try {
     const decoded = decode(`${header}\n${row}\n`) as {
-      messages?: unknown;
+      messages?: readonly unknown[];
     };
     const messages = decoded?.messages;
-    if (!Array.isArray(messages) || messages.length !== 1) return null;
+    if (!messages || messages.length !== 1) return null;
     const value = messages[0];
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
     return value as OutputRecord;
@@ -658,8 +660,8 @@ function inspectSqlite(
     db = new Database(outputPath, { readonly: true, fileMustExist: true });
 
     const integrity = (
-      db.pragma("quick_check") as Array<Record<string, unknown>>
-    ).map((row) => String(Object.values(row)[0] ?? ""));
+      db.pragma("quick_check") as Array<{ quick_check: string }>
+    ).map((row) => row.quick_check);
     if (integrity.length !== 1 || integrity[0] !== "ok") {
       return {
         ok: false,

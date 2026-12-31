@@ -86,6 +86,9 @@ export function defaultCliPath(): string {
 
 function option(args: string[], name: string, value: unknown): void {
   if (value === undefined || value === null) return;
+  // CLI option values are strings or numbers; anything else is a caller bug
+  // and must not be stringified into the argument list.
+  if (typeof value !== "string" && typeof value !== "number") return;
   const text = String(value);
   if (!text.trim()) return;
   args.push(name, text);
@@ -226,7 +229,9 @@ export function runCliOnce(
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (error) {
-      reject(error);
+      reject(
+        error instanceof Error ? error : new Error("Failed to start the CLI process."),
+      );
       return;
     }
 

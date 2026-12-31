@@ -41,6 +41,7 @@ export class SourceManager {
   }
 
   switchTo(exportPath: string): Promise<void> {
+    // eslint-disable-next-line @typescript-eslint/require-await -- exclusive() callbacks are async for a uniform API; this body is synchronous
     return this.exclusive(async () => {
       const next = openExportSource(exportPath);
       const previous = this.active;
@@ -54,6 +55,7 @@ export class SourceManager {
   }
 
   close(): Promise<void> {
+    // eslint-disable-next-line @typescript-eslint/require-await -- exclusive() callbacks are async for a uniform API; this body is synchronous
     return this.exclusive(async () => {
       const previous = this.active;
       this.active = null;

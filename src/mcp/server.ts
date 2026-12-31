@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   ErrorCode,
@@ -16,8 +15,6 @@ import {
   buildPushArgs,
   defaultCliPath,
   runCliJson,
-  type ExportToolInput,
-  type PushToolInput,
 } from "./cli.js";
 import { JobManager, type JobSnapshot } from "./jobs.js";
 import { SourceManager } from "./source-manager.js";
@@ -933,6 +930,7 @@ export function createMcpServer(
         annotations: WRITE_ANNOTATIONS,
       },
       async (input) =>
+        // eslint-disable-next-line @typescript-eslint/require-await -- async MCP tool handler; this body is synchronous
         guarded(async () => {
           if (!input.chat?.trim() && !input.profile?.trim()) {
             return errorResult(
@@ -941,7 +939,7 @@ export function createMcpServer(
           }
           const job = requireJobs().start(
             "export",
-            buildExportArgs(input as ExportToolInput),
+            buildExportArgs(input),
           );
           return textResult(jobStartResult(job));
         }),
@@ -1003,10 +1001,11 @@ export function createMcpServer(
         annotations: WRITE_ANNOTATIONS,
       },
       async (input) =>
+        // eslint-disable-next-line @typescript-eslint/require-await -- async MCP tool handler; this body is synchronous
         guarded(async () => {
           const job = requireJobs().start(
             "push",
-            buildPushArgs(input as PushToolInput),
+            buildPushArgs(input),
           );
           return textResult(jobStartResult(job));
         }),
@@ -1027,6 +1026,7 @@ export function createMcpServer(
         annotations: TOOL_ANNOTATIONS,
       },
       async (input) =>
+        // eslint-disable-next-line @typescript-eslint/require-await -- async MCP tool handler; this body is synchronous
         guarded(async () => {
           const manager = requireJobs();
           const job = input.job_id
@@ -1049,6 +1049,7 @@ export function createMcpServer(
         annotations: LOCAL_WRITE_ANNOTATIONS,
       },
       async (input) =>
+        // eslint-disable-next-line @typescript-eslint/require-await -- async MCP tool handler; this body is synchronous
         guarded(async () => {
           const job = requireJobs().cancel(input.job_id);
           if (!job) return errorResult("Job not found.");
@@ -1066,6 +1067,7 @@ export function createMcpServer(
         annotations: TOOL_ANNOTATIONS,
       },
       async () =>
+        // eslint-disable-next-line @typescript-eslint/require-await -- async MCP tool handler; this body is synchronous
         guarded(async () => textResult({ jobs: requireJobs().list() })),
     );
   }

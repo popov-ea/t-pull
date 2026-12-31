@@ -1051,7 +1051,7 @@ async function runExportCommand(
       throw new CliUsageError(`Could not resolve the chat: ${errorMessage(error)}`);
     }
 
-    let topicId = options.topic;
+    const topicId = options.topic;
     let topicLabel: string;
     if (topicId === null) {
       topicLabel = "Entire group";

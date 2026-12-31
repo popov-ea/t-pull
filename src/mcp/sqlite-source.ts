@@ -189,6 +189,7 @@ export class SqliteSource implements ExportSource {
     return this.meta;
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Source interface; this method is synchronous
   async search(query: string, options: SearchOptions): Promise<SearchResult> {
     const limit = Math.min(MAX_SEARCH_RESULTS, Math.max(1, Math.trunc(options.limit)));
     const offset = Math.max(0, Math.trunc(options.offset));
@@ -206,6 +207,7 @@ export class SqliteSource implements ExportSource {
     return this.searchLike(trimmed, clauses, params, limit, offset);
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Source interface; this method is synchronous
   async getMessage(id: string): Promise<McpMessage | null> {
     const rowId = this.resolveRowId(id);
     if (rowId === null) return null;
@@ -219,6 +221,7 @@ export class SqliteSource implements ExportSource {
     return row ? this.rowToMessage(row) : null;
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Source interface; this method is synchronous
   async getContext(
     id: string,
     before: number,
@@ -264,6 +267,7 @@ export class SqliteSource implements ExportSource {
     ].slice(0, MAX_CONTEXT_MESSAGES);
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Source interface; this method is synchronous
   async getThread(id: string, limit: number): Promise<McpMessage[]> {
     const safeLimit = Math.min(
       MAX_THREAD_MESSAGES,
@@ -341,6 +345,7 @@ export class SqliteSource implements ExportSource {
     return [this.rowToMessage(target)];
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Source interface; this method is synchronous
   async listChats(): Promise<ChatSummary[]> {
     return [
       {
@@ -353,6 +358,7 @@ export class SqliteSource implements ExportSource {
     ];
   }
 
+  // eslint-disable-next-line @typescript-eslint/require-await -- implements the async Source interface; this method is synchronous
   async listTopics(): Promise<TopicSummary[]> {
     return [
       {
