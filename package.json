@@ -1,9 +1,17 @@
 {
   "name": "t-pull",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "Export Telegram group chats and forum topics to TOON, JSONL, Markdown or SQLite for LLM, RAG and data workflows. TUI, CLI and MCP server.",
+  "files": [
+    "dist",
+    "docs",
+    "examples/formatters",
+    "LICENSE",
+    "README.md",
+    "schema"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",

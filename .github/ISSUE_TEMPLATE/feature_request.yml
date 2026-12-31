@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest an idea or improvement for t-pull
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Do not paste sensitive data into this issue.** No Telegram session strings,
+        > API IDs or hashes, exported chat content, redaction maps, OpenAI/Qdrant keys,
+        > or any other credentials. Mock up examples with fake data instead.
+        > If it is a security issue, use the repository's **Security** tab
+        > (Report a vulnerability) instead of an issue.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: What are you trying to do, and why is it hard or missing today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: What should t-pull do instead? Include example commands or output shapes if helpful.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds you tried, or related features in other tools.

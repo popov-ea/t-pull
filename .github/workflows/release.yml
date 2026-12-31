@@ -10,9 +10,31 @@ permissions:
   packages: write
 
 jobs:
+  pack:
+    name: Sanity-check the npm package contents
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check the packed files
+        run: npm pack --dry-run
+
   image:
     name: Publish the container image
+    needs: pack
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -61,3 +83,60 @@ jobs:
             echo "Tags:"
             printf '%s\n' "$TAGS" | sed 's/^/- /'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Create the GitHub release
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Extract the changelog entry
+        env:
+          TAG: ${{ github.ref_name }}
+          NOTES: ${{ runner.temp }}/release-notes.md
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const tag = process.env.TAG.replace(/^v/, "");
+            const lines = fs.readFileSync("CHANGELOG.md", "utf8").split("\n");
+            const out = [];
+            let inSection = false;
+            for (const line of lines) {
+              const m = /^## \[([^\]]+)\]/.exec(line);
+              if (m) {
+                if (inSection) break;
+                inSection = m[1] === tag;
+                continue;
+              }
+              if (inSection) out.push(line);
+            }
+            if (out.length === 0) {
+              console.error(`CHANGELOG.md has no "## [${tag}]" entry. Move the release notes into that section and re-tag.`);
+              process.exit(1);
+            }
+            fs.writeFileSync(process.env.NOTES, out.join("\n").replace(/\s+$/, "") + "\n");
+          '
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          {
+            cat "$NOTES"
+            printf '\n### Container image\n\n'
+            printf 'Digest: `%s`\n\n' "$DIGEST"
+            printf 'Pull with `docker pull ghcr.io/%s:%s` (also published as `:latest`).\n' "${GITHUB_REPOSITORY#*/}" "$TAG"
+          } > "$RUNNER_TEMP/release-full.md"
+          gh release create "$TAG" --title "t-pull ${TAG}" --notes-file "$RUNNER_TEMP/release-full.md"
