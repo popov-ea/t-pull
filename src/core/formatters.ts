@@ -9,7 +9,7 @@ import {
   type FileHandle,
 } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
-import { decode, encode } from "@toon-format/toon";
+import { encode } from "@toon-format/toon";
 import { compress as zstdCompress, init as initZstd } from "@bokuweb/zstd-wasm";
 import Database from "better-sqlite3";
 import type { Api } from "teleproto";
@@ -38,6 +38,12 @@ import { OUTPUT_SCHEMA_VERSION } from "./schema.js";
 import { PluginFormatter } from "./plugin-formatter.js";
 import type { LoadedFormatterPlugin } from "./plugins.js";
 import type { TokenCounter } from "./tokenizer.js";
+import {
+  decodeToonMeta,
+  findMessagesHeaderIndex,
+  parseToonHeaderLine,
+  toonRows,
+} from "./toon-parse.js";
 
 export { PluginFormatter } from "./plugin-formatter.js";
 import type {
@@ -718,9 +724,7 @@ class ToonFormatter implements Formatter {
 
     const content = await readFile(base.outputPath, "utf8");
     const lines = content.split("\n");
-    const headerIndex = lines.findIndex((line) =>
-      /^messages(?:\[|:)/.test(line),
-    );
+    const headerIndex = findMessagesHeaderIndex(lines);
     if (headerIndex < 0) {
       throw new Error(
         "The TOON output has no messages header and cannot be extended.",
@@ -732,10 +736,9 @@ class ToonFormatter implements Formatter {
       this.settings.threading,
       this.mediaEnabled,
     );
-    const headerLine = lines[headerIndex];
-    if (!/^messages:\s*\[\]\s*$/.test(headerLine)) {
-      const match = /^messages\[\d+\]\{([^}]*)\}:\s*$/.exec(headerLine);
-      const existingFields = match ? match[1].split(",").filter(Boolean) : [];
+    const parsedHeader = parseToonHeaderLine(lines[headerIndex]);
+    if (parsedHeader === null || parsedHeader.kind === "table") {
+      const existingFields = parsedHeader === null ? [] : parsedHeader.fields;
       if (
         existingFields.length !== expectedFields.length ||
         existingFields.some(
@@ -751,13 +754,7 @@ class ToonFormatter implements Formatter {
 
     let meta: Record<string, unknown>;
     try {
-      const decoded = decode(lines.slice(0, headerIndex).join("\n")) as {
-        meta?: unknown;
-      };
-      if (!decoded?.meta || typeof decoded.meta !== "object") {
-        throw new Error("missing meta");
-      }
-      meta = { ...(decoded.meta as Record<string, unknown>) };
+      meta = { ...decodeToonMeta(lines.slice(0, headerIndex).join("\n")) };
     } catch (error) {
       throw new Error(
         `The TOON output has no readable meta block: ${
@@ -767,9 +764,7 @@ class ToonFormatter implements Formatter {
     }
 
     const oldRows = lines.slice(headerIndex + 1).join("\n");
-    const oldRowCount = oldRows
-      .split("\n")
-      .filter((line) => line.length > 0).length;
+    const oldRowCount = toonRows(lines, headerIndex).length;
     const totalCount = oldRowCount + this.count;
     meta.message_count = totalCount;
     meta.updated_at = new Date().toISOString();
