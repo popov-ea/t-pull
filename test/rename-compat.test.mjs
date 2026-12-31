@@ -16,6 +16,10 @@ import { resolveStateDbPath } from "../dist/core/state.js";
 
 const MCP_ENTRY = resolve("dist/mcp.js");
 
+const VERSION = JSON.parse(
+  await readFile(resolve("package.json"), "utf8"),
+).version;
+
 function childEnv(home, extra = {}) {
   const env = {
     ...process.env,
@@ -52,7 +56,7 @@ test("first run moves the legacy config directory and keeps credentials, session
 
     const result = runVersion(home);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout.trim(), "0.3.0");
+    assert.equal(result.stdout.trim(), VERSION);
 
     assert.equal(await readFile(join(current, "credentials.json"), "utf8"), '{"apiId":1,"apiHash":"x"}\n');
     assert.equal(await readFile(join(current, "session"), "utf8"), "session-data\n");

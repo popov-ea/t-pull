@@ -144,6 +144,6 @@ The compose file passes `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` through from y
 
 ## Distribution and releases
 
-This repository is not currently distributed as an npm package. `package.json` is `"private": true`; there is no npm publication, Homebrew formula or Node.js single executable application (SEA) artifact. The supported ways to run it are from a checkout with `npm ci && npm run build`, or from a Docker image built from this repository.
+This repository is not distributed as an npm package: `package.json` is intentionally `"private": true`, and there is no npm publication, Homebrew formula or Node.js single executable application (SEA) artifact. The supported ways to run it are from a checkout with `npm ci && npm run build`, or from a Docker image built from this repository or, after a release, from the published GHCR image.
 
-`.github/workflows/release.yml` publishes a multi-arch GHCR image (`linux/amd64`, `linux/arm64`) when a `v*` tag is pushed. No such image or release tag is published yet, and the package version remains `0.3.0`. npm/Homebrew/SEA releases would need an explicit release decision, a version bump and the relevant credentials.
+`.github/workflows/release.yml` sanity-checks the npm package contents (`npm pack --dry-run`), publishes a multi-arch GHCR image (`linux/amd64`, `linux/arm64`) and creates a GitHub Release with notes from the matching `CHANGELOG.md` entry when a `v*` tag is pushed. No such image or release tag is published yet; the first release tag publishes both. npm/Homebrew/SEA releases would need an explicit release decision and the relevant credentials.

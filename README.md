@@ -233,7 +233,7 @@ The TUI starts with `npm start`; the CLI is `node dist/headless.js` or `npm run 
 - No built-in HTML viewer, CSV or Excel export. Markdown is the readable format; CSV is available through the example formatter plugin.
 - Resume is limited to uncompressed single-file JSONL and SQLite. Incremental is limited to single-file, uncompressed, non-chunked outputs. Presets and plugins cannot be chunked, resumed or incrementally extended.
 - Fast mode is full-export, text-only and CLI/profile-only. Push supports Qdrant only, one point per message, and does not detect deletions. Chroma and sqlite-vec are not implemented.
-- The package is private: no npm, Homebrew, SEA or published GHCR release yet.
+- The package is intentionally private: no npm, Homebrew or SEA release. The release workflow publishes a multi-arch GHCR image and a GitHub Release with notes on `v*` tags; no image or release tag has been published yet.
 
 [Full limitations →](docs/limitations.md)
 

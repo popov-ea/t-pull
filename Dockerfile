@@ -38,7 +38,7 @@ RUN npm ci \
 FROM node:20-bookworm-slim AS runtime
 
 LABEL org.opencontainers.image.title="t-pull" \
-      org.opencontainers.image.description="Telegram group exporter with a headless CLI" \
+      org.opencontainers.image.description="Export Telegram group chats and forum topics to TOON, JSONL, Markdown or SQLite for LLM, RAG and data workflows. TUI, CLI and MCP server." \
       org.opencontainers.image.source="https://github.com/popov-ea/t-pull"
 
 # Non-root account. The fixed UID/GID makes bind-mount ownership predictable
