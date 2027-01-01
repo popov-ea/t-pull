@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
+import type { JobStore, StoredJob } from "./job-store.js";
+import { hashJobArgs } from "./job-store.js";
 
 export type JobKind = "export" | "push";
 export type JobStatus =
@@ -9,7 +11,8 @@ export type JobStatus =
   | "running"
   | "complete"
   | "failed"
-  | "cancelled";
+  | "cancelled"
+  | "interrupted";
 
 export interface JobProgress {
   phase?: string | null;
@@ -61,6 +64,8 @@ export interface JobManagerOptions {
   activateExport?: ExportActivation;
   /** Completed jobs kept in memory. Running and queued jobs are never dropped. */
   maxFinishedJobs?: number;
+  /** Optional persistent store used to survive MCP server restarts. */
+  store?: JobStore;
 }
 
 interface InternalJob {
@@ -84,12 +89,19 @@ interface InternalJob {
   killTimer: NodeJS.Timeout | null;
   stderrTail: string[];
   flags: string[];
+  argsHash: string;
+  cliPid: number | null;
+  owned: boolean;
+  lastPersistAt: number;
+  persistTimer: NodeJS.Timeout | null;
 }
 
 const MAX_WARNINGS = 20;
 const MAX_STDERR_LINES = 20;
 const MAX_LINE_LENGTH = 2_000;
 const CANCEL_GRACE_MS = 5_000;
+const PROGRESS_PERSIST_INTERVAL_MS = 500;
+const MAX_PERSISTED_JOBS = 100;
 
 function now(): string {
   return new Date().toISOString();
@@ -97,6 +109,16 @@ function now(): string {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -122,13 +144,16 @@ export class JobManager {
   private readonly env: NodeJS.ProcessEnv;
   private readonly activateExport?: ExportActivation;
   private readonly maxFinishedJobs: number;
+  private readonly store?: JobStore;
 
   constructor(options: JobManagerOptions) {
     this.cliPath = options.cliPath;
     this.cwd = options.cwd ?? process.cwd();
     this.env = options.env ?? process.env;
     this.activateExport = options.activateExport;
-    this.maxFinishedJobs = Math.max(1, options.maxFinishedJobs ?? 20);
+    this.store = options.store;
+    this.maxFinishedJobs = Math.max(1, options.maxFinishedJobs ?? 100);
+    if (this.store) this.recoverPersistedJobs();
   }
 
   start(kind: JobKind, args: readonly string[]): JobSnapshot {
@@ -159,8 +184,14 @@ export class JobManager {
       killTimer: null,
       stderrTail: [],
       flags: [],
+      argsHash: hashJobArgs(kind, cleanArgs),
+      cliPid: null,
+      owned: true,
+      lastPersistAt: 0,
+      persistTimer: null,
     };
     this.jobs.set(job.id, job);
+    this.persistNow(job);
     this.queue.push(job.id);
     this.pump();
     return this.snapshot(job);
@@ -187,11 +218,13 @@ export class JobManager {
   cancel(jobId: string): JobSnapshot | null {
     const job = this.jobs.get(jobId);
     if (!job) return null;
+    if (!job.owned) return this.snapshot(job);
 
     if (job.status === "queued") {
       job.status = "cancelled";
       job.finishedAt = now();
       job.error = `${this.label(job)} cancelled before it started.`;
+      this.persistNow(job);
       return this.snapshot(job);
     }
 
@@ -210,10 +243,12 @@ export class JobManager {
     if (this.closing) return this.closing;
     this.closed = true;
     for (const job of this.jobs.values()) {
+      if (!job.owned) continue;
       if (job.status === "queued") {
         job.status = "cancelled";
         job.finishedAt = now();
         job.error = `${this.label(job)} cancelled before it started.`;
+        this.persistNow(job);
       }
     }
     this.queue.length = 0;
@@ -251,6 +286,129 @@ export class JobManager {
       }
     });
     return this.closing;
+  }
+
+  private recoverPersistedJobs(): void {
+    const store = this.store;
+    if (!store) return;
+    let rows: StoredJob[];
+    try {
+      rows = store.load();
+    } catch {
+      return;
+    }
+    for (const row of rows) {
+      let status = row.status;
+      let finishedAt = row.finished_at;
+      let error = row.error;
+      let hint = row.hint;
+      if (
+        (status === "queued" || status === "running") &&
+        !(row.cli_pid !== null && isProcessAlive(row.cli_pid))
+      ) {
+        status = "interrupted";
+        finishedAt = row.finished_at ?? now();
+        error =
+          "The MCP server restarted before this job finished; the job was interrupted.";
+        hint =
+          "Any partial output remains on disk. Start the job again or resume the export from the CLI.";
+        this.safeSave(store, {
+          ...row,
+          status,
+          finished_at: finishedAt,
+          error,
+          hint,
+          updated_at: now(),
+        });
+      }
+      this.jobs.set(row.job_id, {
+        id: row.job_id,
+        kind: row.kind,
+        args: [],
+        argsHash: row.args_hash,
+        status,
+        createdAt: row.created_at,
+        startedAt: row.started_at,
+        finishedAt,
+        progress: { ...row.progress },
+        warnings: [...row.warnings],
+        error,
+        hint,
+        exitCode: row.exit_code,
+        result: row.result ? { ...row.result } : null,
+        activeExportUpdated: row.active_export_updated,
+        activeExportError: row.active_export_error,
+        cliPid: row.cli_pid,
+        child: null,
+        cancelRequested: false,
+        killTimer: null,
+        stderrTail: [],
+        flags: [],
+        owned: false,
+        lastPersistAt: 0,
+        persistTimer: null,
+      });
+    }
+    try {
+      store.pruneFinished(MAX_PERSISTED_JOBS);
+    } catch {
+      // Persistence pruning is best-effort.
+    }
+  }
+
+  private safeSave(store: JobStore, job: StoredJob): void {
+    try {
+      store.save(job);
+    } catch {
+      // Job persistence failures must not break the MCP server.
+    }
+  }
+
+  private stored(job: InternalJob): StoredJob {
+    return {
+      job_id: job.id,
+      kind: job.kind,
+      status: job.status,
+      args_hash: job.argsHash,
+      created_at: job.createdAt,
+      started_at: job.startedAt,
+      finished_at: job.finishedAt,
+      progress: { ...job.progress },
+      warnings: [...job.warnings],
+      error: job.error,
+      hint: job.hint,
+      exit_code: job.exitCode,
+      result: job.result ? { ...job.result } : null,
+      active_export_updated: job.activeExportUpdated,
+      active_export_error: job.activeExportError,
+      cli_pid: job.cliPid,
+      updated_at: now(),
+    };
+  }
+
+  private persistNow(job: InternalJob): void {
+    if (job.persistTimer) {
+      clearTimeout(job.persistTimer);
+      job.persistTimer = null;
+    }
+    job.lastPersistAt = Date.now();
+    if (!this.store) return;
+    this.safeSave(this.store, this.stored(job));
+  }
+
+  private persistThrottled(job: InternalJob): void {
+    if (!this.store) return;
+    if (job.persistTimer) return;
+    const elapsed = Date.now() - job.lastPersistAt;
+    if (elapsed >= PROGRESS_PERSIST_INTERVAL_MS) {
+      this.persistNow(job);
+      return;
+    }
+    job.persistTimer = setTimeout(() => {
+      job.persistTimer = null;
+      this.persistNow(job);
+    }, PROGRESS_PERSIST_INTERVAL_MS - elapsed);
+    job.persistTimer.unref?.();
   }
 
   private label(job: InternalJob): string {
@@ -315,6 +473,8 @@ export class JobManager {
       return;
     }
     job.child = child;
+    job.cliPid = child.pid ?? null;
+    this.persistNow(job);
 
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
@@ -346,6 +506,7 @@ export class JobManager {
     }
     if (isRecord(parsed)) {
       job.result = parsed;
+      this.persistThrottled(job);
     }
   }
 
@@ -413,6 +574,7 @@ export class JobManager {
         this.rememberStderr(job, trimmed);
         break;
     }
+    this.persistThrottled(job);
   }
 
   private mergeProgress(
@@ -496,6 +658,7 @@ export class JobManager {
       job.finishedAt = now();
     }
 
+    this.persistNow(job);
     this.running = null;
     this.pruneFinished();
     this.pump();
@@ -535,7 +698,18 @@ export class JobManager {
     while (finished.length > this.maxFinishedJobs) {
       const oldest = finished.shift();
       if (!oldest) break;
+      if (oldest.persistTimer) {
+        clearTimeout(oldest.persistTimer);
+        oldest.persistTimer = null;
+      }
       this.jobs.delete(oldest.id);
+    }
+    if (this.store) {
+      try {
+        this.store.pruneFinished(this.maxFinishedJobs);
+      } catch {
+        // Persistence pruning is best-effort.
+      }
     }
   }
 }

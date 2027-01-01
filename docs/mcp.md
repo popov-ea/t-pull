@@ -236,7 +236,7 @@ Prompt messages prefix each source message with `[id]` so the model can cite exa
 - No media file contents, no attachments, no OCR and no live Telegram search inside read tools. A started export can fetch new messages through the normal CLI.
 - One active export per server process. `start_export` can replace it after a successful run; `list_exports` shows other paths, but you cannot switch to an arbitrary path except through a new export.
 - One export or push runs at a time; others wait in the in-memory queue.
-- Job history is kept in memory and is lost when the MCP process exits. Completed exports remain in the state database and on disk.
+- Job snapshots (status, timestamps, progress, warnings, errors, result and a SHA-256 hash of the CLI arguments — never the raw arguments, message text or secrets) are persisted in the state database table `mcp_jobs` and reloaded on restart, capped at the last 100 finished jobs. A job that was `queued` or `running` when the previous MCP process stopped is marked `interrupted` with a hint that partial output may remain on disk; it is not resumed automatically (use the CLI for resume). A job whose recorded child PID is still alive is left as `running` (PID reuse is not detected). Read-only mode never opens the state database for writing. Completed exports remain in the state database and on disk.
 - A very large export can take minutes. Poll `get_job_status` instead of blocking the AI client.
 
 ## Security and privacy
@@ -253,5 +253,5 @@ Write mode is powerful but deliberately fenced: jobs run with the saved Telegram
 - Export and push jobs reuse `~/.config/t-pull/credentials.json` and the saved Telegram session through the normal CLI. They do not expose those values to the client.
 - Redaction already applied to an export is preserved. New exports use the redaction settings passed to `start_export`.
 - `start_push` sends exported text to the configured embedding provider and vectors/payloads to Qdrant. Use local Ollama or `--embeddings none` when text must not leave the machine.
-- Logs, job snapshots and tool errors contain progress, counts and flag names, not message text, paths or secrets.
+- Logs and tool errors contain progress, counts and flag names, not message text, paths or secrets. Persisted job snapshots store an argv hash plus status, progress and result metadata; a result can include the output path reported by the CLI, but raw CLI arguments are never stored.
 - Run the server as a dedicated OS user or container, keep the config volume private and protect the state database.

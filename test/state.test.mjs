@@ -707,7 +707,7 @@ test("a newer state database schema version is rejected", async () => {
   await withTempDir("t-pull-state-version-", async (dir) => {
     const path = join(dir, "state.sqlite");
     const db = new Database(path);
-    db.pragma("user_version = 7");
+    db.pragma("user_version = 8");
     db.close();
 
     assert.throws(

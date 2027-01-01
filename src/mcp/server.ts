@@ -20,6 +20,7 @@ import {
   type PushToolInput,
 } from "./cli.js";
 import { JobManager, type JobSnapshot } from "./jobs.js";
+import { SqliteJobStore } from "./job-store.js";
 import {
   resolveConfigScopedPath,
   resolveToolPath,
@@ -405,6 +406,14 @@ function jobStartResult(job: JobSnapshot): Record<string, unknown> {
   };
 }
 
+function openJobStore(path: string): SqliteJobStore | undefined {
+  try {
+    return new SqliteJobStore(path);
+  } catch {
+    return undefined;
+  }
+}
+
 export function createMcpServer(
   options: CreateMcpServerOptions,
 ): McpServerHandle {
@@ -465,12 +474,18 @@ export function createMcpServer(
     checkFreePath(input.embeddings_file, "embeddings_file");
   };
 
+  const jobStore =
+    options.readOnly || stateDbPath === undefined
+      ? undefined
+      : openJobStore(stateDbPath);
+
   const jobs = options.readOnly
     ? null
     : new JobManager({
         cliPath,
         cwd,
         env,
+        store: jobStore,
         activateExport: async (outputPath, result) => {
           if (result.format === "plugin" || result.preset !== undefined) {
             return {
@@ -491,6 +506,7 @@ export function createMcpServer(
 
   const close = async (): Promise<void> => {
     if (jobs) await jobs.close();
+    jobStore?.close();
     await sources.close();
   };
 
@@ -1178,7 +1194,7 @@ export function createMcpServer(
       {
         title: "List jobs",
         description:
-          "List background export and push jobs known to this MCP process.",
+          "List background export and push jobs, including persisted jobs from earlier MCP server runs.",
         inputSchema: EMPTY_INPUT,
         annotations: TOOL_ANNOTATIONS,
       },
