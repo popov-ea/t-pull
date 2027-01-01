@@ -65,6 +65,9 @@ import {
   type TopicListEntry,
 } from "./tool-helpers.js";
 
+import type { McpToolContext } from "./tool-context.js";
+import { registerExportListingTools } from "./tools/exports.js";
+
 export interface CreateMcpServerOptions {
   /** Existing export to open at startup. Optional when export jobs are enabled. */
   exportPath?: string;
@@ -187,45 +190,17 @@ export function createMcpServer(
   const cliJson = <T>(command: string, args: string[]): Promise<T> =>
     runCliJson<T>(cliPath, command, args, { cwd, env });
 
-  server.registerTool(
-    "list_exports",
-    {
-      title: "List exports",
-      description:
-        "List completed and running exports from the state database, always including the current export. Use start_export to create a new export and make it active.",
-      inputSchema: EMPTY_INPUT,
-      annotations: TOOL_ANNOTATIONS,
-    },
-    async () =>
-      guarded(async () =>
-        textResult(
-          await sources.useOptional((source) =>
-            listExports(source, stateDbPath),
-          ),
-        ),
-      ),
-  );
+  const ctx: McpToolContext = {
+    server,
+    sources,
+    stateDbPath,
+    jobs,
+    guarded,
+    requireJobs,
+    cliJson,
+  };
 
-  server.registerTool(
-    "describe_export",
-    {
-      title: "Describe export",
-      description:
-        "Describe the current export: chat metadata, format capabilities, warnings, message count and date range.",
-      inputSchema: EMPTY_INPUT,
-      annotations: TOOL_ANNOTATIONS,
-    },
-    async () =>
-      guarded(async () =>
-        sources.use((source) => {
-          const metadata = currentMetadata(source);
-          return textResult({
-            ...metadata,
-            warnings: metadata.capabilities.warnings,
-          });
-        }),
-      ),
-  );
+  registerExportListingTools(ctx);
 
   server.registerTool(
     "search_messages",
