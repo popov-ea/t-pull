@@ -18,6 +18,31 @@ export { STATE_SCHEMA_VERSION, OUTPUT_SCHEMA_VERSION };
 
 export const DEFAULT_STATE_DB_PATH = join(CONFIG_DIR, "state.sqlite");
 
+const MCP_JOBS_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS mcp_jobs (
+    job_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('export', 'push')),
+    status TEXT NOT NULL CHECK (
+      status IN ('queued', 'running', 'complete', 'failed', 'cancelled', 'interrupted')
+    ),
+    args_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    progress_json TEXT NOT NULL,
+    warnings_json TEXT NOT NULL,
+    error TEXT,
+    hint TEXT,
+    exit_code INTEGER,
+    result_json TEXT,
+    active_export_updated INTEGER,
+    active_export_error TEXT,
+    cli_pid INTEGER,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS mcp_jobs_updated_at_idx ON mcp_jobs(updated_at);
+`;
+
 export function resolveStateDbPath(): string {
   const configured = envValue("T_PULL_STATE_DB")?.trim();
   return configured ? resolve(configured) : DEFAULT_STATE_DB_PATH;
@@ -347,6 +372,26 @@ export function contentHashForMessage(message: Api.Message): string {
   });
 }
 
+export interface McpJobRow {
+  job_id: string;
+  kind: string;
+  status: string;
+  args_hash: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  progress_json: string;
+  warnings_json: string;
+  error: string | null;
+  hint: string | null;
+  exit_code: number | null;
+  result_json: string | null;
+  active_export_updated: number | null;
+  active_export_error: string | null;
+  cli_pid: number | null;
+  updated_at: string;
+}
+
 export class StateStore {
   readonly path: string;
   private readonly db: Database.Database;
@@ -444,6 +489,7 @@ export class StateStore {
           PRIMARY KEY (chat_id, message_id)
         );
       `);
+      this.db.exec(MCP_JOBS_SCHEMA);
       this.db.pragma(`user_version = ${STATE_SCHEMA_VERSION}`);
     });
     initialize();
@@ -453,10 +499,10 @@ export class StateStore {
     const rows = this.db
       .prepare(
         `SELECT name FROM sqlite_master
-         WHERE type = 'table' AND name IN ('exports', 'messages_exported')`,
+         WHERE type = 'table' AND name IN ('exports', 'messages_exported', 'mcp_jobs')`,
       )
       .all() as Array<{ name: string }>;
-    if (rows.length !== 2) {
+    if (rows.length !== 3) {
       throw new Error(`State database schema is incomplete: ${this.path}`);
     }
   }
@@ -464,7 +510,8 @@ export class StateStore {
   /**
    * v1 -> v2 adds incremental-export bookkeeping; v2 -> v3 adds profile
    * provenance; v3 -> v4 adds redaction provenance; v4 -> v5 adds media
-   * provenance; v5 -> v6 adds preset provenance. Older databases take all
+   * provenance; v5 -> v6 adds preset provenance; v6 -> v7 adds the mcp_jobs
+   * table for persisted MCP background jobs. Older databases take all
    * steps in one transaction. Existing rows are preserved; legacy rows get
    * mode 'full', an unknown first date, no profile, redaction none, media
    * none/0 and no preset.
@@ -518,6 +565,7 @@ export class StateStore {
       addColumn("preset", "preset TEXT NOT NULL DEFAULT 'none'");
       addColumn("preset_rules_hash", "preset_rules_hash TEXT");
 
+      this.db.exec(MCP_JOBS_SCHEMA);
       this.db.pragma(`user_version = ${STATE_SCHEMA_VERSION}`);
     });
     migrate();
@@ -795,6 +843,65 @@ export class StateStore {
       )
       .run({ exportId, now });
     this.requireExport(result.changes, exportId);
+  }
+
+  listMcpJobs(): McpJobRow[] {
+    return this.db
+      .prepare(
+        `SELECT job_id, kind, status, args_hash, created_at, started_at,
+                finished_at, progress_json, warnings_json, error, hint,
+                exit_code, result_json, active_export_updated,
+                active_export_error, cli_pid, updated_at
+         FROM mcp_jobs
+         ORDER BY created_at ASC, job_id ASC`,
+      )
+      .all() as McpJobRow[];
+  }
+
+  saveMcpJob(row: McpJobRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO mcp_jobs (
+           job_id, kind, status, args_hash, created_at, started_at,
+           finished_at, progress_json, warnings_json, error, hint,
+           exit_code, result_json, active_export_updated,
+           active_export_error, cli_pid, updated_at
+         ) VALUES (
+           @job_id, @kind, @status, @args_hash, @created_at, @started_at,
+           @finished_at, @progress_json, @warnings_json, @error, @hint,
+           @exit_code, @result_json, @active_export_updated,
+           @active_export_error, @cli_pid, @updated_at
+         )
+         ON CONFLICT(job_id) DO UPDATE SET
+           status = excluded.status,
+           started_at = excluded.started_at,
+           finished_at = excluded.finished_at,
+           progress_json = excluded.progress_json,
+           warnings_json = excluded.warnings_json,
+           error = excluded.error,
+           hint = excluded.hint,
+           exit_code = excluded.exit_code,
+           result_json = excluded.result_json,
+           active_export_updated = excluded.active_export_updated,
+           active_export_error = excluded.active_export_error,
+           cli_pid = excluded.cli_pid,
+           updated_at = excluded.updated_at`,
+      )
+      .run(row);
+  }
+
+  pruneMcpJobs(keep: number): void {
+    const limit = Math.max(1, Math.floor(keep));
+    this.db
+      .prepare(
+        `DELETE FROM mcp_jobs
+         WHERE job_id NOT IN (
+           SELECT job_id FROM mcp_jobs
+           ORDER BY updated_at DESC, job_id DESC
+           LIMIT ${limit}
+         )`,
+      )
+      .run();
   }
 
   close(): void {
