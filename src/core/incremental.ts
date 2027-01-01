@@ -1,7 +1,6 @@
 import { createReadStream } from "node:fs";
 import { open, readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { decode } from "@toon-format/toon";
 import Database from "better-sqlite3";
 import { pathExists } from "./config.js";
 import { isMediaEnabled } from "./media.js";
@@ -12,6 +11,13 @@ import {
   StateStore,
   type ExportStateRecord,
 } from "./state.js";
+import {
+  decodeToonMeta,
+  decodeToonRow,
+  findMessagesHeaderIndex,
+  parseToonHeaderLine,
+  toonRows,
+} from "./toon-parse.js";
 import {
   DEFAULT_THREADING,
   type ExportFormat,
@@ -451,27 +457,27 @@ interface ToonInfo {
 
 function parseToonDocument(content: string): ToonInfo | null {
   const lines = content.split("\n");
-  const headerIndex = lines.findIndex((line) => /^messages(?:\[|:)/.test(line));
+  const headerIndex = findMessagesHeaderIndex(lines);
   if (headerIndex < 0) return null;
 
   const headerLine = lines[headerIndex];
-  let fields: string[] = [];
-  let declaredCount = 0;
-  if (!/^messages:\s*\[\]\s*$/.test(headerLine)) {
-    const match = /^messages\[(\d+)\]\{([^}]*)\}:\s*$/.exec(headerLine);
-    if (!match) return null;
-    declaredCount = Number(match[1]);
-    fields = match[2].split(",").filter(Boolean);
+  const header = parseToonHeaderLine(headerLine);
+  if (!header) return null;
+
+  let fields: string[];
+  let declaredCount: number;
+  if (header.kind === "empty") {
+    fields = [];
+    declaredCount = 0;
+  } else {
+    fields = header.fields;
+    declaredCount = Number(header.declaredCount);
     if (!Number.isSafeInteger(declaredCount) || declaredCount < 0) return null;
   }
 
   let meta: Record<string, unknown>;
   try {
-    const decoded = decode(lines.slice(0, headerIndex).join("\n")) as {
-      meta?: unknown;
-    };
-    if (!decoded?.meta || typeof decoded.meta !== "object") return null;
-    meta = decoded.meta as Record<string, unknown>;
+    meta = decodeToonMeta(lines.slice(0, headerIndex).join("\n"));
   } catch {
     return null;
   }
@@ -484,7 +490,7 @@ function parseToonDocument(content: string): ToonInfo | null {
         ? Number(rawCount)
         : null;
 
-  const rows = lines.slice(headerIndex + 1).filter((line) => line.length > 0);
+  const rows = toonRows(lines, headerIndex);
   return {
     meta,
     metaCount,
@@ -495,26 +501,6 @@ function parseToonDocument(content: string): ToonInfo | null {
     firstRow: rows[0],
     lastRow: rows[rows.length - 1],
   };
-}
-
-function decodeToonRow(
-  fields: readonly string[],
-  row: string | undefined,
-): OutputRecord | null {
-  if (!row || fields.length === 0) return null;
-  const header = `messages[1]{${fields.join(",")}}:`;
-  try {
-    const decoded = decode(`${header}\n${row}\n`) as {
-      messages?: unknown;
-    };
-    const messages = decoded?.messages;
-    if (!Array.isArray(messages) || messages.length !== 1) return null;
-    const value = messages[0];
-    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-    return value as OutputRecord;
-  } catch {
-    return null;
-  }
 }
 
 async function inspectToon(
