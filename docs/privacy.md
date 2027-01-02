@@ -70,4 +70,4 @@ Media files are raw Telegram downloads. Redaction applies to captions and messag
 
 ## Vector push data flow
 
-`push` sends the exported message text to the selected embedding provider. With OpenAI or a remote Ollama, that provider's data-handling terms apply; with local Ollama or `--embeddings none`, text can stay on your machine. The resulting vectors and Qdrant payloads include the message text and metadata and should be protected like the export. `push` does not detect deletions, so remove or rebuild the collection when source messages disappear.
+`push` sends the exported message text to the selected embedding provider. With OpenAI or a remote Ollama, that provider's data-handling terms apply; with local Ollama or `--embeddings none`, text can stay on your machine. The resulting vectors and Qdrant payloads include the message text and metadata and should be protected like the export. `push` does not detect deletions by default, so remove or rebuild the collection when source messages disappear; opt-in `push --sync` deletes stale points within the same chat/topic scope after upserts succeed.

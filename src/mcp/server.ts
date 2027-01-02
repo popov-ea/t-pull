@@ -994,6 +994,12 @@ export function createMcpServer(
             .boolean()
             .optional()
             .describe("Recreate the Qdrant collection before pushing."),
+          sync: z
+            .boolean()
+            .optional()
+            .describe(
+              "Delete stale points in the same chat scope that are no longer in the input export. Cannot be combined with limit or recreate.",
+            ),
           quiet: z.boolean().optional().describe("Suppress human progress."),
           extra_args: z
             .array(z.string())

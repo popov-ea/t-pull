@@ -333,8 +333,9 @@ state database. Point ids are deterministic per chat and message, and a rerun
 embeds only messages whose content hash is new or changed. Push accepts only
 single files (no chunk folders, TOON, Markdown or .zst) and does no token
 chunking: long messages go to the embedding provider as-is. Deletions are not
-detected, so points for removed source messages remain; --recreate rebuilds
-the collection. Run \`${CLI_NAME} push --help\` for flags and environment.
+detected unless --sync is set, so points for removed source messages remain;
+--sync removes stale points in the same chat scope; --recreate rebuilds the
+collection. Run \`${CLI_NAME} push --help\` for flags and environment.
 
 Exit codes:
   0  Success, list-chats finished, --resume found nothing to resume, an

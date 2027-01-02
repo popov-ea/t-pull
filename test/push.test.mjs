@@ -65,6 +65,9 @@ async function startQdrant(options = {}) {
     retrievedIds: 0,
     upsertCalls: 0,
     upserted: 0,
+    scrollCalls: 0,
+    deleteCalls: 0,
+    deletedPoints: 0,
     lastApiKey: undefined,
     reset() {
       this.collectionGets = 0;
@@ -74,6 +77,9 @@ async function startQdrant(options = {}) {
       this.retrievedIds = 0;
       this.upsertCalls = 0;
       this.upserted = 0;
+      this.scrollCalls = 0;
+      this.deleteCalls = 0;
+      this.deletedPoints = 0;
     },
   };
 
@@ -156,6 +162,48 @@ async function startQdrant(options = {}) {
 
       if (parts[2] === "points" && collection) {
         const body = await readJsonBody(request);
+        if (parts[3] === "scroll" && request.method === "POST") {
+          stats.scrollCalls += 1;
+          const must = Array.isArray(body?.filter?.must) ? body.filter.must : [];
+          const matches = (payload) =>
+            must.every((condition) => {
+              if (condition.is_null) {
+                const value = payload?.[condition.is_null.key];
+                return value === null || value === undefined;
+              }
+              if (condition.key && condition.match) {
+                return payload?.[condition.key] === condition.match.value;
+              }
+              return false;
+            });
+          const all = [...collection.points.values()].filter((point) =>
+            matches(point.payload ?? {}),
+          );
+          const start = Number.isInteger(body.offset) ? body.offset : 0;
+          const limit = Number.isInteger(body.limit) ? body.limit : 256;
+          const page = all.slice(start, start + limit);
+          const next = start + limit < all.length ? start + limit : null;
+          json(response, 200, {
+            result: {
+              points: page.map((point) => ({ id: point.id, payload: point.payload })),
+              next_page_offset: next,
+            },
+          });
+          return;
+        }
+        if (parts[3] === "delete" && request.method === "POST") {
+          stats.deleteCalls += 1;
+          const ids = Array.isArray(body?.points) ? body.points : [];
+          for (const id of ids) {
+            if (collection.points.delete(id)) stats.deletedPoints += 1;
+          }
+          json(response, 200, { result: { status: "completed" } });
+          return;
+        }
+        if (parts[3] !== undefined) {
+          json(response, 404, { status: { error: "Not found" } });
+          return;
+        }
         if (request.method === "POST") {
           stats.retrieveCalls += 1;
           const ids = Array.isArray(body.ids) ? body.ids : [];
@@ -380,6 +428,7 @@ test("push JSONL with a sidecar is idempotent and uses deterministic points", as
         embedded: 2,
         skipped: 1,
         upserted: 2,
+        deleted: 0,
         dimension: 4,
         provider: "openai",
         model: "custom-embed",
@@ -1468,4 +1517,415 @@ test("BYO loader rejects malformed and duplicate entries before reading input", 
     assert.equal(empty.dimension, null);
     assert.equal(empty.vectors.size, 0);
   });
+});
+
+test("push --sync deletes stale points in the same chat scope only", async () => {
+  const qdrant = await startQdrant();
+  const openai = await startEmbeddingServer();
+  try {
+    await withTempDir("t-pull-push-", async (dir) => {
+      const input = join(dir, "sync.jsonl");
+      await writeJsonl(input, baseMessages.slice(0, 2));
+      await writeSidecar(input, {
+        chat_id: "-1001",
+        chat_title: "Sync Chat",
+        topic_id: 7,
+      });
+      const staleId = pointIdFor("-1001", 99).toLowerCase();
+      const otherChatId = pointIdFor("-2002", 99).toLowerCase();
+      const otherTopicId = pointIdFor("-1001", 98).toLowerCase();
+      const nullTopicId = pointIdFor("-1001", 97).toLowerCase();
+      const legacyId = pointIdFor("-1001", 96).toLowerCase();
+      const seedStale = () =>
+        qdrant.seed("sync", {
+          size: 4,
+          points: [
+            {
+              id: staleId,
+              payload: {
+                chat_id: "-1001",
+                topic_id: 7,
+                message_id: 99,
+                content_hash: "old",
+                text: "stale",
+              },
+            },
+            {
+              id: otherChatId,
+              payload: {
+                chat_id: "-2002",
+                topic_id: 7,
+                message_id: 99,
+                content_hash: "old",
+                text: "other chat",
+              },
+            },
+            {
+              id: otherTopicId,
+              payload: {
+                chat_id: "-1001",
+                topic_id: 8,
+                message_id: 98,
+                content_hash: "old",
+                text: "other topic",
+              },
+            },
+            {
+              id: nullTopicId,
+              payload: {
+                chat_id: "-1001",
+                topic_id: null,
+                message_id: 97,
+                content_hash: "old",
+                text: "no topic",
+              },
+            },
+            {
+              id: legacyId,
+              payload: {
+                message_id: 96,
+                content_hash: "old",
+                text: "legacy",
+              },
+            },
+          ],
+        });
+      seedStale();
+
+      const argv = [
+        "--input",
+        input,
+        "--collection",
+        "sync",
+        "--qdrant-url",
+        qdrant.url,
+        "--embeddings",
+        "openai",
+        "--embedding-url",
+        `${openai.url}/v1/embeddings`,
+        "--json-logs",
+      ];
+      const env = { OPENAI_API_KEY: "sk-test" };
+
+      const first = await invokePush(argv, { cwd: dir, env });
+      assert.equal(first.code, 0, first.stderr);
+      const firstSummary = JSON.parse(first.stdout);
+      assert.equal(firstSummary.status, "complete");
+      assert.equal(firstSummary.upserted, 2);
+      assert.equal(firstSummary.deleted, 0);
+      assert.equal(qdrant.stats.scrollCalls, 0);
+      assert.equal(qdrant.stats.deleteCalls, 0);
+      assert.ok(qdrant.point("sync", staleId));
+
+      qdrant.stats.reset();
+      const second = await invokePush([...argv, "--sync"], { cwd: dir, env });
+      assert.equal(second.code, 0, second.stderr);
+      const secondSummary = JSON.parse(second.stdout);
+      assert.equal(secondSummary.status, "complete");
+      assert.equal(secondSummary.embedded, 0);
+      assert.equal(secondSummary.skipped, 2);
+      assert.equal(secondSummary.upserted, 0);
+      assert.equal(secondSummary.deleted, 1);
+      assert.ok(qdrant.stats.scrollCalls >= 1);
+      assert.equal(qdrant.stats.deleteCalls, 1);
+      assert.equal(qdrant.stats.deletedPoints, 1);
+      const events = parseJsonLines(second.stderr);
+      assert.ok(
+        events.some(
+          (event) =>
+            event.event === "push-progress" &&
+            event.phase === "delete" &&
+            event.deleted === 1,
+        ),
+        second.stderr,
+      );
+      assert.equal(qdrant.point("sync", staleId), undefined);
+      assert.ok(qdrant.point("sync", otherChatId));
+      assert.ok(qdrant.point("sync", otherTopicId));
+      assert.ok(qdrant.point("sync", nullTopicId));
+      assert.ok(qdrant.point("sync", legacyId));
+
+      qdrant.stats.reset();
+      const third = await invokePush([...argv, "--sync"], { cwd: dir, env });
+      assert.equal(third.code, 0, third.stderr);
+      const thirdSummary = JSON.parse(third.stdout);
+      assert.equal(thirdSummary.status, "unchanged");
+      assert.equal(thirdSummary.deleted, 0);
+      assert.equal(qdrant.stats.deleteCalls, 0);
+
+      qdrant.seed("sync", {
+        size: 4,
+        points: [
+          ...qdrant.points("sync"),
+          {
+            id: staleId,
+            payload: {
+              chat_id: "-1001",
+              topic_id: 7,
+              message_id: 99,
+              content_hash: "old",
+              text: "stale",
+            },
+          },
+        ],
+      });
+      const humanArgv = argv.filter((arg) => arg !== "--json-logs");
+      const human = await invokePush([...humanArgv, "--sync"], {
+        cwd: dir,
+        env,
+      });
+      assert.equal(human.code, 0, human.stderr);
+      assert.match(human.stderr, /Deleted 1 stale point\(s\)\./);
+      assert.match(human.stderr, /1 stale point\(s\) deleted/);
+    });
+  } finally {
+    await openai.close();
+    await qdrant.close();
+  }
+});
+
+test("push --sync rejects --limit and --recreate with exit 2", async () => {
+  const openai = await startEmbeddingServer();
+  try {
+    await withTempDir("t-pull-push-", async (dir) => {
+      const input = join(dir, "chat.jsonl");
+      await writeJsonl(input, [{ id: 1, text: "hello" }]);
+      await writeSidecar(input, { chat_id: "-1" });
+      const base = [
+        "--input",
+        input,
+        "--collection",
+        "syncreject",
+        "--qdrant-url",
+        "http://127.0.0.1:1",
+        "--embeddings",
+        "openai",
+        "--embedding-url",
+        `${openai.url}/v1/embeddings`,
+      ];
+
+      const limited = await invokePush([...base, "--sync", "--limit", "1"], {
+        cwd: dir,
+      });
+      assert.equal(limited.code, 2, limited.stderr);
+      assert.match(limited.stderr, /--sync cannot be combined with --limit/);
+
+      const recreated = await invokePush([...base, "--sync", "--recreate"], {
+        cwd: dir,
+      });
+      assert.equal(recreated.code, 2, recreated.stderr);
+      assert.match(recreated.stderr, /--sync cannot be combined with --recreate/);
+    });
+  } finally {
+    await openai.close();
+  }
+});
+
+test("push --sync paginates scroll and deletes more than one page of stale points", async () => {
+  const qdrant = await startQdrant();
+  const openai = await startEmbeddingServer();
+  try {
+    await withTempDir("t-pull-push-", async (dir) => {
+      const points = [];
+      for (let i = 0; i < 300; i += 1) {
+        points.push({
+          id: pointIdFor("-1001", 1000 + i).toLowerCase(),
+          payload: {
+            chat_id: "-1001",
+            topic_id: 7,
+            message_id: 1000 + i,
+            content_hash: "old",
+            text: "stale " + i,
+          },
+        });
+      }
+      const otherChatId = pointIdFor("-2002", 1000).toLowerCase();
+      points.push({
+        id: otherChatId,
+        payload: {
+          chat_id: "-2002",
+          topic_id: 7,
+          message_id: 1000,
+          content_hash: "old",
+          text: "other chat",
+        },
+      });
+      qdrant.seed("paged", { size: 4, points });
+
+      const input = join(dir, "paged.jsonl");
+      await writeJsonl(input, [{ id: 1, text: "fresh" }]);
+      await writeSidecar(input, { chat_id: "-1001", topic_id: 7 });
+      const result = await invokePush(
+        [
+          "--input",
+          input,
+          "--collection",
+          "paged",
+          "--qdrant-url",
+          qdrant.url,
+          "--embeddings",
+          "openai",
+          "--embedding-url",
+          `${openai.url}/v1/embeddings`,
+          "--json-logs",
+          "--sync",
+        ],
+        { cwd: dir, env: { OPENAI_API_KEY: "sk-test" } },
+      );
+      assert.equal(result.code, 0, result.stderr);
+      const summary = JSON.parse(result.stdout);
+      assert.equal(summary.status, "complete");
+      assert.equal(summary.upserted, 1);
+      assert.equal(summary.deleted, 300);
+      assert.ok(qdrant.stats.scrollCalls >= 2);
+      assert.equal(qdrant.stats.deleteCalls, 2);
+      assert.equal(qdrant.points("paged").length, 2);
+      assert.ok(qdrant.point("paged", otherChatId));
+      assert.ok(qdrant.point("paged", pointIdFor("-1001", 1).toLowerCase()));
+    });
+  } finally {
+    await openai.close();
+    await qdrant.close();
+  }
+});
+
+test("push --sync keeps stale points when embedding fails", async () => {
+  const qdrant = await startQdrant();
+  const openai = await startEmbeddingServer({ failures: [401] });
+  try {
+    await withTempDir("t-pull-push-", async (dir) => {
+      const staleId = pointIdFor("-1001", 99).toLowerCase();
+      qdrant.seed("failure", {
+        size: 4,
+        points: [
+          {
+            id: staleId,
+            payload: {
+              chat_id: "-1001",
+              topic_id: 7,
+              message_id: 99,
+              content_hash: "old",
+              text: "stale",
+            },
+          },
+        ],
+      });
+      const input = join(dir, "failure.jsonl");
+      await writeJsonl(input, [{ id: 1, text: "fresh" }]);
+      await writeSidecar(input, { chat_id: "-1001", topic_id: 7 });
+      const result = await invokePush(
+        [
+          "--input",
+          input,
+          "--collection",
+          "failure",
+          "--qdrant-url",
+          qdrant.url,
+          "--embeddings",
+          "openai",
+          "--embedding-url",
+          `${openai.url}/v1/embeddings`,
+          "--json-logs",
+          "--sync",
+        ],
+        { cwd: dir, env: { OPENAI_API_KEY: "sk-test" } },
+      );
+      assert.equal(result.code, 5, result.stderr);
+      assert.ok(qdrant.point("failure", staleId));
+      assert.equal(qdrant.stats.deleteCalls, 0);
+      assert.equal(qdrant.stats.scrollCalls, 0);
+    });
+  } finally {
+    await openai.close();
+    await qdrant.close();
+  }
+});
+
+test("empty input with --sync prunes the chat scope", async () => {
+  const qdrant = await startQdrant();
+  const openai = await startEmbeddingServer();
+  try {
+    await withTempDir("t-pull-push-", async (dir) => {
+      const staleIds = [
+        pointIdFor("-1001", 51).toLowerCase(),
+        pointIdFor("-1001", 52).toLowerCase(),
+      ];
+      const otherChatId = pointIdFor("-2002", 51).toLowerCase();
+      qdrant.seed("prune", {
+        size: 4,
+        points: [
+          ...staleIds.map((id, index) => ({
+            id,
+            payload: {
+              chat_id: "-1001",
+              topic_id: 7,
+              message_id: 51 + index,
+              content_hash: "old",
+              text: "stale " + index,
+            },
+          })),
+          {
+            id: otherChatId,
+            payload: {
+              chat_id: "-2002",
+              topic_id: 7,
+              message_id: 51,
+              content_hash: "old",
+              text: "other chat",
+            },
+          },
+        ],
+      });
+
+      const input = join(dir, "prune.jsonl");
+      await writeJsonl(input, [{ id: 1, text: "   " }]);
+      await writeSidecar(input, { chat_id: "-1001", topic_id: 7 });
+      const argv = [
+        "--input",
+        input,
+        "--collection",
+        "prune",
+        "--qdrant-url",
+        qdrant.url,
+        "--embeddings",
+        "openai",
+        "--embedding-url",
+        `${openai.url}/v1/embeddings`,
+        "--json-logs",
+        "--sync",
+      ];
+      const env = { OPENAI_API_KEY: "sk-test" };
+
+      const first = await invokePush(argv, { cwd: dir, env });
+      assert.equal(first.code, 0, first.stderr);
+      const firstSummary = JSON.parse(first.stdout);
+      assert.equal(firstSummary.status, "complete");
+      assert.equal(firstSummary.messages, 0);
+      assert.equal(firstSummary.embedded, 0);
+      assert.equal(firstSummary.skipped, 1);
+      assert.equal(firstSummary.upserted, 0);
+      assert.equal(firstSummary.deleted, 2);
+      assert.equal(firstSummary.dimension, 4);
+      assert.equal(openai.stats.requests, 0);
+      assert.deepEqual(
+        qdrant.points("prune").map((point) => point.id),
+        [otherChatId],
+      );
+
+      qdrant.stats.reset();
+      const second = await invokePush(argv, { cwd: dir, env });
+      assert.equal(second.code, 0, second.stderr);
+      const secondSummary = JSON.parse(second.stdout);
+      assert.equal(secondSummary.status, "nothing-to-push");
+      assert.equal(secondSummary.deleted, 0);
+      assert.equal(qdrant.stats.deleteCalls, 0);
+      assert.deepEqual(
+        qdrant.points("prune").map((point) => point.id),
+        [otherChatId],
+      );
+    });
+  } finally {
+    await openai.close();
+    await qdrant.close();
+  }
 });

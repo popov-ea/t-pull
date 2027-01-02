@@ -33,6 +33,8 @@ export interface QdrantPointInput {
 
 const RETRIEVE_BATCH = 256;
 const UPSERT_BATCH = 64;
+const DELETE_BATCH = 256;
+const SCROLL_PAGE = 256;
 
 export function isValidCollectionName(name: string): boolean {
   return name.length >= 1 && name.length <= 255 && /^[A-Za-z0-9_-]+$/.test(name);
@@ -225,6 +227,63 @@ export class QdrantClient {
           })),
         },
       });
+    }
+  }
+
+  async scrollPoints(
+    name: string,
+    options: { filter?: Record<string, unknown>; limit?: number } = {},
+  ): Promise<Array<{ id: string; payload: Record<string, unknown> | null }>> {
+    const pageSize =
+      options.limit !== undefined &&
+      Number.isSafeInteger(options.limit) &&
+      options.limit > 0
+        ? options.limit
+        : SCROLL_PAGE;
+    const points: Array<{ id: string; payload: Record<string, unknown> | null }> = [];
+    let offset: unknown = null;
+    for (;;) {
+      const response = (await this.call(
+        `/collections/${encodeURIComponent(name)}/points/scroll`,
+        {
+          method: "POST",
+          body: {
+            ...(options.filter === undefined ? {} : { filter: options.filter }),
+            limit: pageSize,
+            ...(offset === null ? {} : { offset }),
+            with_payload: true,
+            with_vector: false,
+          },
+        },
+      )) as { result?: { points?: unknown; next_page_offset?: unknown } } | null;
+      if (!response || !Array.isArray(response.result?.points)) {
+        throw new QdrantError("Qdrant returned an invalid scroll response.");
+      }
+      for (const item of response.result.points as Array<{ id?: unknown; payload?: unknown }>) {
+        const id = validPointId(item?.id);
+        if (id === null) continue;
+        const payload =
+          item.payload && typeof item.payload === "object"
+            ? (item.payload as Record<string, unknown>)
+            : null;
+        points.push({ id, payload });
+      }
+      const next = response.result.next_page_offset;
+      if (next === null || next === undefined) break;
+      if (String(next) === String(offset)) {
+        throw new QdrantError("Qdrant returned a repeating scroll offset.");
+      }
+      offset = next;
+    }
+    return points;
+  }
+
+  async deletePoints(name: string, ids: readonly string[]): Promise<void> {
+    for (const batch of chunk(ids, DELETE_BATCH)) {
+      await this.call(
+        `/collections/${encodeURIComponent(name)}/points/delete?wait=true`,
+        { method: "POST", body: { points: batch } },
+      );
     }
   }
 
