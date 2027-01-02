@@ -254,6 +254,7 @@ test("MCP maps the full export and push option sets to CLI flags", () => {
       chat_id: "-1001",
       chat_title: "Chat",
       recreate: true,
+      sync: true,
       quiet: true,
       extra_args: ["--custom"],
     }),
@@ -272,6 +273,7 @@ test("MCP maps the full export and push option sets to CLI flags", () => {
       "--chat-id", "-1001",
       "--chat-title", "Chat",
       "--recreate",
+      "--sync",
       "--quiet",
       "--custom",
     ],
@@ -650,4 +652,23 @@ test("MCP skips activation for plugin output and validates start_export input", 
     await connection.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("buildPushArgs maps sync to --sync only when set", () => {
+  assert.deepEqual(
+    buildPushArgs({
+      input: "/tmp/a.jsonl",
+      collection: "c",
+      embeddings: "none",
+      sync: true,
+    }),
+    ["--input", "/tmp/a.jsonl", "--collection", "c", "--embeddings", "none", "--sync"],
+  );
+  assert.ok(
+    !buildPushArgs({
+      input: "/tmp/a.jsonl",
+      collection: "c",
+      embeddings: "none",
+    }).includes("--sync"),
+  );
 });

@@ -53,6 +53,7 @@ export interface PushArgs {
   chatId?: string;
   chatTitle?: string;
   recreate: boolean;
+  sync: boolean;
   jsonLogs: boolean;
   quiet: boolean;
 }
@@ -80,6 +81,7 @@ const PUSH_OPTIONS: Record<string, { type: "string" | "boolean"; short?: string 
     "chat-id": { type: "string" },
     "chat-title": { type: "string" },
     recreate: { type: "boolean" },
+    sync: { type: "boolean" },
     "json-logs": { type: "boolean" },
     quiet: { type: "boolean" },
     help: { type: "boolean", short: "h" },
@@ -292,6 +294,18 @@ export function parsePushCommand(args: readonly string[]): PushCommand {
     "--chat-title",
   );
 
+  const sync = booleanValue(values, "sync");
+  if (sync && booleanValue(values, "recreate")) {
+    throw new CliUsageError(
+      "--sync cannot be combined with --recreate: --recreate already rebuilds the collection.",
+    );
+  }
+  if (sync && limit !== undefined) {
+    throw new CliUsageError(
+      "--sync cannot be combined with --limit: a limited push would delete other messages in the chat scope.",
+    );
+  }
+
   return {
     kind: "push",
     args: {
@@ -309,6 +323,7 @@ export function parsePushCommand(args: readonly string[]): PushCommand {
       ...(chatId === undefined ? {} : { chatId }),
       ...(chatTitle === undefined ? {} : { chatTitle }),
       recreate: booleanValue(values, "recreate"),
+      sync: booleanValue(values, "sync"),
       jsonLogs: booleanValue(values, "json-logs"),
       quiet: booleanValue(values, "quiet"),
     },
@@ -348,6 +363,10 @@ class PushReporter {
       this.stderr.write(`Embedded ${event.embedded} message(s).\n`);
       return;
     }
+    if (event.phase === "delete") {
+      this.stderr.write(`Deleted ${event.deleted} stale point(s).\n`);
+      return;
+    }
     this.stderr.write(`Upserted ${event.upserted} point(s).\n`);
   }
 
@@ -372,11 +391,10 @@ class PushReporter {
       `Pushed ${summary.upserted} message(s) to ${summary.collection} ` +
         `(${summary.dimension} dimensions, ${summary.provider}` +
         `${summary.model === null ? "" : `/${summary.model}`}). ` +
-        `${summary.skipped} skipped.\n`,
+        `${summary.skipped} skipped, ${summary.deleted} stale point(s) deleted.\n`,
     );
     this.stderr.write(
-      "Deletions are not detected: points for removed source messages " +
-        "remain in the collection.\n",
+      "Deletions are not detected unless --sync is set: points for removed source messages remain in the collection without it.\n",
     );
   }
 
@@ -405,6 +423,7 @@ interface PushRuntimeConfig {
   collection: string;
   batchSize: number;
   recreate: boolean;
+  sync: boolean;
   limit?: number;
   chatId?: string;
   chatTitle?: string;
@@ -473,6 +492,7 @@ async function buildRuntimeConfig(
     collection: args.collection,
     batchSize: args.batchSize,
     recreate: args.recreate,
+    sync: args.sync,
     ...(args.limit === undefined ? {} : { limit: args.limit }),
     ...(args.chatId === undefined ? {} : { chatId: args.chatId }),
     ...(args.chatTitle === undefined ? {} : { chatTitle: args.chatTitle }),
@@ -514,6 +534,7 @@ export async function runPushCommand(
       ...(config.limit === undefined ? {} : { limit: config.limit }),
       batchSize: config.batchSize,
       recreate: config.recreate,
+      sync: config.sync,
       qdrant: config.qdrant,
       embedder: config.embedder,
       ...(config.expectedDimension === undefined
@@ -592,6 +613,9 @@ Options:
   --chat-id <id>               Chat id for raw JSONL without a sidecar.
   --chat-title <title>         Chat title override.
   --recreate                   Delete the collection first. Destructive.
+  --sync                       Delete stale points in the same chat scope that
+                               are not in the input export. Cannot be combined
+                               with --limit or --recreate.
   --json-logs                  JSON progress/errors on stderr and one final
                                summary JSON object on stdout.
   --quiet                      Suppress human progress.
@@ -609,8 +633,9 @@ Behaviour:
   reply/thread ids, text, content hash and media path/type when present.
   Point ids are deterministic: sha256("<chat_id>:<message_id>") as a UUID.
   A rerun embeds and upserts only messages whose content hash is missing or
-  changed. Deletions are not detected, so points for source messages that
-  disappeared remain in the collection; --recreate rebuilds it.
+  changed. Deletions are not detected by default, so points for source
+  messages that disappeared remain in the collection; --recreate rebuilds it.
+  --sync removes stale points in the same chat scope after upserts succeed.
 
   Exit codes: 0 success or nothing to push, 2 configuration/input/collection
   mismatch, 5 embeddings or Qdrant failure after processing started.

@@ -229,10 +229,10 @@ The TUI starts with `npm start`; the CLI is `node dist/headless.js` or `npm run 
 
 - Only messages your account can access; deleted or inaccessible messages cannot be recovered. Broadcast channels are not listed by the group picker, and public-channel export without login is not implemented.
 - Text and captions only; messages without text are skipped unless media is enabled. No OCR, transcription or summarization.
-- No edit or deletion history. Incremental exports skip edited messages with a warning; `push` does not delete points for removed source messages.
+- No edit or deletion history. Incremental exports skip edited messages with a warning; `push` leaves points for removed source messages by default, while opt-in `push --sync` deletes stale points scoped to the same chat and topic.
 - No built-in HTML viewer, CSV or Excel export. Markdown is the readable format; CSV is available through the example formatter plugin.
 - Resume is limited to uncompressed single-file JSONL and SQLite. Incremental is limited to single-file, uncompressed, non-chunked outputs. Presets and plugins cannot be chunked, resumed or incrementally extended.
-- Fast mode is full-export, text-only and CLI/profile-only. Push supports Qdrant only, one point per message, and does not detect deletions. Chroma and sqlite-vec are not implemented.
+- Fast mode is full-export, text-only and CLI/profile-only. Push supports Qdrant only and one point per message; deletions are not detected by default, while opt-in `--sync` removes stale points scoped to the same chat and topic. Chroma and sqlite-vec are not implemented.
 - The package is private: no npm, Homebrew, SEA or published GHCR release yet.
 
 [Full limitations →](docs/limitations.md)

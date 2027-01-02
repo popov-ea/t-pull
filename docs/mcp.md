@@ -170,7 +170,7 @@ Jobs run one at a time in a queue. `start_export` and `start_push` return immedi
 | Tool | Input | Result |
 |---|---|---|
 | `start_export` | Full export option set: `chat?`, `output?`, `format?`, `fields?`, `compression?`, `threading?`, `topic?`, `since?`, `until?`, `limit?`, `overwrite?`, `max_tokens?`, `no_chunk?`, `tokenizer?`, `safety_margin?`, `chunk_overlap?`, `resume?`, `restart?`, `incremental?`, `fast?`, `redact?`, `redact_ids?`, `redactions?`, `media?`, `media_types?`, `media_max_size?`, `media_dir?`, `profile?`, `profiles?`, `preset?`, `preset_rules?`, `formatter?`, `formatter_options?`, `quiet?`, `extra_args?` | `{ job_id, kind, status, queue_position, created_at, poll_with }`. A successful normal export becomes the active export automatically. |
-| `start_push` | `input`, `collection`, `embeddings`, plus `target?`, `qdrant_url?`, `embedding_model?`, `embedding_url?`, `embedding_dimensions?`, `embeddings_file?`, `batch_size?`, `limit?`, `chat_id?`, `chat_title?`, `recreate?`, `quiet?`, `extra_args?` | `{ job_id, ... }`. Push results appear in `get_job_status`. |
+| `start_push` | `input`, `collection`, `embeddings`, plus `target?`, `qdrant_url?`, `embedding_model?`, `embedding_url?`, `embedding_dimensions?`, `embeddings_file?`, `batch_size?`, `limit?`, `chat_id?`, `chat_title?`, `recreate?`, `sync?`, `quiet?`, `extra_args?` | `{ job_id, ... }`. Push results appear in `get_job_status`. |
 | `cancel_job` | `job_id` | Job snapshot. A running job receives SIGINT and keeps its partial output. |
 | `get_job_status` | `job_id?` | `status` (`queued`, `running`, `complete`, `failed`, `cancelled`), `progress`, `warnings`, `error`, `result`, `active_export_updated`, `active_export_error`. |
 | `list_jobs` | — | All jobs known to this process. |

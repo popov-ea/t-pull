@@ -64,6 +64,7 @@ export interface PushToolInput {
   chat_id?: string;
   chat_title?: string;
   recreate?: boolean;
+  sync?: boolean;
   quiet?: boolean;
   extra_args?: string[];
 }
@@ -190,6 +191,7 @@ export function buildPushArgs(input: PushToolInput): string[] {
   option(args, "--chat-id", input.chat_id);
   option(args, "--chat-title", input.chat_title);
   if (input.recreate) args.push("--recreate");
+  if (input.sync) args.push("--sync");
   if (input.quiet) args.push("--quiet");
   args.push(...(input.extra_args ?? []));
   return args;

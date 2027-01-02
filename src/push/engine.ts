@@ -19,6 +19,8 @@ export interface PushEngineOptions {
   limit?: number;
   batchSize: number;
   recreate: boolean;
+  /** Delete stale points in the same chat scope that are not in this export. */
+  sync?: boolean;
   qdrant: QdrantClient;
   embedder: Embedder;
   /**
@@ -31,12 +33,13 @@ export interface PushEngineOptions {
 }
 
 export interface PushProgress {
-  phase: "read" | "compare" | "embed" | "upsert";
+  phase: "read" | "compare" | "embed" | "upsert" | "delete";
   scanned: number;
   messages: number;
   embedded: number;
   skipped: number;
   upserted: number;
+  deleted: number;
 }
 
 export type PushStatus = "complete" | "unchanged" | "nothing-to-push";
@@ -49,6 +52,7 @@ export interface PushSummary {
   embedded: number;
   skipped: number;
   upserted: number;
+  deleted: number;
   dimension: number | null;
   provider: string;
   model: string | null;
@@ -95,6 +99,17 @@ function payloadContentHash(
   return typeof payload.content_hash === "string" ? payload.content_hash : null;
 }
 
+function scopeFilter(source: PushSource): Record<string, unknown> {
+  return {
+    must: [
+      { key: "chat_id", match: { value: source.chatId } },
+      source.topicId === null
+        ? { is_null: { key: "topic_id" } }
+        : { key: "topic_id", match: { value: source.topicId } },
+    ],
+  };
+}
+
 export async function runPushEngine(
   options: PushEngineOptions,
 ): Promise<PushSummary> {
@@ -109,6 +124,16 @@ export async function runPushEngine(
     options.batchSize > 256
   ) {
     throw new PushCollectionError("--batch-size must be between 1 and 256.");
+  }
+  if (options.sync && options.limit !== undefined) {
+    throw new PushCollectionError(
+      "--sync cannot be combined with --limit: a limited push would delete other messages in the chat scope.",
+    );
+  }
+  if (options.sync && options.recreate) {
+    throw new PushCollectionError(
+      "--sync cannot be combined with --recreate: --recreate already rebuilds the collection.",
+    );
   }
 
   const source: PushSource = await readPushSource(options.inputPath, {
@@ -129,6 +154,7 @@ export async function runPushEngine(
 
   let embedded = 0;
   let upserted = 0;
+  let deleted = 0;
   let skipped = source.skipped;
   const report = (phase: PushProgress["phase"]): void => {
     options.onProgress?.({
@@ -138,18 +164,38 @@ export async function runPushEngine(
       embedded,
       skipped,
       upserted,
+      deleted,
     });
   };
 
   report("read");
   if (source.messages.length === 0) {
+    let emptyDeleted = 0;
+    let emptyDimension = options.expectedDimension ?? null;
+    if (options.sync) {
+      const emptyInfo = await options.qdrant.collectionInfo(options.collection);
+      if (emptyInfo) {
+        emptyDimension = emptyInfo.dimension;
+        const scoped = await options.qdrant.scrollPoints(options.collection, {
+          filter: scopeFilter(source),
+        });
+        const staleIds = scoped.map((point) => point.id);
+        if (staleIds.length > 0) {
+          await options.qdrant.deletePoints(options.collection, staleIds);
+          emptyDeleted = staleIds.length;
+        }
+        deleted = emptyDeleted;
+        report("delete");
+      }
+    }
     return {
       ...summaryBase,
-      status: "nothing-to-push",
+      status: emptyDeleted > 0 ? "complete" : "nothing-to-push",
       embedded: 0,
       skipped,
       upserted: 0,
-      dimension: options.expectedDimension ?? null,
+      deleted: emptyDeleted,
+      dimension: emptyDimension,
     };
   }
 
@@ -209,17 +255,6 @@ export async function runPushEngine(
   }
   skipped = source.skipped + (points.length - changed.length);
   report("compare");
-
-  if (changed.length === 0) {
-    return {
-      ...summaryBase,
-      status: "unchanged",
-      embedded: 0,
-      skipped,
-      upserted: 0,
-      dimension: dimension ?? info?.dimension ?? null,
-    };
-  }
 
   let collectionReady = info !== null;
 
@@ -283,12 +318,28 @@ export async function runPushEngine(
     report("upsert");
   }
 
+  if (options.sync && info) {
+    const currentIds = new Set(points.map((point) => point.id.toLowerCase()));
+    const scoped = await options.qdrant.scrollPoints(options.collection, {
+      filter: scopeFilter(source),
+    });
+    const staleIds = scoped
+      .filter((point) => !currentIds.has(point.id.toLowerCase()))
+      .map((point) => point.id);
+    if (staleIds.length > 0) {
+      await options.qdrant.deletePoints(options.collection, staleIds);
+      deleted = staleIds.length;
+    }
+    report("delete");
+  }
+
   return {
     ...summaryBase,
-    status: "complete",
+    status: changed.length === 0 && deleted === 0 ? "unchanged" : "complete",
     embedded,
     skipped,
     upserted,
+    deleted,
     dimension: dimension ?? null,
   };
 }
